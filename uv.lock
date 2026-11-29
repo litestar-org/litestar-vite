@@ -3,9 +3,9 @@ revision = 5
 requires-python = ">=3.10"
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'emscripten'",
-    "python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform == 'emscripten'",
     "python_full_version >= '3.15' and sys_platform != 'emscripten'",
-    "(python_full_version >= '3.11.5' and python_full_version < '3.15' and sys_platform != 'emscripten') or (python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform == 'emscripten')",
+    "python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform == 'emscripten'",
+    "(python_full_version >= '3.11.5' and python_full_version < '3.12') or (python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform != 'emscripten')",
     "python_full_version >= '3.11' and python_full_version < '3.11.5'",
     "python_full_version < '3.11'",
 ]
@@ -124,9 +124,9 @@ version = "3.2.3"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'emscripten'",
-    "python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform == 'emscripten'",
     "python_full_version >= '3.15' and sys_platform != 'emscripten'",
-    "(python_full_version >= '3.11.5' and python_full_version < '3.15' and sys_platform != 'emscripten') or (python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform == 'emscripten')",
+    "python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform == 'emscripten'",
+    "(python_full_version >= '3.11.5' and python_full_version < '3.12') or (python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform != 'emscripten')",
     "python_full_version >= '3.11' and python_full_version < '3.11.5'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/42/39/9ae971118d77b86cc3f03ab5a467ddb58de352d8ef29830c81531d22010c/bracex-3.2.3.tar.gz", hash = "sha256:8fbf92b4db3c31de999145e22a47d4ffdbefb983a98583c3272bd7d570f9a343", size = 35266, upload-time = "2026-11-14T17:11:16.858Z" }
@@ -159,17 +159,17 @@ wheels = [
 
 [[package]]
 name = "bun-wheel"
-version = "1.4.4"
+version = "1.4.5"
 source = { registry = "https://pypi.org/simple" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/61/6f/46f74fc025646629640324042ec13a7a944ae0c8f3ae4b55882090133225/bun_wheel-1.4.4-py3-none-macosx_10_9_x86_64.whl", hash = "sha256:5bd4097fbeaeb012fa6daefac7febe9b8c96d49588327de1e00e8a1f684634f0", size = 43455477, upload-time = "2026-10-22T12:22:48.675Z" },
-    { url = "https://files.pythonhosted.org/packages/4a/d0/5a65ec035d1af6704d91d8900191df3ea63d71eb632a0248da40ccf8ce36/bun_wheel-1.4.4-py3-none-macosx_11_0_arm64.whl", hash = "sha256:47c396fcf04c2db98624b8b7fbb8833efc7247361dbdb58e1905e5eb09c84485", size = 40336562, upload-time = "2026-10-22T12:22:52.713Z" },
-    { url = "https://files.pythonhosted.org/packages/9f/ec/67694ef5a4645dfe43d94142a82fa32e7ac1757ec650cce1d63f18a4a42a/bun_wheel-1.4.4-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:9f2ed52d25c8e4c6da10739ca842ce5055d8d0205b5a487115c95cbecf0c1874", size = 51657506, upload-time = "2026-10-22T12:22:56.63Z" },
-    { url = "https://files.pythonhosted.org/packages/90/30/09a44218c3b646bb6f8a0d4cf8d794812f379755585ef4d0c5c56320bd2c/bun_wheel-1.4.4-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:1e228468f4ff70934aa14937ab318c55620d239efc0ff9ee20a62914c4978730", size = 51807445, upload-time = "2026-10-22T12:23:00.846Z" },
-    { url = "https://files.pythonhosted.org/packages/3c/87/84d2ff20975b3b0d895f778c19fdcfc019fc08f7c9fe7fa5fe2ed2cda309/bun_wheel-1.4.4-py3-none-musllinux_1_2_aarch64.whl", hash = "sha256:d6e1ca919f7f736eb3df55af59c0856ac159c0bb6c3d3521ce0fd4349640d363", size = 47880135, upload-time = "2026-10-22T12:23:05.247Z" },
-    { url = "https://files.pythonhosted.org/packages/f3/1f/b66533b7d4508e80cdcab9a4ff02d5ad0e9ed8309ae0316110d99493b299/bun_wheel-1.4.4-py3-none-musllinux_1_2_x86_64.whl", hash = "sha256:de53f6528d4c947aa0c9fd848a7a44aa399e3ca254162a067f30286465b4bbcf", size = 48251112, upload-time = "2026-10-22T12:23:09.39Z" },
-    { url = "https://files.pythonhosted.org/packages/51/56/daa033d10fd4d29001f502b34ebd7e17285e403f803a7137802501dffcbe/bun_wheel-1.4.4-py3-none-win_amd64.whl", hash = "sha256:0db3c0598d9bc19b1d778275da4e65f9d23242dc5ce674340685d62a0afd8ac4", size = 54744608, upload-time = "2026-10-22T12:23:13.662Z" },
-    { url = "https://files.pythonhosted.org/packages/9f/cd/6554c837d1b8df7184b0056a39b5b38389b7df17ea8e710b3605d10710be/bun_wheel-1.4.4-py3-none-win_arm64.whl", hash = "sha256:045128c532bde048371baf3200e7a3973736c5885c5c54c2e9c39fc143d8bebc", size = 49405823, upload-time = "2026-10-22T12:23:18.156Z" },
+    { url = "https://files.pythonhosted.org/packages/33/36/10d9a5c98ad7e67e347876e51017450cfa42bf5d5167fec003656f9d5a12/bun_wheel-1.4.5-py3-none-macosx_10_9_x86_64.whl", hash = "sha256:49c140b2ce6812fc72243f31b73ace17a48df7a9d50c784d3c04822090d38455", size = 43487119, upload-time = "2026-11-21T19:48:23.087Z" },
+    { url = "https://files.pythonhosted.org/packages/6f/3e/f005599fa0ba4dcc517303d07dc8b02808675d99a6611a58acdd048ca9c7/bun_wheel-1.4.5-py3-none-macosx_11_0_arm64.whl", hash = "sha256:c967e5032737871e11adac8dfed5f921b04660fe2fc54e671f3c2956d57434f1", size = 39840596, upload-time = "2026-11-21T19:48:25.973Z" },
+    { url = "https://files.pythonhosted.org/packages/a7/20/6ef0bdabea0cf448bc152586533737c6b6ec6b3517bce978da09a95b19fb/bun_wheel-1.4.5-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:c18336e926179156d1cce5bb3123cda5652ee5ac94b0bcac438a719d5ae3884a", size = 51146910, upload-time = "2026-11-21T19:48:29.104Z" },
+    { url = "https://files.pythonhosted.org/packages/de/a4/9c611d761f98d33a995ac054988759adb1002b0a466c406af8d7ad200d51/bun_wheel-1.4.5-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:76e18adcba834300465633317c72412b8908a5fc5db3791b35996fc8778aa242", size = 51349350, upload-time = "2026-11-21T19:48:32.327Z" },
+    { url = "https://files.pythonhosted.org/packages/76/18/c5517a58003cf0be415dab2718a77ea76292e4abf5b81265a95f91c8f4c5/bun_wheel-1.4.5-py3-none-musllinux_1_2_aarch64.whl", hash = "sha256:6162c05da0be6a0c290678fbc678ebc6986ce2b00248c12816c08e40bfccb20c", size = 47914806, upload-time = "2026-11-21T19:48:35.292Z" },
+    { url = "https://files.pythonhosted.org/packages/cf/8b/aa813df4d30d0848dd49f71661bc3c13d08f043cdf36acb0e105e01b8c2a/bun_wheel-1.4.5-py3-none-musllinux_1_2_x86_64.whl", hash = "sha256:0f4c44aaa18bfc98c6ee8239054f87b3b78cb58342854c599ff35f9885550963", size = 48286566, upload-time = "2026-11-21T19:48:38.302Z" },
+    { url = "https://files.pythonhosted.org/packages/8c/4b/081f2c24a7bb320793c2b9f5f19d14e0d6f21d0a51a9f1884f5cc99a2a76/bun_wheel-1.4.5-py3-none-win_amd64.whl", hash = "sha256:9599a0eaf0299550e9596a51a502a11487e0db05fe519e52533d6ea4187e170e", size = 54451344, upload-time = "2026-11-21T19:48:41.418Z" },
+    { url = "https://files.pythonhosted.org/packages/41/63/499546464b4dd0fa482a1241f7c8295ff917132bb2eade710680505ae774/bun_wheel-1.4.5-py3-none-win_arm64.whl", hash = "sha256:bbc259d81a939c554d70d7cd3ee437d07888d0d9a8f0b543eb5f459ef5363077", size = 49064680, upload-time = "2026-11-21T19:48:44.191Z" },
 ]
 
 [[package]]
@@ -452,9 +452,9 @@ version = "7.17.3"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'emscripten'",
-    "python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform == 'emscripten'",
     "python_full_version >= '3.15' and sys_platform != 'emscripten'",
-    "(python_full_version >= '3.11.5' and python_full_version < '3.15' and sys_platform != 'emscripten') or (python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform == 'emscripten')",
+    "python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform == 'emscripten'",
+    "(python_full_version >= '3.11.5' and python_full_version < '3.12') or (python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform != 'emscripten')",
     "python_full_version >= '3.11' and python_full_version < '3.11.5'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/ed/8f/19651ed6f648de7e1383bb759207078e2ad8addeca711187e1cb3a495f14/coverage-7.17.3.tar.gz", hash = "sha256:6695d1bb2a9a2fbd7806d69d78cf30f35eb0f65045da0ec5b5045242fadd6a78", size = 1004507, upload-time = "2026-11-12T12:26:44.986Z" }
@@ -909,7 +909,7 @@ version = "2.16.2"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform != 'emscripten'",
-    "(python_full_version >= '3.11.5' and python_full_version < '3.15' and sys_platform != 'emscripten') or (python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform == 'emscripten')",
+    "(python_full_version >= '3.11.5' and python_full_version < '3.12') or (python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform != 'emscripten')",
     "python_full_version >= '3.11' and python_full_version < '3.11.5'",
 ]
 dependencies = [
@@ -1073,9 +1073,9 @@ version = "2.16.2"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'emscripten'",
-    "python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform == 'emscripten'",
     "python_full_version >= '3.15' and sys_platform != 'emscripten'",
-    "(python_full_version >= '3.11.5' and python_full_version < '3.15' and sys_platform != 'emscripten') or (python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform == 'emscripten')",
+    "python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform == 'emscripten'",
+    "(python_full_version >= '3.11.5' and python_full_version < '3.12') or (python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform != 'emscripten')",
     "python_full_version >= '3.11' and python_full_version < '3.11.5'",
 ]
 dependencies = [
@@ -1348,9 +1348,9 @@ version = "0.3.0"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'emscripten'",
-    "python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform == 'emscripten'",
     "python_full_version >= '3.15' and sys_platform != 'emscripten'",
-    "(python_full_version >= '3.11.5' and python_full_version < '3.15' and sys_platform != 'emscripten') or (python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform == 'emscripten')",
+    "python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform == 'emscripten'",
+    "(python_full_version >= '3.11.5' and python_full_version < '3.12') or (python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform != 'emscripten')",
     "python_full_version >= '3.11' and python_full_version < '3.11.5'",
 ]
 dependencies = [
@@ -1388,9 +1388,9 @@ version = "0.17.0"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'emscripten'",
-    "python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform == 'emscripten'",
     "python_full_version >= '3.15' and sys_platform != 'emscripten'",
-    "(python_full_version >= '3.11.5' and python_full_version < '3.15' and sys_platform != 'emscripten') or (python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform == 'emscripten')",
+    "python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform == 'emscripten'",
+    "(python_full_version >= '3.11.5' and python_full_version < '3.12') or (python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform != 'emscripten')",
     "python_full_version >= '3.11' and python_full_version < '3.11.5'",
 ]
 dependencies = [
@@ -2141,9 +2141,9 @@ version = "7.2.1"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'emscripten'",
-    "python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform == 'emscripten'",
     "python_full_version >= '3.15' and sys_platform != 'emscripten'",
-    "(python_full_version >= '3.11.5' and python_full_version < '3.15' and sys_platform != 'emscripten') or (python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform == 'emscripten')",
+    "python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform == 'emscripten'",
+    "(python_full_version >= '3.11.5' and python_full_version < '3.12') or (python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform != 'emscripten')",
     "python_full_version >= '3.11' and python_full_version < '3.11.5'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/7b/6b/29ef8e752f5854dcc267ded0652c475bec99b86f255957a0d4fcad657b18/multidict-7.2.1.tar.gz", hash = "sha256:e8af3e6f1bdbc31fd762b094133b478b89988eaebc63cbe82b1d9e3bbd15cede", size = 369994, upload-time = "2026-10-24T20:41:35.457Z" }
@@ -2518,9 +2518,9 @@ version = "3.12"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'emscripten'",
-    "python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform == 'emscripten'",
     "python_full_version >= '3.15' and sys_platform != 'emscripten'",
-    "(python_full_version >= '3.11.5' and python_full_version < '3.15' and sys_platform != 'emscripten') or (python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform == 'emscripten')",
+    "python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform == 'emscripten'",
+    "(python_full_version >= '3.11.5' and python_full_version < '3.12') or (python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform != 'emscripten')",
     "python_full_version >= '3.11' and python_full_version < '3.11.5'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/cb/27/eeb9f307bf07060f3d9f9aa0fb8c15b01bdfded0a941e4b2719c7f94cacd/pycparser-3.12.tar.gz", hash = "sha256:f03387877eab82ce01bbdfd0ba7252ee55a90b1c708d5129e2ce915475cf1db6", size = 158785, upload-time = "2026-10-22T13:40:03.56Z" }
@@ -2716,9 +2716,9 @@ version = "2.16.3"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'emscripten'",
-    "python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform == 'emscripten'",
     "python_full_version >= '3.15' and sys_platform != 'emscripten'",
-    "(python_full_version >= '3.11.5' and python_full_version < '3.15' and sys_platform != 'emscripten') or (python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform == 'emscripten')",
+    "python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform == 'emscripten'",
+    "(python_full_version >= '3.11.5' and python_full_version < '3.12') or (python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform != 'emscripten')",
     "python_full_version >= '3.11' and python_full_version < '3.11.5'",
 ]
 dependencies = [
@@ -2775,9 +2775,9 @@ version = "13.1"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'emscripten'",
-    "python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform == 'emscripten'",
     "python_full_version >= '3.15' and sys_platform != 'emscripten'",
-    "(python_full_version >= '3.11.5' and python_full_version < '3.15' and sys_platform != 'emscripten') or (python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform == 'emscripten')",
+    "python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform == 'emscripten'",
+    "(python_full_version >= '3.11.5' and python_full_version < '3.12') or (python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform != 'emscripten')",
 ]
 dependencies = [
     { name = "markdown" },
@@ -3533,9 +3533,9 @@ version = "12.0.3"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'emscripten'",
-    "python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform == 'emscripten'",
     "python_full_version >= '3.15' and sys_platform != 'emscripten'",
-    "(python_full_version >= '3.11.5' and python_full_version < '3.15' and sys_platform != 'emscripten') or (python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform == 'emscripten')",
+    "python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform == 'emscripten'",
+    "(python_full_version >= '3.11.5' and python_full_version < '3.12') or (python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform != 'emscripten')",
     "python_full_version >= '3.11' and python_full_version < '3.11.5'",
 ]
 dependencies = [
@@ -3707,9 +3707,9 @@ version = "17.4"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
     "python_full_version >= '3.15' and sys_platform == 'emscripten'",
-    "python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform == 'emscripten'",
     "python_full_version >= '3.15' and sys_platform != 'emscripten'",
-    "(python_full_version >= '3.11.5' and python_full_version < '3.15' and sys_platform != 'emscripten') or (python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform == 'emscripten')",
+    "python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform == 'emscripten'",
+    "(python_full_version >= '3.11.5' and python_full_version < '3.12') or (python_full_version >= '3.12' and python_full_version < '3.15' and sys_platform != 'emscripten')",
     "python_full_version >= '3.11' and python_full_version < '3.11.5'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/75/79/590c5f0cc7d1661195aeefccb0e342b79f4c77d368d526d028821a390332/websockets-17.4.tar.gz", hash = "sha256:09d3939b70df0c8ad2da145ebd50978bccaee1d565e838b0e7921a34d38571eb", size = 191391, upload-time = "2026-10-30T15:10:35.873Z" }
