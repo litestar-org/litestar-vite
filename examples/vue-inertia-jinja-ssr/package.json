@@ -14,20 +14,20 @@
   },
   "dependencies": {
     "@inertiajs/vue3": "3.11.0",
-    "@vue/server-renderer": "3.5.45",
-    "vue": "3.5.45",
+    "@vue/server-renderer": "3.5.46",
+    "vue": "3.5.46",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@hey-api/openapi-ts": "0.99.0",
     "@tailwindcss/vite": "4.3.5",
-    "@types/node": "25.6.0",
-    "@vitejs/plugin-vue": "6.0.10",
+    "@types/node": "26.6.11",
+    "@vitejs/plugin-vue": "6.1.1",
     "@vue/tsconfig": "0.9.1",
     "litestar-vite-plugin": "file:../..",
     "tailwindcss": "4.3.5",
     "typescript": "6.0.3",
-    "vite": "8.3.8",
+    "vite": "8.4.1",
     "vue-tsc": "3.3.14"
   }
 }
