@@ -1,4 +1,5 @@
 import inspect
+import json
 import os
 import subprocess
 from collections.abc import Callable
@@ -683,6 +684,64 @@ def test_cli_vite_serve_modes(tmp_path: Path) -> None:
     # Watch build branch (dev mode without HMR)
     config.runtime.proxy_mode = None
     _unwrap_command(vite_serve)(app, verbose=False, quiet=False, production=False)
+
+
+def test_cli_tauri_target_uses_scoped_executor_context(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from litestar_vite import TauriConfig
+
+    class TauriExecutor(FakeExecutor):
+        context: str | None = None
+
+        def execute(self, args: list[str], cwd: Path) -> None:
+            self.context = os.environ.get("LITESTAR_VITE_TAURI")
+            super().execute(args, cwd)
+
+    app = _make_app(tmp_path, dev_mode=False, types=False)
+    config = app.plugins.get(VitePlugin).config
+    config.tauri = TauriConfig(conf_path="src-tauri/tauri.conf.json", frontend_dist="native-dist")
+    config._executor_instance = executor = TauriExecutor()
+    conf = tmp_path / "src-tauri" / "tauri.conf.json"
+    conf.parent.mkdir()
+    dev_url = f"http://{config.host}:{config.port}"
+    conf.write_text(json.dumps({"build": {"frontendDist": "../native-dist", "devUrl": dev_url}}))
+    monkeypatch.delenv("LITESTAR_VITE_TAURI", raising=False)
+    (tmp_path / "node_modules").mkdir()
+
+    _unwrap_command(vite_build)(app, verbose=False, quiet=False, target="tauri")
+    assert executor.context is not None
+    assert json.loads(executor.context)["outDir"] == str((tmp_path / "native-dist").resolve())
+    assert "LITESTAR_VITE_TAURI" not in os.environ
+
+    _unwrap_command(vite_serve)(app, verbose=False, quiet=False, production=False, target="tauri")
+    assert executor.context is not None
+    assert json.loads(executor.context)["devUrl"] == dev_url
+    assert "LITESTAR_VITE_TAURI" not in os.environ
+
+
+@pytest.mark.parametrize("kind", ["invalid JSON", "web overlap", "symlink", "wrong port"])
+def test_cli_tauri_rejects_unsafe_target_before_launch(tmp_path: Path, kind: str) -> None:
+    from litestar_vite import TauriConfig
+
+    app = _make_app(tmp_path, dev_mode=False, types=False)
+    config = app.plugins.get(VitePlugin).config
+    config._executor_instance = executor = FakeExecutor()
+    conf = tmp_path / "tauri.conf.json"
+    frontend_dist = "public/native" if kind == "web overlap" else "native-dist"
+    if kind == "symlink":
+        (tmp_path / frontend_dist).symlink_to(tmp_path / "src", target_is_directory=True)
+    port = 1420 if kind == "wrong port" else config.port
+    conf.write_text(
+        "broken"
+        if kind == "invalid JSON"
+        else json.dumps({"build": {"frontendDist": frontend_dist, "devUrl": f"http://{config.host}:{port}"}})
+    )
+    config.tauri = TauriConfig(conf_path=conf, frontend_dist=frontend_dist)
+
+    with pytest.raises(SystemExit) as exc_info:
+        _unwrap_command(vite_serve)(app, verbose=False, quiet=False, production=False, target="tauri")
+
+    assert exc_info.value.code == 1
+    assert not executor.executes
 
 
 def test_cli_vite_status(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -147,6 +147,10 @@ declare module "./generated/*" {
     export type RealtimeChannels = Record<string, any>;
 }
 declare module "./generated/routes" {
+    export function createRoutes(options: { serverUrl: string; allowInsecureLoopback?: boolean }): {
+        route: typeof route;
+        wsRoute: typeof wsRoute;
+    };
     export const route: any;
     export const toRoute: any;
     export const wsRoute: any;
@@ -612,6 +616,8 @@ def _write_typescript_stubs(ts_dir: Path) -> None:
     stub_generated = ts_dir / "generated"
     stub_generated.mkdir(exist_ok=True)
     (stub_generated / "routes.d.ts").write_text(
+        "export function createRoutes(options: { serverUrl: string; allowInsecureLoopback?: boolean }): { "
+        "route: typeof route; wsRoute: typeof wsRoute };\n"
         "export const route: any;\n"
         "export const toRoute: any;\n"
         "export const wsRoute: any;\n"
@@ -629,6 +635,11 @@ def _write_typescript_stubs(ts_dir: Path) -> None:
     stub_api.mkdir(exist_ok=True)
     (stub_api / "types.gen.d.ts").write_text(
         "export interface InvoiceSummary { id: number; total: number; }\n", encoding="utf-8"
+    )
+    stub_generated_api = stub_generated / "api"
+    stub_generated_api.mkdir(exist_ok=True)
+    (stub_generated_api / "client.d.ts").write_text(
+        "export function createClient(options: { baseUrl: string; fetch: typeof fetch }): unknown;\n", encoding="utf-8"
     )
     (stub_generated / "api.d.ts").write_text(
         "export const client: any;\n"

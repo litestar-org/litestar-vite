@@ -1001,6 +1001,23 @@ function resolveWsUrl(path: string, serverUrl: string = WS_SERVER_URL): string {
   return normalizedPath;
 }}
 
+function formatWebSocketRoutePath<T extends WebSocketRouteName>(
+  name: T,
+  params?: RouteParams<T>,
+): string {{
+  const def = routeDefinitions[name] as {{ protocol?: string; methods?: readonly string[] }} | undefined;
+  if (!def) {{
+    throw new Error(`Route "${{String(name)}}" not found`);
+  }}
+  const isWsRoute =
+    def.protocol === 'websocket' ||
+    (!def.protocol && Array.isArray(def.methods) && def.methods.some((m) => String(m).toUpperCase() === 'WS'));
+  if (!isWsRoute) {{
+    throw new Error(`Route "${{String(name)}}" is not a WebSocket route`);
+  }}
+  return formatRoutePath(name, params);
+}}
+
 /**
  * Generate a WebSocket URL (`ws://` or `wss://`) for a named WebSocket route.
  */
@@ -1017,17 +1034,7 @@ export function wsRoute<T extends WebSocketRouteName>(
   name: T,
   params?: RouteParams<T>,
 ): string {{
-  const def = routeDefinitions[name] as {{ protocol?: string; methods?: readonly string[] }} | undefined;
-  if (!def) {{
-    throw new Error(`Route "${{String(name)}}" not found`);
-  }}
-  const isWsRoute =
-    def.protocol === 'websocket' ||
-    (!def.protocol && Array.isArray(def.methods) && def.methods.some((m) => String(m).toUpperCase() === 'WS'));
-  if (!isWsRoute) {{
-    throw new Error(`Route "${{String(name)}}" is not a WebSocket route`);
-  }}
-  return resolveWsUrl(formatRoutePath(name, params));
+  return resolveWsUrl(formatWebSocketRoutePath(name, params));
 }}
 
 /**
@@ -1060,6 +1067,42 @@ export function route<T extends RouteName>(
   return API_URL ? API_URL.replace(/\\/$/, '') + url : url;
 }}
 route.ws = wsRoute;
+
+export interface RouteClientOptions {{
+  /** Absolute HTTPS origin of the API. A loopback HTTP origin can be enabled for development. */
+  serverUrl: string;
+  allowInsecureLoopback?: boolean;
+}}
+
+/** Bind the generated HTTP and WebSocket helpers to a single API origin. */
+export function createRoutes({{ serverUrl, allowInsecureLoopback = false }}: RouteClientOptions): {{
+  route: typeof route;
+  wsRoute: typeof wsRoute;
+}} {{
+  // Validate the input form before URL normalization removes empty query or fragment delimiters.
+  const isOrigin = /^https?:\\/\\/[^/\\\\\\s?#@]+\\/?$/i.test(serverUrl);
+  const isHttpLoopback = /^http:\\/\\/(?:localhost|127\\.0\\.0\\.1|\\[::1\\])(?::[0-9]+)?\\/?$/i.test(serverUrl);
+  if (!isOrigin || (!/^https:/i.test(serverUrl) && !(allowInsecureLoopback && isHttpLoopback))) {{
+    throw new Error('Route serverUrl must be an HTTPS origin (or an explicitly allowed HTTP loopback origin)');
+  }}
+  const origin = new URL(serverUrl).origin;
+
+  function absolute(path: string): string {{
+    const url = new URL(path, origin);
+    if (url.origin !== origin) {{
+      throw new Error('Route URL must stay within the configured server origin');
+    }}
+    return url.href;
+  }}
+
+  const boundWsRoute: typeof wsRoute = <T extends WebSocketRouteName>(name: T, params?: RouteParams<T>) =>
+    resolveWsUrl(absolute(formatWebSocketRoutePath(name, params)));
+  const boundRoute: typeof route = Object.assign(
+    <T extends RouteName>(name: T, params?: RouteParams<T>) => absolute(formatRoutePath(name, params)),
+    {{ ws: boundWsRoute }},
+  );
+  return {{ route: boundRoute, wsRoute: boundWsRoute }};
+}}
 
 /** Check if a route exists */
 export function hasRoute(name: string): name is RouteName {{

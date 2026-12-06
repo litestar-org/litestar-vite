@@ -63,6 +63,12 @@ Add `zod` to the install command if Zod generation is enabled. Then rerun `lites
 - For local development: run `litestar run --debug` (or set `LITESTAR_DEBUG=1`) or set `VITE_DEV_MODE=true` to enable `dev_mode=True`.
 - For production: run `litestar assets build` before starting the server.
 
+### Tauri Build Directory or Development URL Mismatch
+
+If `tauri_target` reports an error, check that `build.frontendDist` in the Tauri JSON points to the configured `TauriConfig.frontend_dist` from the JSON file's directory. Use a dedicated project directory outside the web bundle and frontend sources. Check that `build.devUrl` matches the Litestar runtime's scheme, host, and port.
+
+Doctor reads the Tauri JSON and leaves it untouched. A dynamic Vite configuration can override the declared dev server settings. Run `litestar assets serve --target tauri` to verify Vite's resolved scheme, host and strict port. Apply the same settings to the effective Tauri configuration when using platform overrides. If a stopped build leaves a sibling `.<output-name>.litestar-vite-tauri.lock` directory, check that no process is building that output before removing the empty lock directory. [Tauri SPA setup](production-and-deploy.md#package-an-spa-with-tauri-v2)
+
 ### Blank Initial Inertia Page
 
 **Cause**: `InertiaConfig.use_script_element` defaults to `True` (emitting `<script type="application/json" data-page="app">`), while `@inertiajs/*` v2 defaults to reading the legacy `data-page` HTML attribute unless `useScriptElementForInitialPage: true` is set.

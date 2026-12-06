@@ -9,6 +9,12 @@ Litestar Vite coordinates the Python ASGI process and the JavaScript Vite / SSR 
 
 ---
 
+## Tauri Target Context
+
+`litestar assets build --target tauri` and `litestar assets serve --target tauri` pass validated target paths and development settings to the Vite child process. This context is scoped to the command. The shared runtime bridge continues to carry the common web and type generation settings. Native client bundles receive `import.meta.env.LITESTAR_TARGET` with the value `"tauri"`.
+
+In the generated `routes.ts`, call `createRoutes({ serverUrl })` and set `allowInsecureLoopback: true` when needed to bind typed `route` and `wsRoute` helpers to a specific API origin. A bound `route.ws` is also available. The direct exports keep their existing environment configuration and same-origin defaults. See [Tauri SPA setup](../learn/production-and-deploy.md#package-an-spa-with-tauri-v2).
+
 ## `.litestar.json` Bridge Configuration
 
 On application startup (and before CLI asset commands), `VitePlugin` writes `.litestar.json` to the project root (or `LITESTAR_VITE_CONFIG_PATH`). The `litestar-vite-plugin` Vite plugin and the Astro, SvelteKit, and Nuxt integrations read this file via `readBridgeConfig()` (`BridgeSchema`) so paths, ports, and typegen flags never have to be duplicated across `app.py` and `vite.config.ts`.

@@ -37,6 +37,7 @@ from litestar_vite.config import (
     InertiaSSRConfig,
     PathConfig,
     RuntimeConfig,
+    TauriConfig,
     TypeGenConfig,
     ViteConfig,
 )
@@ -58,6 +59,7 @@ __all__ = (
     "StaticPlacement",
     "StaticServerConfig",
     "StaticServerMount",
+    "TauriConfig",
     "TypeGenConfig",
     "ViteAssetLoader",
     "ViteConfig",

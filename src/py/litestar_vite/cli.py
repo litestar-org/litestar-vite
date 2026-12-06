@@ -18,6 +18,7 @@ from rich.prompt import Confirm, Prompt
 from litestar_vite.codegen import encode_deterministic_json, generate_routes_json, generate_routes_ts, write_if_changed
 from litestar_vite.codegen._routes import RouteNameCollisionError
 from litestar_vite.config import DeployConfig, ExternalDevServer, LoggingConfig, TypeGenConfig, ViteConfig
+from litestar_vite.config._tauri import TAURI_TARGET_ENV, resolve_tauri_target  # pyright: ignore[reportPrivateUsage]
 from litestar_vite.deploy import ViteDeployer, format_bytes
 from litestar_vite.doctor import ViteDoctor
 from litestar_vite.exceptions import ViteExecutionError
@@ -833,7 +834,8 @@ def vite_update(app: "Litestar", latest: "bool", verbose: "bool", quiet: "bool")
 @vite_group.command(name="build", help="Building frontend assets with Vite.")
 @option("--verbose", type=bool, help="Enable verbose output.", default=False, is_flag=True)
 @option("--quiet", type=bool, help="Suppress non-essential output.", default=False, is_flag=True)
-def vite_build(app: "Litestar", verbose: "bool", quiet: "bool") -> None:
+@option("--target", type=Choice(["web", "tauri"]), default="web", help="Frontend build target.")
+def vite_build(app: "Litestar", verbose: "bool", quiet: "bool", target: str = "web") -> None:
     """Run vite build.
 
     Raises:
@@ -850,9 +852,15 @@ def vite_build(app: "Litestar", verbose: "bool", quiet: "bool") -> None:
         console.rule("Starting [blue]Vite[/] build process", align="left")
     try:
         root_dir = plugin.config.root_dir or Path.cwd()
-        _prepare_and_build(plugin.config, Path(root_dir), console, app, verbose)
+        tauri_context = (
+            _temporary_env_var(TAURI_TARGET_ENV, resolve_tauri_target(plugin.config, serve=False))
+            if target == "tauri"
+            else contextlib.nullcontext()
+        )
+        with tauri_context:
+            _prepare_and_build(plugin.config, Path(root_dir), console, app, verbose)
         console.print("[bold green]✓ Assets built[/]")
-    except ViteExecutionError as e:
+    except (ValueError, ViteExecutionError) as e:
         console.print(f"[red]Vite build failed: {e!s}[/]")
         raise SystemExit(1) from None
 
@@ -951,7 +959,8 @@ def vite_deploy(
 @option("--verbose", type=bool, help="Enable verbose output.", default=False, is_flag=True)
 @option("--quiet", type=bool, help="Suppress non-essential output.", default=False, is_flag=True)
 @option("--production", type=bool, help="Force production mode (run serve_command).", default=False, is_flag=True)  # pyright: ignore
-def vite_serve(app: "Litestar", verbose: "bool", quiet: "bool", production: "bool") -> None:
+@option("--target", type=Choice(["web", "tauri"]), default="web", help="Frontend development target.")
+def vite_serve(app: "Litestar", verbose: "bool", quiet: "bool", production: "bool", target: str = "web") -> None:
     """Run frontend server.
 
     In dev mode (default): Runs the dev server (npm run dev) for all frameworks.
@@ -966,6 +975,21 @@ def vite_serve(app: "Litestar", verbose: "bool", quiet: "bool", production: "boo
     plugin = app.plugins.get(VitePlugin)
 
     _apply_cli_log_level(plugin.config, verbose=verbose, quiet=quiet)
+    if target == "tauri":
+        if production:
+            console.print("[red]The Tauri serve target is for development.[/]")
+            raise SystemExit(1)
+        try:
+            tauri_target = resolve_tauri_target(plugin.config, serve=True)
+            if plugin.config.set_environment:
+                set_environment(config=plugin.config, app=app)
+            with _temporary_env_var(TAURI_TARGET_ENV, tauri_target):
+                plugin.config.executor.execute(plugin.config.run_command, cwd=plugin.config.root_dir)
+        except (ValueError, ViteExecutionError) as e:
+            console.print(f"[red]Tauri frontend failed: {e!s}[/]")
+            raise SystemExit(1) from None
+        return
+
     if plugin.config.set_environment:
         set_environment(config=plugin.config, app=app)
 

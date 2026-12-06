@@ -1494,3 +1494,69 @@ def test_generate_routes_ts_quotes_non_identifier_query_params() -> None:
     ts_content = generate_routes_ts(app, openapi_schema=app.openapi_schema.to_schema())
 
     assert '"filter-by"?: string;' in ts_content
+
+
+def test_generated_tauri_routes_factory_is_per_origin_and_strictly_typed(tmp_path: Path) -> None:
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    tsc = Path(__file__).resolve().parents[4] / "node_modules" / "typescript" / "bin" / "tsc"
+    if node is None or not tsc.is_file():
+        pytest.skip("requires repository npm dependencies and Node.js")
+
+    @get("/api/books/{book_id:int}", name="book")
+    async def book(book_id: FromPath[int]) -> int:
+        return book_id
+
+    @websocket("/ws/{room:str}", name="chat")
+    async def chat(socket: WebSocket, room: FromPath[str]) -> None:
+        await socket.accept()
+        await socket.send_text(room)
+
+    generated = generate_routes_ts(Litestar([book, chat]))
+    (tmp_path / "routes.mts").write_text(generated)
+    (tmp_path / "assertions.mts").write_text(
+        r"""
+import { createRoutes, route } from './routes.mts'
+const first = createRoutes({ serverUrl: 'https://api.example.test' })
+const second = createRoutes({ serverUrl: 'https://other.example.test:8443/' })
+if (route('book', { book_id: 2 }) !== '/api/books/2') throw new Error('web')
+if (first.route('book', { book_id: 2 }) !== 'https://api.example.test/api/books/2') throw new Error('http')
+if (second.route.ws('chat', { room: 'a/b' }) !== 'wss://other.example.test:8443/ws/a%2Fb') throw new Error('ws')
+if (createRoutes({ serverUrl: 'http://[::1]:8000', allowInsecureLoopback: true }).wsRoute('chat', { room: 'a' }) !== 'ws://[::1]:8000/ws/a') throw new Error('loopback')
+for (const serverUrl of ['//api.example.test', 'https://user@api.example.test', 'https://api.example.test/a', 'https://api.example.test/?', 'https://api.example.test/#', 'http://localhost:8000', 'https://api.example.test\\evil']) {
+  try { createRoutes({ serverUrl }); } catch { continue; }
+  throw new Error('accepted ' + serverUrl)
+}
+if (false) {
+  // @ts-expect-error required path parameter
+  first.route('book')
+  // @ts-expect-error invalid path parameter
+  first.route('book', { book_id: '2' })
+  // @ts-expect-error websocket helper rejects HTTP routes
+  first.wsRoute('book', { book_id: 2 })
+}
+"""
+    )
+    result = subprocess.run(
+        [
+            node,
+            str(tsc),
+            "--noEmit",
+            "--strict",
+            "--target",
+            "es2022",
+            "--module",
+            "nodenext",
+            "--allowImportingTsExtensions",
+            "assertions.mts",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    result = subprocess.run([node, "assertions.mts"], cwd=tmp_path, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr

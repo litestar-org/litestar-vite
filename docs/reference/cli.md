@@ -108,6 +108,7 @@ litestar assets serve [OPTIONS]
 | `--verbose` | `bool` | `False` | Enable verbose output. |
 | `--quiet` | `bool` | `False` | Suppress non-essential output. |
 | `--production` | `bool` | `False` | Force production mode (run serve_command). |
+| `--target` | `Choice` | `"web"` | Frontend development target. (Choices: `web`, `tauri`) |
 
 #### `litestar assets build`
 
@@ -123,6 +124,7 @@ litestar assets build [OPTIONS]
 | --- | --- | --- | --- |
 | `--verbose` | `bool` | `False` | Enable verbose output. |
 | `--quiet` | `bool` | `False` | Suppress non-essential output. |
+| `--target` | `Choice` | `"web"` | Frontend build target. (Choices: `web`, `tauri`) |
 
 #### `litestar assets deploy`
 

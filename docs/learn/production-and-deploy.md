@@ -26,6 +26,77 @@ This command:
 2. Runs `vite build` (and `vite build --ssr` when SSR is enabled) using your configured `RuntimeConfig.executor` (`node`, `bun`, `deno`, `pnpm`, `yarn`).
 3. Emits hashed assets (`assets/main-B9x8K2.js`, `assets/main-D4f1A9.css`) and `<bundle_dir>/.vite/manifest.json` (or `manifest.json`).
 
+## Package an SPA with Tauri v2
+
+Use one SPA source tree with a separate Tauri build. Place a static `index.html` at the project root and load the frontend entry point with a Vite module script. Choose a dedicated directory for the native bundle, separate from the web bundle and source directories.
+
+```python
+from litestar_vite import RuntimeConfig, TauriConfig, ViteConfig
+
+config = ViteConfig(
+    mode="spa",
+    runtime=RuntimeConfig(host="127.0.0.1", port=1420),
+    tauri=TauriConfig(
+        conf_path="src-tauri/tauri.conf.json",
+        frontend_dist="native-dist",
+    ),
+    types=True,
+)
+```
+
+Set these properties under `build` in `src-tauri/tauri.conf.json`. Tauri resolves `frontendDist` relative to its configuration file and runs the hooks from the frontend project.
+
+```json
+{
+  "build": {
+    "beforeBuildCommand": "litestar assets build --target tauri",
+    "beforeDevCommand": "litestar assets serve --target tauri",
+    "devUrl": "http://127.0.0.1:1420",
+    "frontendDist": "../native-dist"
+  }
+}
+```
+
+The build uses relative asset URLs. Choose a new or empty output directory for the first build. Subsequent builds refresh the owned directory, identified by a sibling ownership file. Its HTML entry is independent of Litestar templating, and the package excludes the web manifest and runtime bridge. The native target skips Vite's web public directory. Set `TauriConfig(public_dir=...)` to copy files from a dedicated directory you intend to distribute. Keep its contents public.
+
+Leave `base`, `build.outDir`, and the HTML entry for the native target to resolve. Run the API separately for native development and disable its managed Vite process while Tauri owns the frontend dev server. Development uses a fixed Vite port, so a port conflict stops startup. Set both `build.devUrl` and the Litestar runtime host and port to the actual development address for a remote WebView. If Vite configures HTTPS, use HTTPS in both places. `litestar assets doctor --check` checks the declared settings and native serve checks Vite's resolved settings. [Tauri Vite configuration](https://v2.tauri.app/start/frontend/vite/)
+
+### Native API requests
+
+Generated `createRoutes()` binds HTTP and WebSocket routes to one validated API origin per client. Use a production HTTPS origin without credentials, a path prefix, queries, or fragments. Enable `allowInsecureLoopback` explicitly for HTTP on `localhost`, `127.0.0.1`, or `[::1]` during development. The bound WebSocket helper derives the corresponding `wss:` or `ws:` URL.
+
+Configure the native HTTP client separately from the web client. The application owns token acquisition and storage. This example uses the generated Fetch SDK and takes an app-owned token callback. Pass the returned `sdkClient` as the `client` option to generated operations. Use `apiFetch` to request a named route directly. [Hey API custom clients](https://heyapi.dev/docs/openapi/typescript/clients/fetch#createclient)
+
+```ts
+import { createClient } from "./generated/api/client"
+import { createRoutes } from "./generated/routes"
+
+export function createNativeApi(serverUrl: string, getBearerToken: () => Promise<string>) {
+  const routes = createRoutes({ serverUrl })
+  const origin = new URL(serverUrl).origin
+
+  const apiFetch: typeof fetch = async (input, init) => {
+    const request = new Request(input instanceof Request ? input : new URL(input, origin), init)
+    const url = new URL(request.url)
+    if (url.origin !== origin || url.username || url.password) {
+      throw new Error("Native API request must target its configured origin")
+    }
+    const headers = new Headers(request.headers)
+    headers.delete("Cookie")
+    headers.set("Authorization", `Bearer ${await getBearerToken()}`)
+    return fetch(new Request(request, { headers, credentials: "omit", redirect: "error" }))
+  }
+
+  return { ...routes, apiFetch, sdkClient: createClient({ baseUrl: origin, fetch: apiFetch }) }
+}
+```
+
+- Keep the web client's cookie and CSRF flow. Native endpoints authenticate the bearer credential and enforce the same authorization requirements as any other client.
+- Match the packaged WebView's observed Origin header in the API's CORS allowlist. The origin can depend on the platform and Tauri configuration. Allow the required methods and the `Authorization` header. For a platform that sends an opaque origin, use an app-owned transport such as the Tauri HTTP plugin scoped to the API origin. Keep Tauri capabilities limited to the intended windows and API addresses. [Tauri WebView origin settings](https://v2.tauri.app/reference/config/#usehttpsscheme) · [Tauri HTTP client permissions](https://v2.tauri.app/plugin/http-client/#javascript)
+- Set Tauri's CSP `connect-src` to the exact HTTPS API origin and, when needed, the corresponding WSS origin. Browser WebSockets cannot attach an arbitrary `Authorization` header. Use the application's WebSocket authentication policy. [Tauri CSP](https://v2.tauri.app/security/csp/)
+- Keep service worker registration under app control. A shared frontend can guard web registration with `import.meta.env.LITESTAR_TARGET !== "tauri"`.
+- Test the packaged app on each target WebView. Check that the HTML and assets load, the actual origin passes CORS, an authorized request succeeds, a redirect fails, and the normal web client's CSRF behavior still works.
+
 ---
 
 ## Production Configuration & Granian Static Serving

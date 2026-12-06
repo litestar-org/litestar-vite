@@ -29,6 +29,7 @@ from litestar_vite.config._inertia import InertiaConfig, InertiaSSRConfig, Inert
 from litestar_vite.config._paths import PathConfig  # pyright: ignore[reportPrivateUsage]
 from litestar_vite.config._runtime import ExternalDevServer, RuntimeConfig, detect_runtime, detect_runtime_marker  # pyright: ignore[reportPrivateUsage]
 from litestar_vite.config._spa import LoggingConfig, SPAConfig  # pyright: ignore[reportPrivateUsage]
+from litestar_vite.config._tauri import TauriConfig  # pyright: ignore[reportPrivateUsage]
 from litestar_vite.config._types import TypeGenConfig  # pyright: ignore[reportPrivateUsage]
 from litestar_vite.config._vite import PaginationContainer, ViteConfig  # pyright: ignore[reportPrivateUsage]
 
@@ -46,6 +47,7 @@ __all__ = (
     "PathConfig",
     "RuntimeConfig",
     "SPAConfig",
+    "TauriConfig",
     "TypeGenConfig",
     "ViteConfig",
     "detect_runtime",

@@ -23,6 +23,7 @@ from litestar_vite.config._runtime import (
     detect_runtime,
 )
 from litestar_vite.config._spa import LoggingConfig, SPAConfig  # pyright: ignore[reportPrivateUsage]
+from litestar_vite.config._tauri import TauriConfig  # pyright: ignore[reportPrivateUsage]
 from litestar_vite.config._types import TypeGenConfig  # pyright: ignore[reportPrivateUsage]
 
 logger = logging.getLogger("litestar_vite")
@@ -48,6 +49,7 @@ __all__ = (
     "PathConfig",
     "RuntimeConfig",
     "SPAConfig",
+    "TauriConfig",
     "TypeGenConfig",
     "ViteConfig",
     "detect_runtime",
@@ -177,6 +179,9 @@ class ViteConfig:
     """Route path where `AppHandler` registers its catch-all SPA handler (`'/'` by default)."""
     include_root_spa_paths: bool = False
     """Also register root `'/'` and `'/{path:path}'` SPA routes when `spa_path` is set to a non-root prefix."""
+
+    tauri: TauriConfig | None = None
+    """Opt-in configuration for the Tauri static and development targets."""
 
     _executor_instance: "JSExecutor | None" = field(default=None, repr=False)
     _mode_auto_detected: bool = field(default=False, repr=False)
