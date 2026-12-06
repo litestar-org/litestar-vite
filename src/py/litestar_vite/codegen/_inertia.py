@@ -406,12 +406,14 @@ def extract_inertia_pages(
             visible_pages.append(page)
         else:
             if hidden_support is None:
-                hidden_support = OpenAPISupport.from_app(app, None)
-            page.props_type = fallback_type
+                hidden_support = OpenAPISupport.from_app(app, None, allow_default_config=True)
             if hidden_support.schema_creator is not None:
                 _, result = resolve_page_props_field_definition(route_handler, hidden_support.schema_creator)
                 if isinstance(result, (Schema, Reference)):
+                    page.props_type = fallback_type
                     hidden_schemas.append((page, result))
+            elif raw_type := get_return_type_name(route_handler):
+                page.props_type, _ = python_type_to_typescript(raw_type, fallback=fallback_type)
 
     if hidden_schemas and hidden_support is not None and hidden_support.context is not None:
         registry = hidden_support.context.schema_registry

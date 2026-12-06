@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 from litestar._openapi.datastructures import OpenAPIContext  # pyright: ignore[reportPrivateUsage]
 from litestar._openapi.schema_generation import SchemaCreator  # pyright: ignore[reportPrivateUsage]
 from litestar.handlers import HTTPRouteHandler
+from litestar.openapi.config import OpenAPIConfig
 from litestar.openapi.spec import Reference, Schema
 from litestar.response import Response as LitestarResponse
 from litestar.response import Template
@@ -42,17 +43,20 @@ class OpenAPISupport:
     schema_creator: SchemaCreator | None
 
     @classmethod
-    def from_app(cls, app: "Litestar", openapi_schema: dict[str, Any] | None) -> "OpenAPISupport":
+    def from_app(
+        cls, app: "Litestar", openapi_schema: dict[str, Any] | None, *, allow_default_config: bool = False
+    ) -> "OpenAPISupport":
         """Create OpenAPISupport from a Litestar application.
 
         Args:
             app: Litestar application instance.
             openapi_schema: Optional OpenAPI schema dict exported by Litestar.
+            allow_default_config: Use an ephemeral OpenAPIConfig when the app disables OpenAPI.
 
         Returns:
             OpenAPISupport instance.
         """
-        context, creator = try_create_openapi_context(app)
+        context, creator = try_create_openapi_context(app, allow_default_config=allow_default_config)
         return cls(openapi_schema=openapi_schema, context=context, schema_creator=creator)
 
     @property
@@ -65,7 +69,9 @@ class OpenAPISupport:
         return self.context is not None and self.schema_creator is not None
 
 
-def try_create_openapi_context(app: "Litestar") -> tuple[OpenAPIContext | None, SchemaCreator | None]:
+def try_create_openapi_context(
+    app: "Litestar", *, allow_default_config: bool = False
+) -> tuple[OpenAPIContext | None, SchemaCreator | None]:
     """Create OpenAPIContext and SchemaCreator if available.
 
     This mirrors Litestar's internal OpenAPI setup but is tolerant of missing
@@ -73,13 +79,16 @@ def try_create_openapi_context(app: "Litestar") -> tuple[OpenAPIContext | None, 
 
     Args:
         app: Litestar application instance.
+        allow_default_config: Use an ephemeral OpenAPIConfig when the app disables OpenAPI.
 
     Returns:
         Tuple of (OpenAPIContext or None, SchemaCreator or None).
     """
     openapi_config = app.openapi_config
     if openapi_config is None:
-        return None, None
+        if not allow_default_config:
+            return None, None
+        openapi_config = OpenAPIConfig(title="Page props", version="1")
 
     with contextlib.suppress(AttributeError, TypeError, ValueError):
         openapi_context = OpenAPIContext(

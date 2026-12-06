@@ -1312,6 +1312,40 @@ def test_ambiguous_routes_leave_existing_integration_artifacts_intact(tmp_path: 
     assert [path.stat().st_mtime_ns for path in existing] == mtimes
 
 
+def test_mixed_http_and_websocket_route_name_collision_fails() -> None:
+    @get("/events")
+    async def events() -> list[str]:
+        return []
+
+    @websocket("/ws/events", name="events")
+    async def stream_events(socket: WebSocket) -> None:
+        await socket.accept()
+
+    with pytest.raises(ValueError, match=r"events.*GET /events.*WS /ws/events"):
+        generate_routes_json(Litestar([events, stream_events]))
+
+
+def test_hidden_route_opt_in_rejects_controller_and_app_layer_declarations() -> None:
+    class HiddenController(Controller):
+        path = "/ctrl"
+        include_in_schema = False
+        opt = {"litestar_vite_route": "from_controller"}
+
+        @get("/item", name="from_controller")
+        async def from_controller(self) -> dict[str, str]:
+            return {}
+
+    @get("/app-hidden", name="from_app", include_in_schema=False)
+    async def from_app() -> dict[str, str]:
+        return {}
+
+    ctrl_routes = generate_routes_json(Litestar([HiddenController]))["routes"]
+    assert "from_controller" not in ctrl_routes
+
+    app_routes = generate_routes_json(Litestar([from_app], opt={"litestar_vite_route": "from_app"}))["routes"]
+    assert "from_app" not in app_routes
+
+
 @pytest.mark.parametrize(
     ("only_routes", "exclude_routes", "expected_names"),
     [

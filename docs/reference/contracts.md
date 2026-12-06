@@ -112,24 +112,37 @@ Both Python and the Vite plugin use this metadata for route generation. An opted
 
 ```json
 {
-  "servers": "ws://127.0.0.1:8000",
+  "litestar_version": "2.25.0",
+  "servers": {
+    "default": {
+      "host": "127.0.0.1:8000",
+      "protocol": "ws"
+    }
+  },
   "routes": {
     "books:list": {
       "uri": "/api/books",
       "methods": ["GET"],
       "method": "get",
-      "parameters": {},
       "queryParameters": {
-        "q": { "type": "string", "required": false, "default": null }
-      },
-      "operationId": "list_books_api_books_get"
+        "q": "string | undefined"
+      }
+    },
+    "manifest": {
+      "uri": "/ops/{item_id}",
+      "methods": ["GET"],
+      "method": "get",
+      "openapi": false,
+      "parameters": ["item_id"],
+      "parameterTypes": {
+        "item_id": "number"
+      }
     },
     "ws_notifications": {
       "uri": "/ws/notifications",
-      "methods": [],
+      "methods": ["WS"],
+      "method": "ws",
       "protocol": "websocket",
-      "parameters": {},
-      "queryParameters": {},
       "channel_key": "ws__notifications"
     }
   }

@@ -693,3 +693,25 @@ def test_resolve_asyncapi_document_rewrites_real_plugin_operation_reply() -> Non
     assert reply["channel"]["$ref"] == "#/channels/ws__results"
     assert reply["messages"] == [{"$ref": "#/channels/ws__results/messages/Result"}]
     _assert_refs_resolve(doc)
+
+
+def test_opted_in_hidden_websocket_route_preserves_asyncapi_channel_key() -> None:
+    """Opted-in hidden WebSocket routes emit openapi: false while retaining their AsyncAPI channel_key."""
+
+    @websocket("/ws/private", name="private_ws", opt={"include_in_schema": False, "litestar_vite_route": "private_ws"})
+    async def private_ws(socket: WebSocket) -> None:
+        await socket.accept()
+
+    asyncapi_plugin = AsyncAPIPlugin(
+        doc={
+            "asyncapi": "3.0.0",
+            "info": {"title": "Test", "version": "1.0.0"},
+            "channels": {"ws__private": {"address": "/ws/private", "bindings": {"ws": {}}}},
+        }
+    )
+    app = Litestar(route_handlers=[private_ws], plugins=[asyncapi_plugin])
+    rows = generate_routes_json(app)["routes"]
+
+    assert rows["private_ws"]["openapi"] is False
+    assert rows["private_ws"]["protocol"] == "websocket"
+    assert rows["private_ws"]["channel_key"] == "ws__private"
