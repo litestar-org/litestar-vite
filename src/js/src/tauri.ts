@@ -1,7 +1,7 @@
 import fs from "node:fs/promises"
 import path from "node:path"
 import type { Plugin, ResolvedConfig } from "vite"
-import { buildInputOptions, bundlerOptionKey, resolveUserBuildInput } from "./shared/vite-compat.js"
+import { buildInputOptions, hasBundlerOutputOverride, resolveUserBuildInput } from "./shared/vite-compat.js"
 
 interface TauriTarget {
   root: string
@@ -131,13 +131,11 @@ export function createTauriPlugin(target: TauriTarget, options: TauriPluginOptio
 
   function verifyBuild(config: Pick<ResolvedConfig, "base" | "build" | "publicDir">): void {
     const { build } = config
-    const output = build[bundlerOptionKey()]?.output
-    const outputOptions = Array.isArray(output) ? output : [output]
     if (
       config.base !== "./" ||
       config.publicDir !== (publicDir || "") ||
       path.resolve(root, build.outDir) !== outDir ||
-      outputOptions.some((entry) => entry?.dir || entry?.file) ||
+      hasBundlerOutputOverride(build) ||
       build.ssr ||
       build.lib ||
       build.watch ||

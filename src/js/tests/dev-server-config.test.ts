@@ -6,6 +6,7 @@ import { build, createServer } from "vite"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import litestar from "../src"
+import { buildBundlerOptions } from "../src/shared/vite-compat"
 
 describe("Vite configs", () => {
   it.each(["../vitest.config.ts", "../src/dev-server/vite.config.ts", "../src/server-starting/vite.config.ts"])("%s uses ESM-native directory paths", (relativePath) => {
@@ -199,6 +200,12 @@ it("rejects Vite environment output overrides before cleanup", async () => {
       build({
         ...input,
         environments: { client: { build: { outDir: untouched } } },
+      }),
+    ).rejects.toThrow("Tauri builds require the dedicated output directory")
+    await expect(
+      build({
+        ...input,
+        environments: { client: { build: buildBundlerOptions({ output: [{ dir: untouched }] }) } },
       }),
     ).rejects.toThrow("Tauri builds require the dedicated output directory")
     expect(fs.readFileSync(marker, "utf8")).toBe("keep unrelated files")
