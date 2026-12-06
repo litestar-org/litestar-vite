@@ -255,7 +255,7 @@ export async function runHeyApiGeneration(config: TypeGenCoreConfig, configPath:
     return sdkOutput
   }
 
-  const runtime = executor || detectExecutor()
+  const runtime = executor?.trim().toLowerCase() || detectExecutor()
   // bunx cannot make both pinned tools available in one invocation.
   if (runtime === "bun") {
     throw new MissingHeyApiError(runtime, generateZod)

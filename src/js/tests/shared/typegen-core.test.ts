@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 const mocks = vi.hoisted(() => ({
   execFile: vi.fn(),
   existsSync: vi.fn(() => true),
+  rmSync: vi.fn(),
   readFileSync: vi.fn((filePath?: string) => {
     if (typeof filePath === "string" && filePath.endsWith("asyncapi.json")) {
       return JSON.stringify({ asyncapi: "3.0.0", channels: { chat: {} } })
@@ -31,9 +32,11 @@ vi.mock("node:fs", async () => {
       ...actual.default,
       existsSync: mocks.existsSync,
       readFileSync: mocks.readFileSync,
+      rmSync: mocks.rmSync,
     },
     existsSync: mocks.existsSync,
     readFileSync: mocks.readFileSync,
+    rmSync: mocks.rmSync,
   }
 })
 

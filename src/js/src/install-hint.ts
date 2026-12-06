@@ -71,7 +71,7 @@ const PACKAGE_MANAGER_EXECUTORS: Readonly<Record<string, string>> = {
 }
 
 export function resolveInstallHint(pkg: string | readonly string[] = "@hey-api/openapi-ts", executor?: string): string {
-  const runtime = executor || detectExecutor()
+  const runtime = executor?.trim().toLowerCase() || detectExecutor()
   const packageSpecs = typeof pkg === "string" ? [pkg] : pkg
   const packageArgs = packageSpecs.join(" ")
   switch (runtime) {
@@ -145,7 +145,7 @@ function resolveDenoPackageSpec(packageSpec: string, binName?: string): string {
  * display/back-compat helper.
  */
 export function resolvePackageExecutorArgv(args: string[], executor?: string, options: PackageExecutorArgvOptions = {}): string[] {
-  const runtime = executor || detectExecutor()
+  const runtime = executor?.trim().toLowerCase() || detectExecutor()
   const { packageSpec, additionalPackageSpecs = [], binName } = options
   const packageSpecs = packageSpec ? [packageSpec, ...additionalPackageSpecs] : []
   const requiresMultiplePackages = packageSpecs.length > 1

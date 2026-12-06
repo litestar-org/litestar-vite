@@ -172,6 +172,11 @@ describe("install-hint", () => {
       expect(hint).toBe("bun add -d @hey-api/openapi-ts")
     })
 
+    it("normalizes explicit executor arguments", () => {
+      expect(resolveInstallHint("@hey-api/openapi-ts", " BUN ")).toBe("bun add -d @hey-api/openapi-ts")
+      expect(resolvePackageExecutorArgv(["--version"], " BUN ", { packageSpec: "@hey-api/openapi-ts@0.99.0" })).toEqual(["bunx", "@hey-api/openapi-ts@0.99.0", "--version"])
+    })
+
     it("returns deno add for deno runtime", () => {
       process.env.LITESTAR_VITE_RUNTIME = "deno"
 
