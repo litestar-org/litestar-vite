@@ -146,6 +146,9 @@ def test_is_non_serving_assets_cli(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sys, "argv", ["litestar", "assets", "build"])
     assert utils.is_non_serving_assets_cli() is True
 
+    monkeypatch.setattr(sys, "argv", ["litestar", "assets", "serve", "--target", "tauri"])
+    assert utils.is_non_serving_assets_cli() is True
+
     monkeypatch.setattr(sys, "argv", ["litestar", "run"])
     assert utils.is_non_serving_assets_cli() is False
 

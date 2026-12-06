@@ -1,5 +1,7 @@
 """Configuration and validation for the opt-in Tauri frontend target."""
 
+import contextlib
+import ipaddress
 import json
 import os
 from dataclasses import dataclass
@@ -28,8 +30,11 @@ class TauriConfig:
     """Optional dedicated directory of static files intended for the packaged app."""
 
 
-def _project_path(root: Path, path: str | Path, setting: str) -> Path:
-    candidate = root / path
+def _project_path(root: Path, path: str | Path, setting: str, *, logical_root: Path | None = None) -> Path:
+    path_obj = Path(path)
+    if path_obj.is_absolute() and logical_root is not None and path_obj.is_relative_to(logical_root):
+        path_obj = path_obj.relative_to(logical_root)
+    candidate = root / path_obj
     normalized = Path(os.path.normpath(candidate))
     msg = f"{setting} must be inside the project root without symlinks"
     if not candidate.is_relative_to(root) or not normalized.is_relative_to(root) or normalized == root:
@@ -62,9 +67,10 @@ def resolve_tauri_target(config: "ViteConfig", *, serve: bool) -> str:
         msg = "The Tauri target requires SPA mode with the Vite dev server"
         raise ValueError(msg)
 
-    root = config.root_dir.resolve()
-    conf_path = _project_path(root, tauri.conf_path, "tauri.conf_path")
-    out_dir = _project_path(root, tauri.frontend_dist, "tauri.frontend_dist")
+    logical_root = config.root_dir
+    root = logical_root.resolve()
+    conf_path = _project_path(root, tauri.conf_path, "tauri.conf_path", logical_root=logical_root)
+    out_dir = _project_path(root, tauri.frontend_dist, "tauri.frontend_dist", logical_root=logical_root)
     protected_paths = {
         (root / directory).resolve()
         for directory in (config.bundle_dir, config.resource_dir, config.static_dir, ".git", "node_modules")
@@ -96,7 +102,7 @@ def resolve_tauri_target(config: "ViteConfig", *, serve: bool) -> str:
 
     public_dir = None
     if tauri.public_dir is not None:
-        public_dir = _project_path(root, tauri.public_dir, "tauri.public_dir")
+        public_dir = _project_path(root, tauri.public_dir, "tauri.public_dir", logical_root=logical_root)
         if (
             not public_dir.is_dir()
             or public_dir in conf_path.parents
@@ -145,11 +151,15 @@ def _validate_dev_url(value: object, config: "ViteConfig") -> str:
         port = url.port if url.port is not None else (443 if url.scheme == "https" else 80)
     except ValueError:
         raise ValueError(msg) from None
+    hostname = url.hostname or ""
+    is_unspecified = False
+    with contextlib.suppress(ValueError):
+        is_unspecified = ipaddress.ip_address(hostname).is_unspecified
     if (
         url.scheme != config.protocol
-        or url.hostname != config.host.lower().strip("[]")
-        or not url.hostname
-        or url.hostname in {"0.0.0.0", "::"}  # noqa: S104 - reject unspecified hosts
+        or hostname != config.host.lower().strip("[]")
+        or not hostname
+        or is_unspecified
         or port != config.port
         or url.path not in {"", "/"}
         or any(c.isspace() for c in value)

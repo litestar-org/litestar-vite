@@ -3,6 +3,8 @@ import {
   assertVite7Plus,
   buildBundlerOptions,
   buildInputOptions,
+  bundlerOptionKey,
+  hasBundlerOutputOverride,
   hmrServerConfig,
   isVite7Plus,
   isVite81Plus,
@@ -48,6 +50,19 @@ describe("vite-compat", () => {
   describe("buildBundlerOptions", () => {
     it("wraps options under the version-appropriate bundler key", () => {
       expect(buildBundlerOptions({ input: "app.ts", treeshake: true })).toEqual({ [bundlerKey]: { input: "app.ts", treeshake: true } })
+    })
+  })
+
+  describe("bundlerOptionKey and hasBundlerOutputOverride", () => {
+    it("returns the active bundler options key", () => {
+      expect(bundlerOptionKey()).toBe(bundlerKey)
+    })
+
+    it("detects output dir or file overrides across both bundler option keys", () => {
+      expect(hasBundlerOutputOverride({})).toBe(false)
+      expect(hasBundlerOutputOverride({ [bundlerKey]: { output: {} } })).toBe(false)
+      expect(hasBundlerOutputOverride({ [bundlerKey]: { output: { dir: "custom" } } })).toBe(true)
+      expect(hasBundlerOutputOverride({ [otherBundlerKey]: { output: [{ file: "bundle.js" }] } })).toBe(true)
     })
   })
 

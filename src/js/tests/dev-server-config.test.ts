@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import litestar from "../src"
 import { buildBundlerOptions } from "../src/shared/vite-compat"
+import { readTauriTarget } from "../src/tauri"
 
 describe("Vite configs", () => {
   it.each(["../vitest.config.ts", "../src/dev-server/vite.config.ts", "../src/server-starting/vite.config.ts"])("%s uses ESM-native directory paths", (relativePath) => {
@@ -245,6 +246,100 @@ it("audits the packaged files after ordinary Vite write hooks complete", async (
     ).rejects.toThrow("cannot be packaged")
     await build({ ...input, plugins: plugins() })
     expect(fs.readdirSync(outDir)).toEqual(["index.html"])
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+it("validates Tauri security guards, Inertia rejection, and normalized dev server settings", async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "litestar-tauri-guards-")))
+  try {
+    const outDir = path.join(root, "native-dist")
+    const nativePublic = path.join(root, "native-public")
+    fs.mkdirSync(nativePublic)
+    fs.writeFileSync(path.join(nativePublic, "robots.txt"), "User-agent: *\n")
+    fs.writeFileSync(path.join(root, "index.html"), "<main>Native</main>")
+
+    vi.stubEnv("LITESTAR_VITE_TAURI", JSON.stringify({ root }))
+    expect(() => readTauriTarget()).toThrow("invalid Tauri target")
+
+    vi.stubEnv("LITESTAR_VITE_TAURI", JSON.stringify({ root, outDir, protectedPaths: [], devUrl: "http://0.0.0.0:1420" }))
+    expect(() => litestar({ input: ["main.js"], types: false })).toThrow("Tauri build.devUrl must be an explicit http or https origin")
+
+    vi.stubEnv("LITESTAR_VITE_TAURI", JSON.stringify({ root, outDir, protectedPaths: [] }))
+    expect(() => litestar({ input: ["main.js"], inertiaMode: true, types: false })).toThrow("standalone SPA")
+
+    const plugins = litestar({ input: ["main.js"], types: false })
+    expect(plugins.map((plugin) => plugin.name)).not.toContain("litestar-static-props")
+
+    fs.writeFileSync(path.join(root, "index.html"), "<main>{{ csrf_token }}</main>")
+    await expect(build({ configFile: false, root, logLevel: "silent", plugins: litestar({ input: ["main.js"], types: false }) })).rejects.toThrow("standalone HTML")
+
+    fs.writeFileSync(path.join(root, "index.html"), "<main>Native</main>")
+    vi.stubEnv("LITESTAR_VITE_TAURI", JSON.stringify({ root, outDir, protectedPaths: [], publicDir: nativePublic }))
+    await build({
+      configFile: false,
+      root,
+      logLevel: "silent",
+      build: { copyPublicDir: false, outDir: "" },
+      plugins: litestar({ input: ["main.js"], types: false }),
+    })
+    expect(fs.readFileSync(path.join(outDir, "robots.txt"), "utf8")).toBe("User-agent: *\n")
+
+    const tcp = createTcpServer()
+    await new Promise<void>((resolve) => tcp.listen(0, "127.0.0.1", resolve))
+    const address = tcp.address()
+    const port = typeof address === "object" && address ? address.port : 1420
+    await new Promise<void>((resolve) => tcp.close(() => resolve()))
+
+    vi.stubEnv("LITESTAR_VITE_TAURI", JSON.stringify({ root, outDir, protectedPaths: [], devUrl: `http://127.0.0.1:${port}` }))
+    const server = await createServer({
+      configFile: false,
+      root,
+      logLevel: "silent",
+      server: { host: "127.0.0.1", port, origin: `http://127.0.0.1:${port}/`, strictPort: true },
+      plugins: litestar({ input: ["main.js"], types: false }),
+    })
+    try {
+      const tauriPlugin = server.config.plugins.find((plugin) => plugin.name === "litestar:tauri")
+      expect(tauriPlugin).toBeDefined()
+      let bridgeGuard: ((req: unknown, res: unknown, next: () => void) => void) | undefined
+      const configureServer = typeof tauriPlugin?.configureServer === "function" ? tauriPlugin.configureServer : tauriPlugin?.configureServer?.handler
+      configureServer?.call(
+        {} as never,
+        {
+          middlewares: {
+            use(handler: (req: unknown, res: unknown, next: () => void) => void) {
+              bridgeGuard = handler
+            },
+          },
+        } as never,
+      )
+      expect(typeof bridgeGuard).toBe("function")
+      let statusCode = 0
+      let endedBody = ""
+      let nextCalled = false
+      bridgeGuard?.(
+        { originalUrl: "/.litestar.json", url: "/.litestar.json" },
+        {
+          set statusCode(code: number) {
+            statusCode = code
+          },
+          setHeader() {},
+          end(body?: string) {
+            endedBody = body ?? ""
+          },
+        },
+        () => {
+          nextCalled = true
+        },
+      )
+      expect(nextCalled).toBe(false)
+      expect(statusCode).toBe(404)
+      expect(endedBody).toBe("Not Found")
+    } finally {
+      await server.close()
+    }
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }

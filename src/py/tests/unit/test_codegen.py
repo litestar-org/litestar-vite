@@ -1497,9 +1497,6 @@ def test_generate_routes_ts_quotes_non_identifier_query_params() -> None:
 
 
 def test_generated_tauri_routes_factory_is_per_origin_and_strictly_typed(tmp_path: Path) -> None:
-    import shutil
-    import subprocess
-
     node = shutil.which("node")
     tsc = Path(__file__).resolve().parents[4] / "node_modules" / "typescript" / "bin" / "tsc"
     if node is None or not tsc.is_file():
@@ -1545,6 +1542,9 @@ if (false) {
             str(tsc),
             "--noEmit",
             "--strict",
+            "--noUncheckedIndexedAccess",
+            "--exactOptionalPropertyTypes",
+            "--verbatimModuleSyntax",
             "--target",
             "es2022",
             "--module",

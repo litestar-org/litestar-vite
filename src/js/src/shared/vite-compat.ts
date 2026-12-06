@@ -70,8 +70,8 @@ type BuildWithBundlerOutput = Partial<Record<ReturnType<typeof bundlerOptionKey>
 
 /** Check whether the active bundler config can redirect Vite's output. */
 export function hasBundlerOutputOverride(build: BuildWithBundlerOutput): boolean {
-  const output = build[bundlerOptionKey()]?.output
-  return (Array.isArray(output) ? output : [output]).some((entry) => Boolean(entry?.dir || entry?.file))
+  const outputs = [build.rolldownOptions?.output, build.rollupOptions?.output].flatMap((output) => (Array.isArray(output) ? output : [output]))
+  return outputs.some((entry) => Boolean(entry?.dir || entry?.file))
 }
 
 /**

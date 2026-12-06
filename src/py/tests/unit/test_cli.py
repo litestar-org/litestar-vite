@@ -2,6 +2,7 @@ import inspect
 import json
 import os
 import subprocess
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -40,7 +41,17 @@ from litestar_vite.cli import (
     vite_status,
     vite_update,
 )
-from litestar_vite.config import DeployConfig, ExternalDevServer, PathConfig, RuntimeConfig, TypeGenConfig, ViteConfig
+from litestar_vite.config import (
+    DeployConfig,
+    ExternalDevServer,
+    InertiaConfig,
+    PathConfig,
+    RuntimeConfig,
+    TauriConfig,
+    TypeGenConfig,
+    ViteConfig,
+)
+from litestar_vite.config._tauri import resolve_tauri_target
 from litestar_vite.exceptions import ViteExecutionError
 from litestar_vite.executor import JSExecutor
 from litestar_vite.plugin import VitePlugin
@@ -687,8 +698,6 @@ def test_cli_vite_serve_modes(tmp_path: Path) -> None:
 
 
 def test_cli_tauri_target_uses_scoped_executor_context(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from litestar_vite import TauriConfig
-
     class TauriExecutor(FakeExecutor):
         context: str | None = None
 
@@ -718,10 +727,56 @@ def test_cli_tauri_target_uses_scoped_executor_context(tmp_path: Path, monkeypat
     assert "LITESTAR_VITE_TAURI" not in os.environ
 
 
-@pytest.mark.parametrize("kind", ["invalid JSON", "web overlap", "symlink", "wrong port"])
-def test_cli_tauri_rejects_unsafe_target_before_launch(tmp_path: Path, kind: str) -> None:
-    from litestar_vite import TauriConfig
+@pytest.mark.parametrize(("host", "port"), [("localhost", 5173), ("192.168.1.50", 1420)])
+def test_cli_tauri_serve_preserves_declared_host_and_port_in_dev_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host: str, port: int
+) -> None:
+    class TauriExecutor(FakeExecutor):
+        context: str | None = None
 
+        def execute(self, args: list[str], cwd: Path) -> None:
+            self.context = os.environ.get("LITESTAR_VITE_TAURI")
+            super().execute(args, cwd)
+
+    monkeypatch.setattr(sys, "argv", ["litestar", "assets", "serve", "--target", "tauri"])
+    monkeypatch.delenv("VITE_PORT", raising=False)
+    monkeypatch.delenv("VITE_ALLOW_REMOTE", raising=False)
+    monkeypatch.delenv("LITESTAR_VITE_TAURI", raising=False)
+
+    conf = tmp_path / "src-tauri" / "tauri.conf.json"
+    conf.parent.mkdir()
+    dev_url = f"http://{host}:{port}"
+    conf.write_text(json.dumps({"build": {"frontendDist": "../native-dist", "devUrl": dev_url}}))
+
+    config = ViteConfig(
+        mode="spa",
+        paths=PathConfig(root=tmp_path),
+        runtime=RuntimeConfig(dev_mode=True, host=host, port=port, set_environment=False),
+        tauri=TauriConfig(conf_path="src-tauri/tauri.conf.json", frontend_dist="native-dist"),
+        types=False,
+    )
+    config._executor_instance = executor = TauriExecutor()
+    app = Litestar(plugins=[VitePlugin(config=config)])
+
+    _unwrap_command(vite_serve)(app, verbose=False, quiet=False, production=False, target="tauri")
+    assert executor.context is not None
+    assert json.loads(executor.context)["devUrl"] == dev_url
+    assert config.host == host
+    assert config.port == port
+
+
+@pytest.mark.parametrize(
+    ("kind", "expected_message"),
+    [
+        ("invalid JSON", "Unable to read Tauri configuration as JSON"),
+        ("web overlap", "must be separate from project sources and the web output"),
+        ("symlink", "without symlinks"),
+        ("wrong port", "build.devUrl must match"),
+    ],
+)
+def test_cli_tauri_rejects_unsafe_target_before_launch(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], kind: str, expected_message: str
+) -> None:
     app = _make_app(tmp_path, dev_mode=False, types=False)
     config = app.plugins.get(VitePlugin).config
     config._executor_instance = executor = FakeExecutor()
@@ -741,7 +796,91 @@ def test_cli_tauri_rejects_unsafe_target_before_launch(tmp_path: Path, kind: str
         _unwrap_command(vite_serve)(app, verbose=False, quiet=False, production=False, target="tauri")
 
     assert exc_info.value.code == 1
+    assert expected_message in " ".join(capsys.readouterr().out.split())
     assert not executor.executes
+
+
+def test_cli_tauri_rejects_production_serve_and_unsafe_build(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    app = _make_app(tmp_path, dev_mode=False, types=False)
+    config = app.plugins.get(VitePlugin).config
+    config._executor_instance = executor = FakeExecutor()
+    config.tauri = TauriConfig(conf_path="missing.json", frontend_dist="native-dist")
+
+    with pytest.raises(SystemExit) as serve_exc:
+        _unwrap_command(vite_serve)(app, verbose=False, quiet=False, production=True, target="tauri")
+    assert serve_exc.value.code == 1
+    assert "development" in capsys.readouterr().out
+
+    with pytest.raises(SystemExit) as build_exc:
+        _unwrap_command(vite_build)(app, verbose=False, quiet=False, target="tauri")
+    assert build_exc.value.code == 1
+    assert "Unable to read Tauri configuration" in capsys.readouterr().out
+    assert not executor.executes
+
+
+def test_resolve_tauri_target_validates_symlinked_root_public_dir_modes_and_unspecified_ipv6(tmp_path: Path) -> None:
+    real_root = tmp_path / "real"
+    real_root.mkdir()
+    linked_root = tmp_path / "linked"
+    linked_root.symlink_to(real_root, target_is_directory=True)
+    conf = linked_root / "src-tauri" / "tauri.conf.json"
+    conf.parent.mkdir()
+    (linked_root / "native-public").mkdir()
+    conf.write_text(json.dumps({"build": {"frontendDist": "../native-dist", "devUrl": "http://127.0.0.1:1420"}}))
+
+    valid_cfg = ViteConfig(
+        mode="spa",
+        paths=PathConfig(root=linked_root),
+        runtime=RuntimeConfig(dev_mode=False, host="127.0.0.1", port=1420),
+        tauri=TauriConfig(
+            conf_path=linked_root / "src-tauri" / "tauri.conf.json",
+            frontend_dist=linked_root / "native-dist",
+            public_dir=linked_root / "native-public",
+        ),
+        types=False,
+    )
+    payload = json.loads(resolve_tauri_target(valid_cfg, serve=True))
+    assert payload["outDir"] == str((real_root / "native-dist").resolve())
+    assert payload["publicDir"] == str((real_root / "native-public").resolve())
+
+    bad_public = ViteConfig(
+        mode="spa",
+        paths=PathConfig(root=real_root),
+        runtime=RuntimeConfig(dev_mode=False, host="127.0.0.1", port=1420),
+        tauri=TauriConfig(conf_path="src-tauri/tauri.conf.json", frontend_dist="native-dist", public_dir="missing-dir"),
+        types=False,
+    )
+    with pytest.raises(ValueError, match=r"tauri\.public_dir"):
+        resolve_tauri_target(bad_public, serve=False)
+
+    for bad_cfg in (
+        ViteConfig(mode="template", paths=PathConfig(root=real_root), tauri=TauriConfig(), types=False),
+        ViteConfig(
+            mode="spa", paths=PathConfig(root=real_root), inertia=InertiaConfig(), tauri=TauriConfig(), types=False
+        ),
+        ViteConfig(
+            mode="spa",
+            paths=PathConfig(root=real_root),
+            runtime=RuntimeConfig(external_dev_server=ExternalDevServer(target="http://127.0.0.1:4321")),
+            tauri=TauriConfig(),
+            types=False,
+        ),
+    ):
+        with pytest.raises(ValueError, match="SPA mode"):
+            resolve_tauri_target(bad_cfg, serve=False)
+
+    conf.write_text(json.dumps({"build": {"frontendDist": "../native-dist", "devUrl": "http://[::0]:1420"}}))
+    ipv6_cfg = ViteConfig(
+        mode="spa",
+        paths=PathConfig(root=real_root),
+        runtime=RuntimeConfig(dev_mode=False, host="::0", port=1420),
+        tauri=TauriConfig(conf_path="src-tauri/tauri.conf.json", frontend_dist="native-dist"),
+        types=False,
+    )
+    with pytest.raises(ValueError, match=r"build\.devUrl"):
+        resolve_tauri_target(ipv6_cfg, serve=True)
 
 
 def test_cli_vite_status(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

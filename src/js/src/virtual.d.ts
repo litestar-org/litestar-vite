@@ -52,3 +52,9 @@ declare module "virtual:litestar-static-props" {
   export default props
   export { props as staticProps }
 }
+
+declare global {
+  interface ImportMetaEnv {
+    readonly LITESTAR_TARGET?: "tauri"
+  }
+}

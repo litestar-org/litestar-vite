@@ -325,7 +325,10 @@ class ViteDoctor:
                 )
             )
         else:
-            console.print("[dim]Tauri's declared settings match. Native serve verifies the resolved Vite origin.[/]")
+            if self.verbose:
+                console.print(
+                    "[dim]Tauri's declared settings match. Native serve verifies the resolved Vite origin.[/]"
+                )
 
     def _locate_vite_config(self) -> None:
         """Find and parse the vite.config file."""

@@ -34,12 +34,48 @@ function contains(directory: string, child: string): boolean {
   return relative === "" || (!path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`))
 }
 
+function parseDevUrl(raw: string): URL {
+  if (/[\s?#\\@]/.test(raw)) {
+    throw new Error("litestar-vite: Tauri build.devUrl must be an explicit http or https origin.")
+  }
+  const url = new URL(raw)
+  const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, "")
+  if (
+    (url.protocol !== "http:" && url.protocol !== "https:") ||
+    url.username ||
+    url.password ||
+    url.pathname !== "/" ||
+    url.search ||
+    url.hash ||
+    !hostname ||
+    hostname === "0.0.0.0" ||
+    hostname === "::" ||
+    /^(?:0+:)+0+$/.test(hostname)
+  ) {
+    throw new Error("litestar-vite: Tauri build.devUrl must be an explicit http or https origin.")
+  }
+  return url
+}
+
+function normalizeServerHost(host: string | boolean | undefined): string | boolean | undefined {
+  return typeof host === "string" ? host.toLowerCase().replace(/^\[|\]$/g, "") : host
+}
+
+function verifyServerOrigin(origin: string | undefined, expectedOrigin: string): boolean {
+  if (!origin) return true
+  try {
+    return new URL(origin).origin === expectedOrigin
+  } catch {
+    return false
+  }
+}
+
 async function verifyProjectPath(root: string, candidate: string): Promise<void> {
   if (candidate === root || !contains(root, candidate)) {
     throw new Error("litestar-vite: Tauri paths must be inside the project root.")
   }
   let ancestor = candidate
-  while (ancestor !== root) {
+  while (path.relative(root, ancestor) !== "") {
     let stat: Awaited<ReturnType<typeof fs.lstat>> | undefined
     try {
       stat = await fs.lstat(ancestor)
@@ -49,7 +85,9 @@ async function verifyProjectPath(root: string, candidate: string): Promise<void>
     if (stat !== undefined && !stat.isDirectory()) {
       throw new Error("litestar-vite: Tauri directories may not contain symlinks.")
     }
-    ancestor = path.dirname(ancestor)
+    const parent = path.dirname(ancestor)
+    if (parent === ancestor) break
+    ancestor = parent
   }
 }
 
@@ -122,7 +160,7 @@ export function createTauriPlugin(target: TauriTarget, options: TauriPluginOptio
   const outDir = path.resolve(target.outDir)
   const publicDir = target.publicDir ? path.resolve(target.publicDir) : false
   const index = path.join(root, "index.html")
-  const devUrl = target.devUrl ? new URL(target.devUrl) : undefined
+  const devUrl = target.devUrl ? parseDevUrl(target.devUrl) : undefined
   const configuredWebDirectories = [...webDirectories]
   const outputMarker = path.join(path.dirname(outDir), `.${path.basename(outDir)}.litestar-vite-tauri`)
   const lockDir = `${outputMarker}.lock`
@@ -161,7 +199,7 @@ export function createTauriPlugin(target: TauriTarget, options: TauriPluginOptio
       if ((command === "serve") !== (devUrl !== undefined)) {
         throw new Error("litestar-vite: Tauri command does not match the selected build or development target.")
       }
-      if (typeof user.build?.outDir === "string") configuredWebDirectories.push(user.build.outDir)
+      if (typeof user.build?.outDir === "string" && user.build.outDir) configuredWebDirectories.push(user.build.outDir)
       if (typeof user.publicDir === "string" && user.publicDir) configuredWebDirectories.push(user.publicDir)
       return {
         base: command === "build" ? "./" : "/",
@@ -175,6 +213,7 @@ export function createTauriPlugin(target: TauriTarget, options: TauriPluginOptio
         },
         build: {
           outDir,
+          copyPublicDir: Boolean(publicDir),
           emptyOutDir: true,
           manifest: false,
           ssrManifest: false,
@@ -228,13 +267,13 @@ export function createTauriPlugin(target: TauriTarget, options: TauriPluginOptio
       }
       if (devUrl) {
         const expectedPort = Number(devUrl.port || (devUrl.protocol === "https:" ? 443 : 80))
-        const expectedHost = devUrl.hostname.replace(/^\[|\]$/g, "")
+        const expectedHost = devUrl.hostname.toLowerCase().replace(/^\[|\]$/g, "")
         const protocol = config.server.https ? "https:" : "http:"
         if (
           config.server.port !== expectedPort ||
-          config.server.host !== expectedHost ||
+          normalizeServerHost(config.server.host) !== expectedHost ||
           protocol !== devUrl.protocol ||
-          (config.server.origin !== undefined && config.server.origin.replace(/\/$/, "") !== devUrl.origin) ||
+          !verifyServerOrigin(config.server.origin, devUrl.origin) ||
           !config.server.strictPort
         ) {
           throw new Error("litestar-vite: resolved Vite scheme, host and strict port must match Tauri build.devUrl.")
