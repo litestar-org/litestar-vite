@@ -77,7 +77,7 @@ CURRENT_NPM_VERSION_RANGES: dict[str, str] = {
     "autoprefixer": "10.5.0",
     "htmx.org": "2.0.11",
     "nitropack": "2.13.3",
-    "nuxt": "4.6.4",
+    "nuxt": "4.7.1",
     "postcss": "8.5.34",
     "react": "19.3.1",
     "react-dom": "19.3.1",
