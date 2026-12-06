@@ -17,6 +17,8 @@ import { resolveDefaultSdkClientPlugin } from "./shared/typegen-core.js"
 import { createLitestarTypeGenPlugin, type RequiredTypeGenConfig, resolveTypesConfig, type TypesConfigShape } from "./shared/typegen-plugin.js"
 import { assertVite7Plus, buildInputOptions, hmrServerConfig, mergeDefinedHmrOptions, resolveUserBuildInput } from "./shared/vite-compat.js"
 
+import { createTauriPlugin, readTauriTarget } from "./tauri.js"
+
 export { litestarViteSsrPlugin }
 export type { DevSsrOptions, SsrRenderRequest, SsrRenderResponse }
 
@@ -665,7 +667,26 @@ export default function litestar(config: string | string[] | PluginConfig): any[
   assertVite7Plus()
   const pluginConfig = resolvePluginConfig(config)
 
-  const plugins: Plugin[] = [resolveLitestarPlugin(pluginConfig, config), ...(resolveFullReloadConfig(pluginConfig) as Plugin[])]
+  const tauriTarget = readTauriTarget()
+  if (tauriTarget && pluginConfig.inertiaMode) {
+    throw new Error("litestar-vite: Tauri requires a standalone SPA and cannot use Inertia.")
+  }
+  const frontend = tauriTarget
+    ? createTauriPlugin(tauriTarget, {
+        resourceDir: pluginConfig.resourceDir,
+        webDirectories: [
+          pluginConfig.bundleDir,
+          pluginConfig.resourceDir,
+          pluginConfig.staticDir,
+          pluginConfig.ssrOutDir,
+          ...(pluginConfig.types && pluginConfig.types.enabled ? [pluginConfig.types.output] : []),
+        ],
+        hotFileName: path.basename(pluginConfig.hotFile || "hot"),
+        isBridgeRequest: isLitestarBridgeConfigRequest,
+        fileDeny: VITE_DEFAULT_FS_DENY,
+      })
+    : resolveLitestarPlugin(pluginConfig, config)
+  const plugins: Plugin[] = [frontend, ...(resolveFullReloadConfig(pluginConfig) as Plugin[])]
 
   // Add type generation plugin if enabled
   if (pluginConfig.types !== false && pluginConfig.types.enabled) {
@@ -682,7 +703,7 @@ export default function litestar(config: string | string[] | PluginConfig): any[
 
   // Add static props virtual module plugin
   // This allows importing static data from Python config via virtual:litestar-static-props
-  plugins.push(createStaticPropsPlugin())
+  if (!tauriTarget) plugins.push(createStaticPropsPlugin())
 
   return plugins
 }

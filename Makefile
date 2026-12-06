@@ -110,13 +110,13 @@ build:                                             ## Build the package
 	@echo "${OK} Package build complete"
 
 .PHONY: release
-release:                                           ## Bump version and create release tag (bump=major|minor|patch)
+release:                                           ## Bump version and build release artifacts (bump=major|minor|patch)
 	@echo "${INFO} Preparing for release... 📦"
 	@make docs
-	@make clean
-	@make build
 	@uv run bump-my-version bump $(bump)
 	@uv lock --upgrade-package litestar-vite >/dev/null 2>&1
+	@make clean KEEP_PACKAGE_LOCK=1
+	@make build
 	@echo "${OK} Release complete 🎉"
 
 .PHONY: pre-release
@@ -152,7 +152,8 @@ pre-release:                                       ## Start a pre-release: make 
 clean:                                              ## Cleanup temporary build artifacts
 	@echo "${INFO} Cleaning working directory... 🧹"
 	@rm -rf pytest_cache .ruff_cache .hypothesis build/ dist/ .eggs/ .coverage coverage.xml coverage.json htmlcov/ .pytest_cache tests/.pytest_cache tests/**/.pytest_cache .mypy_cache .unasyncd_cache/ .auto_pytabs_cache node_modules docs-build coverage >/dev/null 2>&1
-	@rm -f .litestar*.json package-lock.json >/dev/null 2>&1 || true
+	@rm -f .litestar*.json >/dev/null 2>&1 || true
+	@if [ "$(KEEP_PACKAGE_LOCK)" != "1" ]; then rm -f package-lock.json; fi
 	@find . -name '*.egg-info' -exec rm -rf {} + >/dev/null 2>&1
 	@find . -type f -name '*.egg' -exec rm -f {} + >/dev/null 2>&1
 	@find . -name '*.pyc' -exec rm -f {} + >/dev/null 2>&1

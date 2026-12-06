@@ -61,6 +61,19 @@ export function resolveUserBuildInput(userBuild: Record<string, any> | undefined
   return isVite8Plus ? (userBuild.rolldownOptions?.input ?? userBuild.rollupOptions?.input) : (userBuild.rollupOptions?.input ?? userBuild.rolldownOptions?.input)
 }
 
+interface BundlerOutputPath {
+  dir?: string
+  file?: string
+}
+
+type BuildWithBundlerOutput = Partial<Record<ReturnType<typeof bundlerOptionKey>, { output?: BundlerOutputPath | BundlerOutputPath[] }>>
+
+/** Check whether the active bundler config can redirect Vite's output. */
+export function hasBundlerOutputOverride(build: BuildWithBundlerOutput): boolean {
+  const outputs = [build.rolldownOptions?.output, build.rollupOptions?.output].flatMap((output) => (Array.isArray(output) ? output : [output]))
+  return outputs.some((entry) => Boolean(entry?.dir || entry?.file))
+}
+
 /**
  * Returns a `build` config fragment with arbitrary options placed under the
  * bundler key for the running Vite version.

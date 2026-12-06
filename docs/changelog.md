@@ -2,6 +2,23 @@
 
 Notable changes to this project are documented in this file.
 
+## 0.35.0 - 2026-12-06
+
+### Added
+
+- Added an opt-in Tauri SPA target with dedicated frontend output, strict dev URL validation, and generated `createRoutes()` for an explicit API origin. ([#427](https://github.com/litestar-org/litestar-vite/pull/427))
+- Added a named handler opt-in to export schema-hidden route URLs and Inertia page props while preserving OpenAPI visibility. ([#424](https://github.com/litestar-org/litestar-vite/pull/424))
+
+### Fixed
+
+- Generated `routes.ts` compiles with `noUncheckedIndexedAccess`, including when no routes are exported. ([#424](https://github.com/litestar-org/litestar-vite/pull/424))
+- Bun SDK generation uses project-local Hey API tooling and prints the pinned install command when the tooling is missing. ([#425](https://github.com/litestar-org/litestar-vite/pull/425))
+
+### Changed
+
+- **Breaking**: Route generation rejects ambiguous route names and preserves existing artifacts. Give the conflicting handlers explicit, unique `name=` values before regenerating. ([#424](https://github.com/litestar-org/litestar-vite/pull/424))
+- Updated the Python and JavaScript dependency locks. The release target builds artifacts after bumping the package version.
+
 ## 0.34.0 - 2026-11-19
 
 ### Added

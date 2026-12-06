@@ -20,6 +20,7 @@ from rich.syntax import Syntax
 from rich.table import Table
 
 from litestar_vite.config import ExternalDevServer, TypeGenConfig, detect_runtime_marker
+from litestar_vite.config._tauri import resolve_tauri_target  # pyright: ignore[reportPrivateUsage]
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -293,6 +294,7 @@ class ViteDoctor:
             self._check_static_props_secrets,
             self._check_typegen_package_dependencies,
             self._check_node_modules,
+            self._check_tauri_target,
         )
         for check in checks:
             name = getattr(check, "__name__", "unknown").removeprefix("_check_")
@@ -306,6 +308,26 @@ class ViteDoctor:
                         message=f"Diagnostic check {name!r} could not complete: {exc}",
                         fix_hint="This is a doctor bug, not a project misconfiguration. Please report it.",
                     )
+                )
+
+    def _check_tauri_target(self) -> None:
+        if self.config.tauri is None:
+            return
+        try:
+            resolve_tauri_target(self.config, serve=True)
+        except ValueError as exc:
+            self.issues.append(
+                DoctorIssue(
+                    check="tauri_target",
+                    severity="error",
+                    message=str(exc),
+                    fix_hint="Align the Tauri JSON and ViteConfig explicitly before starting the frontend.",
+                )
+            )
+        else:
+            if self.verbose:
+                console.print(
+                    "[dim]Tauri's declared settings match. Native serve verifies the resolved Vite origin.[/]"
                 )
 
     def _locate_vite_config(self) -> None:

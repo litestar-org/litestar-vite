@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import pytest
 
-from litestar_vite.config import InertiaConfig, PathConfig, RuntimeConfig, TypeGenConfig, ViteConfig
+from litestar_vite.config import InertiaConfig, PathConfig, RuntimeConfig, TauriConfig, TypeGenConfig, ViteConfig
 from litestar_vite.doctor import ParsedViteConfig, ViteDoctor, _extract_braced_block, _format_ts_literal, _rel_to_root
 
 if TYPE_CHECKING:
@@ -621,3 +621,18 @@ def test_doctor_silent_when_executor_matches_lockfile(tmp_path: Path) -> None:
 
     issues = [i for i in doctor.issues if i.check == "Runtime / Lockfile Mismatch"]
     assert len(issues) == 0
+
+
+def test_doctor_reports_tauri_mismatch_without_fixing_config(doctor: ViteDoctor, tmp_path: Path) -> None:
+    doctor.config.paths.root = tmp_path
+    doctor.config.tauri = TauriConfig(conf_path="tauri.conf.json", frontend_dist="native")
+    config_file = tmp_path / "tauri.conf.json"
+    contents = '{"build": {"frontendDist": "native", "devUrl": "http://127.0.0.1:1420"}}'
+    config_file.write_text(contents)
+    (tmp_path / "vite.config.ts").write_text("export default { plugins: litestar({ input: 'src/main.ts' }) }")
+
+    assert not doctor.run()
+    issue = next(issue for issue in doctor.issues if issue.check == "tauri_target")
+    assert "build.devUrl" in issue.message
+    assert not issue.auto_fixable
+    assert config_file.read_text() == contents

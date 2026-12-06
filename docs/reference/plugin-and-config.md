@@ -26,6 +26,10 @@ API reference for [`VitePlugin`](#litestar_vite.plugin.VitePlugin), [`ViteConfig
     options:
       heading_level: 4
 
+::: litestar_vite.config.TauriConfig
+    options:
+      heading_level: 4
+
 ::: litestar_vite.config.LoggingConfig
     options:
       heading_level: 4
