@@ -7,6 +7,7 @@ from typing import Any, TypedDict
 import pytest
 from litestar import Litestar, get
 from litestar.params import FromPath
+from litestar.response.base import ASGIResponse
 
 from litestar_vite.codegen import InertiaPageMetadata, extract_inertia_pages, generate_inertia_pages_json
 from litestar_vite.codegen._inertia import get_openapi_schema_ref, get_return_type_name
@@ -829,7 +830,13 @@ def test_extract_inertia_pages_excludes_schema_hidden_routes(exclusion_mode: str
 def test_extract_inertia_pages_prefers_visible_handler_when_hidden_handler_shares_component() -> None:
     """When a component has both a hidden handler and a visible handler, only the visible handler is used."""
 
-    @get("/hidden-dashboard", opt={"component": "Dashboard"}, include_in_schema=False, sync_to_thread=False)
+    @get(
+        "/hidden-dashboard",
+        name="hidden",
+        opt={"component": "Dashboard", "litestar_vite_route": "hidden"},
+        include_in_schema=False,
+        sync_to_thread=False,
+    )
     def hidden_dashboard() -> dict[str, str]:
         return {}
 
@@ -843,6 +850,88 @@ def test_extract_inertia_pages_prefers_visible_handler_when_hidden_handler_share
     assert len(pages) == 1
     assert pages[0].route_path == "/dashboard"
     assert pages[0].handler_name == "visible_dashboard"
+
+
+def test_opted_in_hidden_page_props_stay_out_of_openapi() -> None:
+    @get(
+        "/page",
+        name="private_page",
+        opt={"component": "Private", "litestar_vite_route": "private_page"},
+        include_in_schema=False,
+        signature_namespace={"AuthProps": AuthProps},
+    )
+    async def private_page() -> AuthProps:
+        return AuthProps(is_authenticated=True)
+
+    app = Litestar([private_page])
+    schema = app.openapi_schema.to_schema()
+    page = generate_inertia_pages_json(app, openapi_schema=schema)["pages"]["Private"]
+    assert "is_authenticated" in page["propsType"]
+    assert "email" in page["propsType"]
+    assert "AuthProps" not in str(schema)
+    assert "SharedUser" not in str(schema)
+    assert "/page" not in schema["paths"]
+
+
+@dataclass
+class _RecursiveProps:
+    label: str
+    child: "_RecursiveProps | None" = None
+
+
+def test_opted_in_hidden_page_without_props_or_openapi_preserves_contract() -> None:
+    @get(
+        "/empty",
+        name="hidden_empty",
+        opt={"component": "HiddenEmpty", "litestar_vite_route": "hidden_empty"},
+        include_in_schema=False,
+        sync_to_thread=False,
+    )
+    def hidden_empty() -> None:
+        return None
+
+    @get(
+        "/redirect",
+        name="hidden_redirect",
+        opt={"component": "HiddenRedirect", "litestar_vite_route": "hidden_redirect"},
+        include_in_schema=False,
+        sync_to_thread=False,
+    )
+    def hidden_redirect() -> ASGIResponse:
+        return ASGIResponse()
+
+    @get(
+        "/recursive",
+        name="hidden_recursive",
+        opt={"component": "HiddenRecursive", "litestar_vite_route": "hidden_recursive"},
+        include_in_schema=False,
+        signature_namespace={"_RecursiveProps": _RecursiveProps},
+        sync_to_thread=False,
+    )
+    def hidden_recursive() -> _RecursiveProps:
+        return _RecursiveProps(label="root")
+
+    @get(
+        "/no-openapi",
+        name="hidden_no_openapi",
+        opt={"component": "HiddenNoOpenAPI", "litestar_vite_route": "hidden_no_openapi"},
+        include_in_schema=False,
+        signature_namespace={"AuthProps": AuthProps},
+        sync_to_thread=False,
+    )
+    def hidden_no_openapi() -> AuthProps:
+        return AuthProps(is_authenticated=True)
+
+    app = Litestar([hidden_empty, hidden_redirect, hidden_recursive])
+    pages = {page.component: page for page in extract_inertia_pages(app, fallback_type="any")}
+    assert pages["HiddenEmpty"].props_type is None
+    assert pages["HiddenRedirect"].props_type is None
+    assert pages["HiddenRecursive"].props_type == "any"
+
+    no_openapi_app = Litestar([hidden_no_openapi], openapi_config=None)
+    no_openapi_pages = {page.component: page for page in extract_inertia_pages(no_openapi_app, fallback_type="any")}
+    assert no_openapi_pages["HiddenNoOpenAPI"].props_type is not None
+    assert "is_authenticated" in no_openapi_pages["HiddenNoOpenAPI"].props_type
 
 
 @pytest.mark.parametrize(

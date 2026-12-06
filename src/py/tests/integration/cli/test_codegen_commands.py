@@ -2,13 +2,46 @@
 
 from pathlib import Path
 
-from litestar import Litestar, get
+import pytest
+from click.testing import CliRunner
+from litestar import Litestar, get, post
+from litestar.cli._utils import LitestarEnv
 from litestar.params import FromPath
 from litestar.serialization import decode_json, encode_json, get_serializer
 
+from litestar_vite.cli import vite_group
 from litestar_vite.codegen import generate_routes_json
-from litestar_vite.config import TypeGenConfig, ViteConfig
+from litestar_vite.config import PathConfig, TypeGenConfig, ViteConfig
 from litestar_vite.plugin import VitePlugin
+
+
+@pytest.mark.parametrize("args", [["export-routes"], ["export-routes", "--typescript"], ["generate-types"]])
+def test_cli_reports_ambiguous_route_names_without_overwriting_output(tmp_path: Path, args: list[str]) -> None:
+    @get("/first")
+    async def items() -> list[str]:
+        return []
+
+    @post("/second", name="items")
+    async def other_items() -> list[str]:
+        return []
+
+    config = ViteConfig(
+        dev_mode=False, paths=PathConfig(root=tmp_path), types=TypeGenConfig(output=tmp_path, generate_channels=False)
+    )
+    app = Litestar([items, other_items], plugins=[VitePlugin(config=config)])
+    output = tmp_path / ("routes.ts" if "--typescript" in args else "routes.json")
+    output.write_text("previous\n", encoding="utf-8")
+    bridge = tmp_path / ".litestar.json"
+    bridge.write_text("{}\n", encoding="utf-8")
+
+    result = CliRunner().invoke(vite_group, args, obj=LitestarEnv(app_path="test:app", app=app, cwd=tmp_path))
+
+    assert result.exit_code != 0
+    assert "Ambiguous generated route names" in result.output
+    assert "GET /first" in " ".join(result.output.split())
+    assert "POST /second" in " ".join(result.output.split())
+    assert output.read_text(encoding="utf-8") == "previous\n"
+    assert bridge.read_text(encoding="utf-8") == "{}\n"
 
 
 def test_export_routes_integration(tmp_path: Path) -> None:

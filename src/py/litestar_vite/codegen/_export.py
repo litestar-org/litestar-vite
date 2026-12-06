@@ -143,11 +143,13 @@ def export_integration_assets(
 
     The export order is critical:
     1. Register Inertia page prop types in OpenAPI schema (mutates schema_dict)
-    2. Export openapi.json (now includes session prop types)
-    3. Export routes.json (uses schema for component refs)
-    4. Export routes.ts (if enabled)
-    5. Export inertia-pages.json (if enabled)
-    6. Export asyncapi.json (if enabled and AsyncAPIPlugin is registered)
+    2. Extract route metadata and validate route names before mutating or removing files
+    3. Remove stale AsyncAPI outputs if AsyncAPIPlugin is absent
+    4. Export openapi.json (now includes session prop types)
+    5. Export routes.json (uses schema for component refs)
+    6. Export routes.ts (if enabled)
+    7. Export inertia-pages.json (if enabled)
+    8. Export asyncapi.json (if enabled and AsyncAPIPlugin is registered)
 
     Args:
         app: The Litestar application instance.
@@ -186,14 +188,14 @@ def export_integration_assets(
             has_openapi = False
 
     has_asyncapi = find_asyncapi_plugin(app) is not None
-    if types_config.generate_channels and not has_asyncapi:
-        _invalidate_missing_asyncapi_outputs(app, types_config)
-
     if not has_openapi:
-        if types_config.generate_channels and has_asyncapi:
-            export_asyncapi(
-                app=app, types_config=types_config, serializer=_resolve_serializer(app, serializer), result=result
-            )
+        if types_config.generate_channels:
+            if has_asyncapi:
+                export_asyncapi(
+                    app=app, types_config=types_config, serializer=_resolve_serializer(app, serializer), result=result
+                )
+            else:
+                _invalidate_missing_asyncapi_outputs(app, types_config)
         return result
 
     serializer = _resolve_serializer(app, serializer)
@@ -215,8 +217,6 @@ def export_integration_assets(
 
     result.openapi_schema = schema_dict
 
-    export_openapi(schema_dict=schema_dict, types_config=types_config, serializer=serializer, result=result)
-
     routes_metadata = extract_route_metadata(
         app,
         only=types_config.only_routes or None,
@@ -224,6 +224,11 @@ def export_integration_assets(
         openapi_schema=schema_dict,
         asyncapi_schema=asyncapi_schema,
     )
+
+    if types_config.generate_channels and not has_asyncapi:
+        _invalidate_missing_asyncapi_outputs(app, types_config)
+
+    export_openapi(schema_dict=schema_dict, types_config=types_config, serializer=serializer, result=result)
 
     export_routes_json(
         app=app,

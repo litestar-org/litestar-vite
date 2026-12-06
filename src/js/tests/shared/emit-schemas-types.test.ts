@@ -21,6 +21,31 @@ afterEach(() => {
 })
 
 describe("emitSchemasTypes", () => {
+  it("excludes opted-in hidden routes from OpenAPI mappings even when the URL matches", async () => {
+    const tmpDir = createTmpDir()
+    const outputDir = path.join(tmpDir, "generated")
+    const apiDir = path.join(outputDir, "api")
+    fs.mkdirSync(apiDir, { recursive: true })
+    const routesPath = path.join(tmpDir, "routes.json")
+    fs.writeFileSync(
+      routesPath,
+      JSON.stringify({
+        routes: {
+          list: { uri: "/items", method: "GET" },
+          create: { uri: "/items", method: "POST", openapi: false },
+          stream: { uri: "/items", method: "ws", protocol: "websocket", openapi: false },
+        },
+      }),
+    )
+    fs.writeFileSync(path.join(apiDir, "types.gen.ts"), "export type ListData = { url: '/items'; method: 'get' }\n")
+
+    expect(await emitSchemasTypes(routesPath, outputDir)).toBe(true)
+    const content = fs.readFileSync(path.join(outputDir, "schemas.ts"), "utf-8")
+    expect(content).toContain('"list": ListData')
+    expect(content).not.toContain('"create"')
+    expect(content).not.toContain('"stream"')
+  })
+
   it("writes schemas.ts to a custom path with correct import", async () => {
     const tmpDir = createTmpDir()
     const outputDir = path.join(tmpDir, "generated")

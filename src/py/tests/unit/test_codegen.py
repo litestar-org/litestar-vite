@@ -1,13 +1,16 @@
 """Unit tests for codegen module."""
 
 import json
+import shutil
+import subprocess
+from enum import Enum
 from pathlib import Path
 from typing import Annotated, Any
 from unittest.mock import patch
 from uuid import UUID
 
 import pytest
-from litestar import Litestar, Router, WebSocket, get, post, websocket
+from litestar import Controller, Litestar, Router, WebSocket, get, post, websocket
 from litestar.channels import ChannelsPlugin
 from litestar.channels.backends.memory import MemoryChannelsBackend
 from litestar.config.csrf import CSRFConfig
@@ -375,8 +378,17 @@ def test_generate_routes_ts_escapes_special_chars() -> None:
     assert 'path: "/api/v1/user\'s-data"' in ts_content
 
 
-def test_generate_routes_ts_is_valid_typescript() -> None:
-    """Test that generated content is syntactically valid TypeScript."""
+@pytest.mark.parametrize("empty", [False, True])
+def test_generate_routes_ts_is_valid_typescript(tmp_path: Path, empty: bool) -> None:
+    """Compile fresh routes with the strict flags a consumer can enable."""
+    node = shutil.which("node")
+    tsc = Path(__file__).resolve().parents[4] / "node_modules/typescript/bin/tsc"
+    if node is None or not tsc.is_file():
+        pytest.skip("The generated TypeScript check requires Node.js and npm ci")
+
+    class Visibility(str, Enum):
+        BRIEF = "brief"
+        FULL = "full"
 
     @get("/users", name="list_users", sync_to_thread=False)
     def list_users() -> list[str]:
@@ -390,22 +402,47 @@ def test_generate_routes_ts_is_valid_typescript() -> None:
     def search(q: FromQuery[str]) -> list[str]:
         return []
 
-    app = Litestar([list_users, get_user, search])
-    ts_content = generate_routes_ts(app)
+    @get("/files/{path:path}")
+    async def files(path: FromPath[str]) -> str:
+        return path
 
-    # Basic structural checks
-    assert ts_content.startswith("// AUTO-GENERATED")  # Starts with generated marker
-    assert "export type RouteName" in ts_content
-    assert "export interface RoutePathParams" in ts_content
-    assert "export interface RouteQueryParams" in ts_content
-    assert "export const routeDefinitions = {" in ts_content
-    assert "export function route<" in ts_content
+    @websocket("/updates")
+    async def updates(socket: WebSocket) -> None:
+        await socket.accept()
 
-    # Note: We don't check brace balance because regex literals like /\{([^}]+)\}/
-    # contain unbalanced braces in the source code (this is valid JS/TS).
-    # The real validation is done by TypeScript compilation via npm run build.
-    assert ts_content.count("(") == ts_content.count(")")
-    assert ts_content.count("[") == ts_content.count("]")
+    @get("/schema-status", name="status", include_in_schema=False, opt={"litestar_vite_route": "status"})
+    async def status(view: FromQuery[Visibility]) -> str:
+        return view.value
+
+    app = Litestar([] if empty else [list_users, get_user, search, files, updates, status], openapi_config=None)
+    if not empty:
+        route = generate_routes_json(app)["routes"]["status"]
+        assert route["queryParameters"] == {"view": '"brief" | "full"'}
+    output = tmp_path / "routes.ts"
+    output.write_text(generate_routes_ts(app, global_route=True), encoding="utf-8")
+    result = subprocess.run(
+        [
+            node,
+            str(tsc),
+            "--noEmit",
+            "--strict",
+            "--noUncheckedIndexedAccess",
+            "--exactOptionalPropertyTypes",
+            "--verbatimModuleSyntax",
+            "--target",
+            "ES2022",
+            "--module",
+            "ESNext",
+            "--moduleResolution",
+            "bundler",
+            str(output),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 # Tests for ts_type_from_openapi (OpenAPI 3.1 compatibility)
@@ -1176,6 +1213,137 @@ def test_http_routes_include_in_schema_false_excluded(exclusion_mode: str) -> No
     assert list(routes_json["routes"]) == ["public"]
     assert '"public"' in routes_ts
     assert '"hidden"' not in routes_ts
+
+
+def test_ambiguous_route_names_fail_even_when_a_route_is_filtered_out() -> None:
+    class Books(Controller):
+        path = "/books"
+
+        @get("/")
+        async def list_items(self) -> list[str]:
+            return []
+
+    class Authors(Controller):
+        path = "/authors"
+
+        @get("/")
+        async def list_items(self) -> list[str]:
+            return []
+
+    assert generate_routes_json(Litestar([Books]))["routes"]["list_items"]["uri"] == "/books"
+    errors: list[str] = []
+    for handlers in ([Books, Authors], [Authors, Books]):
+        with pytest.raises(ValueError, match=r"list_items.*GET /authors.*GET /books.*name=") as exc:
+            generate_routes_json(Litestar(handlers), exclude=["/authors"])
+        errors.append(str(exc.value))
+    assert errors[0] == errors[1]
+
+
+def test_hidden_route_codegen_requires_a_named_handler_opt_in() -> None:
+    @get("/{item_id:int}", name="manifest", opt={"litestar_vite_route": "manifest"})
+    async def manifest(item_id: FromPath[int], revision: FromQuery[int | None] = None) -> dict[str, int]:
+        return {"id": item_id}
+
+    @get("/implicit", opt={"litestar_vite_route": True})
+    async def implicit() -> dict[str, int]:
+        return {}
+
+    @get("/wrapped", name="inherited")
+    async def inherited() -> dict[str, int]:
+        return {}
+
+    @websocket("/ws", name="private_ws", opt={"include_in_schema": False, "litestar_vite_route": "private_ws"})
+    async def private_ws(socket: WebSocket) -> None:
+        await socket.accept()
+
+    app = Litestar([
+        Router("/ops", route_handlers=[manifest, implicit], include_in_schema=False),
+        Router("/other", route_handlers=[inherited], include_in_schema=False, opt={"litestar_vite_route": "inherited"}),
+        private_ws,
+    ])
+    rows = generate_routes_json(app)["routes"]
+    assert set(rows) == {"manifest", "private_ws"}
+    assert rows["manifest"]["openapi"] is False
+    assert rows["manifest"]["parameterTypes"] == {"item_id": "number"}
+    assert rows["manifest"]["queryParameters"] == {"revision": "number | undefined"}
+    assert rows["private_ws"]["openapi"] is False
+    assert rows["private_ws"]["protocol"] == "websocket"
+    assert "/ops/{item_id}" not in app.openapi_schema.to_schema()["paths"]
+    assert '"manifest"' in generate_routes_ts(app)
+    assert set(generate_routes_json(app, only=["manifest"], exclude=["/ops"])["routes"]) == set()
+
+
+def test_route_aliases_cannot_take_an_explicit_name() -> None:
+    @get(["/a", "/b"], name="books")
+    async def books() -> list[str]:
+        return []
+
+    @get("/c", name="books_b")
+    async def authors() -> list[str]:
+        return []
+
+    routes = generate_routes_json(Litestar([books, authors]))["routes"]
+    assert routes["books"]["uri"] == "/a"
+    assert routes["books_b"]["uri"] == "/c"
+    assert {entry["uri"] for entry in routes.values()} == {"/a", "/b", "/c"}
+
+
+def test_ambiguous_routes_leave_existing_integration_artifacts_intact(tmp_path: Path) -> None:
+    @get("/items")
+    async def items() -> list[str]:
+        return []
+
+    @post("/items", name="items")
+    async def other_items() -> list[str]:
+        return []
+
+    config = ViteConfig(types=TypeGenConfig(output=tmp_path, generate_routes=True, generate_channels=True))
+    existing = [
+        tmp_path / name for name in ("openapi.json", "routes.json", "routes.ts", "asyncapi.json", "channels.ts")
+    ]
+    for path in existing:
+        path.write_text("previous\n", encoding="utf-8")
+    mtimes = [path.stat().st_mtime_ns for path in existing]
+
+    with pytest.raises(ValueError, match=r"items.*GET /items.*POST /items.*name="):
+        export_integration_assets(Litestar([items, other_items]), config)
+
+    assert [path.read_text(encoding="utf-8") for path in existing] == ["previous\n"] * len(existing)
+    assert [path.stat().st_mtime_ns for path in existing] == mtimes
+
+
+def test_mixed_http_and_websocket_route_name_collision_fails() -> None:
+    @get("/events")
+    async def events() -> list[str]:
+        return []
+
+    @websocket("/ws/events", name="events")
+    async def stream_events(socket: WebSocket) -> None:
+        await socket.accept()
+
+    with pytest.raises(ValueError, match=r"events.*GET /events.*WS /ws/events"):
+        generate_routes_json(Litestar([events, stream_events]))
+
+
+def test_hidden_route_opt_in_rejects_controller_and_app_layer_declarations() -> None:
+    class HiddenController(Controller):
+        path = "/ctrl"
+        include_in_schema = False
+        opt = {"litestar_vite_route": "from_controller"}
+
+        @get("/item", name="from_controller")
+        async def from_controller(self) -> dict[str, str]:
+            return {}
+
+    @get("/app-hidden", name="from_app", include_in_schema=False)
+    async def from_app() -> dict[str, str]:
+        return {}
+
+    ctrl_routes = generate_routes_json(Litestar([HiddenController]))["routes"]
+    assert "from_controller" not in ctrl_routes
+
+    app_routes = generate_routes_json(Litestar([from_app], opt={"litestar_vite_route": "from_app"}))["routes"]
+    assert "from_app" not in app_routes
 
 
 @pytest.mark.parametrize(

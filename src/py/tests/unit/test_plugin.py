@@ -14,7 +14,7 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from litestar import Litestar, get
+from litestar import Litestar, get, post
 from litestar.config.app import AppConfig
 from litestar.datastructures import CacheControlHeader
 from litestar.exceptions import WebSocketDisconnect
@@ -790,6 +790,39 @@ def test_vite_plugin_export_types_sync_skips_when_no_typegen_outputs_requested(t
         plugin._export_types_sync(app)
 
     export.assert_not_called()
+
+
+def test_vite_plugin_export_types_sync_logs_route_collision_and_preserves_artifacts(tmp_path: Path) -> None:
+    @get("/items")
+    async def items() -> list[str]:
+        return []
+
+    @post("/items", name="items")
+    async def create_items() -> list[str]:
+        return []
+
+    out_dir = tmp_path / "generated"
+    out_dir.mkdir()
+    existing_routes = out_dir / "routes.json"
+    existing_routes.write_text('{"previous": true}\n', encoding="utf-8")
+
+    config = ViteConfig(
+        paths=PathConfig(root=tmp_path),
+        runtime=RuntimeConfig(dev_mode=False),
+        types=TypeGenConfig(output=out_dir, generate_routes=True),
+    )
+    plugin = VitePlugin(config=config)
+    app = Litestar(route_handlers=[items, create_items], plugins=[plugin])
+
+    with patch("litestar_vite.plugin._core.log_warn") as warn:
+        plugin._export_types_sync(app)
+
+    warn.assert_called_once()
+    message = warn.call_args.args[0]
+    assert "Ambiguous generated route names" in message
+    assert "GET /items" in message
+    assert "POST /items" in message
+    assert existing_routes.read_text(encoding="utf-8") == '{"previous": true}\n'
 
 
 @patch("litestar_vite.plugin._core.set_environment")
