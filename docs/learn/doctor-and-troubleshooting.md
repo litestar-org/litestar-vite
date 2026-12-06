@@ -44,6 +44,16 @@ litestar assets doctor --check --runtime-checks
 
 ## Common Symptoms & Solutions
 
+### Missing Hey API Generator with Bun
+
+Bun projects run OpenAPI type generation from a project-local `@hey-api/openapi-ts` binary. Install the pinned generator and TypeScript from the frontend project root.
+
+```bash
+bun add -d @hey-api/openapi-ts@0.99.0 typescript@6.0.3
+```
+
+Add `zod` to the install command if Zod generation is enabled. Then rerun `litestar assets generate-types` or retry the build.
+
 ### Missing Manifest on Startup
 
 **Cause**: `dev_mode=False` (the default unless Litestar debug mode or `VITE_DEV_MODE=true` is active), and `litestar assets build` has not been run yet.

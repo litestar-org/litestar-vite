@@ -70,8 +70,8 @@ const PACKAGE_MANAGER_EXECUTORS: Readonly<Record<string, string>> = {
   node: "node",
 }
 
-export function resolveInstallHint(pkg: string | readonly string[] = "@hey-api/openapi-ts"): string {
-  const runtime = detectExecutor()
+export function resolveInstallHint(pkg: string | readonly string[] = "@hey-api/openapi-ts", executor?: string): string {
+  const runtime = executor?.trim().toLowerCase() || detectExecutor()
   const packageSpecs = typeof pkg === "string" ? [pkg] : pkg
   const packageArgs = packageSpecs.join(" ")
   switch (runtime) {
@@ -145,14 +145,17 @@ function resolveDenoPackageSpec(packageSpec: string, binName?: string): string {
  * display/back-compat helper.
  */
 export function resolvePackageExecutorArgv(args: string[], executor?: string, options: PackageExecutorArgvOptions = {}): string[] {
-  const runtime = executor || detectExecutor()
+  const runtime = executor?.trim().toLowerCase() || detectExecutor()
   const { packageSpec, additionalPackageSpecs = [], binName } = options
   const packageSpecs = packageSpec ? [packageSpec, ...additionalPackageSpecs] : []
   const requiresMultiplePackages = packageSpecs.length > 1
   switch (runtime) {
     case "bun":
-      if (requiresMultiplePackages) {
-        return ["bunx", ...packageSpecs.flatMap((spec) => ["--package", spec]), ...(binName ? [binName, ...args] : args)]
+      if (additionalPackageSpecs.length) {
+        throw new Error("bunx supports a single package. Install the required packages locally.")
+      }
+      if (packageSpec && binName && binName !== getPackageNameFromSpec(packageSpec).split("/").pop()) {
+        return ["bunx", "--package", packageSpec, binName, ...args]
       }
       return ["bunx", ...(packageSpec ? [packageSpec, ...args] : args)]
     case "deno": {

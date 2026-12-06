@@ -1,30 +1,16 @@
 import type * as FsModule from "node:fs"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
   execFile: vi.fn(),
   existsSync: vi.fn(() => true),
+  rmSync: vi.fn(),
   readFileSync: vi.fn((filePath?: string) => {
     if (typeof filePath === "string" && filePath.endsWith("asyncapi.json")) {
       return JSON.stringify({ asyncapi: "3.0.0", channels: { chat: {} } })
     }
     return JSON.stringify({ bin: { "openapi-ts": "bin/openapi-ts.js" } })
   }),
-  resolvePackageExecutorArgv: vi.fn((args: string[], _executor?: string, options?: { packageSpec?: string; additionalPackageSpecs?: readonly string[]; binName?: string }) =>
-    options?.packageSpec && options.binName
-      ? [
-          "npm",
-          "exec",
-          "--yes",
-          "--package",
-          options.packageSpec,
-          ...(options.additionalPackageSpecs ?? []).flatMap((packageSpec) => ["--package", packageSpec]),
-          "--",
-          options.binName,
-          ...args,
-        ]
-      : ["npx", ...args],
-  ),
   resolve: vi.fn((specifier: string) => {
     if (specifier === "@hey-api/openapi-ts/package.json") {
       return "/fake/node_modules/@hey-api/openapi-ts/package.json"
@@ -46,21 +32,17 @@ vi.mock("node:fs", async () => {
       ...actual.default,
       existsSync: mocks.existsSync,
       readFileSync: mocks.readFileSync,
+      rmSync: mocks.rmSync,
     },
     existsSync: mocks.existsSync,
     readFileSync: mocks.readFileSync,
+    rmSync: mocks.rmSync,
   }
 })
 
 vi.mock("node:module", () => ({
   default: { createRequire: vi.fn(() => ({ resolve: mocks.resolve })) },
   createRequire: vi.fn(() => ({ resolve: mocks.resolve })),
-}))
-
-vi.mock("../../src/install-hint.js", () => ({
-  resolveInstallHint: vi.fn((pkg?: string | readonly string[]) => `npm install -D ${Array.isArray(pkg) ? pkg.join(" ") : pkg || "@hey-api/openapi-ts"}`),
-  resolvePackageExecutor: vi.fn((cmd: string) => `npx ${cmd}`),
-  resolvePackageExecutorArgv: mocks.resolvePackageExecutorArgv,
 }))
 
 vi.mock("../../src/shared/emit-page-props-types.js", () => ({
@@ -129,6 +111,8 @@ describe("typegen-core", () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    vi.stubEnv("LITESTAR_VITE_RUNTIME", "node")
+    vi.stubEnv("LITESTAR_VITE_INSTALL_CMD", undefined)
     mocks.existsSync.mockReturnValue(true)
     mocks.readFileSync.mockImplementation((filePath?: string) => {
       if (typeof filePath === "string" && filePath.endsWith("asyncapi.json")) {
@@ -150,14 +134,36 @@ describe("typegen-core", () => {
     }
   })
 
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+  })
+
   it("resolves the locally installed hey-api binary from package.json", () => {
     expect(resolveHeyApiBin("/home/user/project")).toEqual({
       binPath: "/fake/node_modules/@hey-api/openapi-ts/bin/openapi-ts.js",
     })
   })
 
-  it("runs local hey-api through execFile without a shell string", async () => {
-    const config = createConfig()
+  it("ignores Bun's auto-install cache when the project has no local generator", () => {
+    vi.stubGlobal("process", { ...process, versions: { ...process.versions, bun: "1.3.12" } })
+    mocks.existsSync.mockReturnValue(false)
+
+    expect(resolveHeyApiBin("/home/user/project")).toBeNull()
+    expect(mocks.resolve).not.toHaveBeenCalled()
+  })
+
+  it("finds a Bun workspace generator hoisted to an ancestor node_modules", () => {
+    vi.stubGlobal("process", { ...process, versions: { ...process.versions, bun: "1.3.12" } })
+    mocks.existsSync.mockImplementation((filePath: string) => filePath === "/home/user/node_modules/@hey-api/openapi-ts/package.json")
+
+    expect(resolveHeyApiBin("/home/user/project")).toEqual({
+      binPath: "/home/user/node_modules/@hey-api/openapi-ts/bin/openapi-ts.js",
+    })
+  })
+
+  it("runs local hey-api through execFile even when Bun is the executor", async () => {
+    const config = createConfig({ executor: "bun" })
 
     await runHeyApiGeneration(config, null, ["@hey-api/typescript"], logger)
 
@@ -181,11 +187,6 @@ describe("typegen-core", () => {
 
     await runHeyApiGeneration(createConfig(), null, ["@hey-api/typescript"], logger)
 
-    expect(mocks.resolvePackageExecutorArgv).toHaveBeenCalledWith(["-i", "openapi.json", "-o", "src/generated/api", "--plugins", "@hey-api/typescript"], undefined, {
-      packageSpec: "@hey-api/openapi-ts@0.99.0",
-      additionalPackageSpecs: ["typescript@6.0.3"],
-      binName: "openapi-ts",
-    })
     expect(execFile).toHaveBeenCalledWith(
       "npm",
       [
@@ -209,6 +210,52 @@ describe("typegen-core", () => {
       },
       expect.any(Function),
     )
+  })
+
+  it.each([false, true])("reports Bun's install command and retries after installation (Zod: %s)", async (generateZod) => {
+    mocks.existsSync.mockImplementation((filePath: string) => filePath.endsWith("openapi.json"))
+    mocks.resolve.mockImplementation(() => {
+      throw new Error("Cannot find module")
+    })
+    const cache = {
+      shouldRunOpenApiTs: vi.fn(() => Promise.resolve(true)),
+      updateOpenApiTsCache: vi.fn(() => Promise.resolve()),
+      shouldRegeneratePageProps: vi.fn(() => Promise.resolve(false)),
+      updatePagePropsCache: vi.fn(() => Promise.resolve()),
+    }
+    const config = createConfig({ executor: "bun", generateZod })
+    const command = `@hey-api/openapi-ts not installed - run: bun add -d @hey-api/openapi-ts@0.99.0 typescript@6.0.3${generateZod ? " zod" : ""}`
+
+    const failed = await runTypeGeneration(config, { cache, logger })
+
+    expect(failed.errors).toEqual([command])
+    expect(failed.generated).toBe(false)
+    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining(command))
+    expect(execFile).not.toHaveBeenCalled()
+    expect(cache.updateOpenApiTsCache).not.toHaveBeenCalled()
+
+    mocks.resolve.mockImplementation((specifier: string) => `/fake/node_modules/${specifier}`)
+
+    const retried = await runTypeGeneration(config, { cache, logger })
+
+    expect(retried.errors).toEqual([])
+    expect(retried.generatedFiles).toEqual(["src/generated/api"])
+    expect(execFile).toHaveBeenCalledExactlyOnceWith(
+      process.execPath,
+      expect.arrayContaining(["/fake/node_modules/@hey-api/openapi-ts/bin/openapi-ts.js"]),
+      { cwd: "/home/user/project" },
+      expect.any(Function),
+    )
+    expect(cache.updateOpenApiTsCache).toHaveBeenCalledTimes(1)
+  })
+
+  it("reports errors from a local generator without replacing them with the install hint", async () => {
+    mockExecFileFailure(new Error("Custom generator plugin not installed"))
+
+    const result = await runTypeGeneration(createConfig({ executor: "bun" }), { logger })
+
+    expect(result.errors).toEqual(["Custom generator plugin not installed"])
+    expect(execFile).toHaveBeenCalledTimes(1)
   })
 
   it("classifies missing hey-api as a blocking error", async () => {

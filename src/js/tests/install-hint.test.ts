@@ -172,6 +172,11 @@ describe("install-hint", () => {
       expect(hint).toBe("bun add -d @hey-api/openapi-ts")
     })
 
+    it("normalizes explicit executor arguments", () => {
+      expect(resolveInstallHint("@hey-api/openapi-ts", " BUN ")).toBe("bun add -d @hey-api/openapi-ts")
+      expect(resolvePackageExecutorArgv(["--version"], " BUN ", { packageSpec: "@hey-api/openapi-ts@0.99.0" })).toEqual(["bunx", "@hey-api/openapi-ts@0.99.0", "--version"])
+    })
+
     it("returns deno add for deno runtime", () => {
       process.env.LITESTAR_VITE_RUNTIME = "deno"
 
@@ -424,35 +429,41 @@ describe("install-hint", () => {
       expect(resolvePackageExecutorArgv(["--help"], "yarn", options)).toEqual(["yarn", "dlx", "-p", "@hey-api/openapi-ts@0.99.0", "-p", "typescript@6.0.3", "openapi-ts", "--help"])
     })
 
-    it("supports multi-package fallbacks for bun and deno", () => {
+    it("rejects multi-package fallbacks for bun", () => {
+      expect(() =>
+        resolvePackageExecutorArgv(["--help"], "bun", {
+          packageSpec: "@hey-api/openapi-ts@0.99.0",
+          additionalPackageSpecs: ["typescript@6.0.3"],
+          binName: "openapi-ts",
+        }),
+      ).toThrow("bunx supports a single package")
+    })
+
+    it("preserves Deno's argv for fallback specs", () => {
       const options = {
         packageSpec: "@hey-api/openapi-ts@0.99.0",
         additionalPackageSpecs: ["typescript@6.0.3"],
         binName: "openapi-ts",
       }
 
-      expect(resolvePackageExecutorArgv(["--help"], "bun", options)).toEqual([
-        "bunx",
-        "--package",
-        "@hey-api/openapi-ts@0.99.0",
-        "--package",
-        "typescript@6.0.3",
-        "openapi-ts",
-        "--help",
-      ])
       expect(resolvePackageExecutorArgv(["--help"], "deno", options)).toEqual(["deno", "run", "-A", "npm:@hey-api/openapi-ts@0.99.0", "--help"])
-      expect(
-        resolvePackageExecutorArgv(["openapi-ts", "-i", "schema.json"], "bun", {
-          packageSpec: "@hey-api/openapi-ts",
-          additionalPackageSpecs: ["@hey-api/client-fetch"],
-        }),
-      ).toEqual(["bunx", "--package", "@hey-api/openapi-ts", "--package", "@hey-api/client-fetch", "openapi-ts", "-i", "schema.json"])
       expect(
         resolvePackageExecutorArgv(["openapi-ts", "-i", "schema.json"], "deno", {
           packageSpec: "@hey-api/openapi-ts",
           additionalPackageSpecs: ["@hey-api/client-fetch"],
         }),
       ).toEqual(["deno", "run", "-A", "npm:@hey-api/openapi-ts", "-i", "schema.json"])
+    })
+
+    it("uses Bun's package flag when the package and binary names differ", () => {
+      const args = ["--file", "/app root/hey api.ts", "--file", "/app root/hey api.ts"]
+
+      expect(
+        resolvePackageExecutorArgv(args, "bun", {
+          packageSpec: "litestar-vite-plugin@0.34.0",
+          binName: "litestar-vite-typegen",
+        }),
+      ).toEqual(["bunx", "--package", "litestar-vite-plugin@0.34.0", "litestar-vite-typegen", ...args])
     })
 
     it("returns package-manager specific argv without changing resolvePackageExecutor string output", () => {
