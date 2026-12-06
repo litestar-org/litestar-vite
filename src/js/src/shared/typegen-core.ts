@@ -16,7 +16,7 @@ import { createRequire } from "node:module"
 import path from "node:path"
 import { promisify } from "node:util"
 
-import { resolveInstallHint, resolvePackageExecutorArgv } from "../install-hint.js"
+import { detectExecutor, resolveInstallHint, resolvePackageExecutorArgv } from "../install-hint.js"
 import { HEY_API_PINNED_SPEC, TYPEGEN_FALLBACK_PACKAGE_SPECS, TYPESCRIPT_PINNED_SPEC } from "./constants.js"
 import { emitChannelsTypes } from "./emit-channels-types.js"
 import { emitPagePropsTypes } from "./emit-page-props-types.js"
@@ -25,6 +25,13 @@ import { emitStaticPropsTypes } from "./emit-static-props-types.js"
 
 const execFileAsync = promisify(execFile)
 const nodeRequire = createRequire(import.meta.url)
+
+class MissingHeyApiError extends Error {
+  constructor(executor: string, generateZod: boolean, options?: ErrorOptions) {
+    const packages = generateZod ? [...TYPEGEN_FALLBACK_PACKAGE_SPECS, "zod"] : TYPEGEN_FALLBACK_PACKAGE_SPECS
+    super(`@hey-api/openapi-ts not installed - run: ${resolveInstallHint(packages, executor)}`, options)
+  }
+}
 
 /**
  * Configuration for type generation.
@@ -147,12 +154,41 @@ function buildHeyApiPlugins(config: { generateSdk: boolean; generateZod: boolean
   return plugins
 }
 
+function resolveInstalledPackage(specifier: string, projectRoot: string): string | undefined {
+  if (process.versions.bun) {
+    // Bun's resolver can use its global auto-install cache. Check installed modules,
+    // including hoisted workspace dependencies, before choosing a local executable.
+    let directory = path.resolve(projectRoot)
+    while (true) {
+      const candidate = path.join(directory, "node_modules", specifier)
+      if (fs.existsSync(candidate)) {
+        return candidate
+      }
+      const parent = path.dirname(directory)
+      if (parent === directory) {
+        return undefined
+      }
+      directory = parent
+    }
+  }
+
+  try {
+    return nodeRequire.resolve(specifier, { paths: [projectRoot] })
+  } catch {
+    return undefined
+  }
+}
+
 /**
  * Resolve the locally installed @hey-api/openapi-ts executable.
  */
 export function resolveHeyApiBin(projectRoot: string): { binPath: string } | null {
+  const packageJsonPath = resolveInstalledPackage("@hey-api/openapi-ts/package.json", projectRoot)
+  if (!packageJsonPath) {
+    return null
+  }
+
   try {
-    const packageJsonPath = nodeRequire.resolve("@hey-api/openapi-ts/package.json", { paths: [projectRoot] })
     const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, "utf-8")) as { bin?: string | Record<string, string> }
     const bin = typeof packageJson.bin === "string" ? packageJson.bin : packageJson.bin?.["openapi-ts"]
     if (!bin) {
@@ -209,12 +245,8 @@ export async function runHeyApiGeneration(config: TypeGenCoreConfig, configPath:
   }
 
   // Check for zod dependency
-  if (generateZod) {
-    try {
-      nodeRequire.resolve("zod", { paths: [projectRoot] })
-    } catch {
-      logger?.warn(`zod not installed - run: ${resolveInstallHint("zod")}`)
-    }
+  if (generateZod && !resolveInstalledPackage("zod", projectRoot)) {
+    logger?.warn(`zod not installed - run: ${resolveInstallHint("zod", executor)}`)
   }
 
   const local = resolveHeyApiBin(projectRoot)
@@ -223,15 +255,25 @@ export async function runHeyApiGeneration(config: TypeGenCoreConfig, configPath:
     return sdkOutput
   }
 
-  const fallback = resolvePackageExecutorArgv(args, executor, {
+  const runtime = executor || detectExecutor()
+  // bunx cannot make both pinned tools available in one invocation.
+  if (runtime === "bun") {
+    throw new MissingHeyApiError(runtime, generateZod)
+  }
+
+  const [command, ...commandArgs] = resolvePackageExecutorArgv(args, runtime, {
     packageSpec: HEY_API_PINNED_SPEC,
     additionalPackageSpecs: [TYPESCRIPT_PINNED_SPEC],
     binName: "openapi-ts",
   })
-  if (!fallback.length) {
-    throw new Error("@hey-api/openapi-ts not installed")
+  try {
+    await execFileAsync(command, commandArgs, { cwd: projectRoot })
+  } catch (error) {
+    if (error instanceof Error && error.message.includes("not installed")) {
+      throw new MissingHeyApiError(runtime, generateZod, { cause: error })
+    }
+    throw error
   }
-  await execFileAsync(fallback[0], fallback.slice(1), { cwd: projectRoot })
 
   return sdkOutput
 }
@@ -297,20 +339,10 @@ export async function runTypeGeneration(config: TypeGenCoreConfig, options: RunT
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error)
 
-          // Distinguish error types:
-          // 1. "not installed" - our own check from runHeyApiGeneration when package is missing
-          // 2. ENOENT - file system error during openapi-ts execution
-          // 3. Other errors - general failures
-          const isPackageNotInstalled = message.includes("not installed")
-          const isRuntimeEnoent =
-            !isPackageNotInstalled && (message.includes("ENOENT") || (error instanceof Error && "code" in error && (error as NodeJS.ErrnoException).code === "ENOENT"))
-
-          if (isPackageNotInstalled) {
-            const installPackages = config.generateZod ? [...TYPEGEN_FALLBACK_PACKAGE_SPECS, "zod"] : TYPEGEN_FALLBACK_PACKAGE_SPECS
-            const errorMessage = `@hey-api/openapi-ts not installed - run: ${resolveInstallHint(installPackages)}`
-            result.errors.push(errorMessage)
-            logger?.error(errorMessage)
-          } else if (isRuntimeEnoent) {
+          if (error instanceof MissingHeyApiError) {
+            result.errors.push(message)
+            logger?.error(message)
+          } else if (message.includes("ENOENT") || (error instanceof Error && "code" in error && (error as NodeJS.ErrnoException).code === "ENOENT")) {
             result.errors.push(`File not found during type generation: ${message}`)
             logger?.error(`Type generation failed (file not found): ${message}`)
           } else {
