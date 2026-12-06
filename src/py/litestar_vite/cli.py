@@ -16,6 +16,7 @@ from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 
 from litestar_vite.codegen import encode_deterministic_json, generate_routes_json, generate_routes_ts, write_if_changed
+from litestar_vite.codegen._routes import RouteNameCollisionError
 from litestar_vite.config import DeployConfig, ExternalDevServer, LoggingConfig, TypeGenConfig, ViteConfig
 from litestar_vite.deploy import ViteDeployer, format_bytes
 from litestar_vite.doctor import ViteDoctor
@@ -1081,12 +1082,13 @@ def export_routes(
         console.rule(f"[yellow]Exporting typed routes to {output}[/]", align="left")
 
         global_route = bool(isinstance(config.types, TypeGenConfig) and config.types.global_route)
-        routes_ts_content = generate_routes_ts(app, only=only_list, exclude=exclude_list, global_route=global_route)
-
         try:
+            routes_ts_content = generate_routes_ts(app, only=only_list, exclude=exclude_list, global_route=global_route)
             changed = write_if_changed(output, routes_ts_content)
             status = "updated" if changed else "unchanged"
             console.print(f"[green]✓ Typed routes exported to {output}[/] [dim]({status})[/]")
+        except RouteNameCollisionError as exc:
+            raise LitestarCLIException(str(exc)) from exc
         except OSError as e:  # pragma: no cover
             msg = f"Failed to write routes to path {output}"
             raise LitestarCLIException(msg) from e
@@ -1101,16 +1103,17 @@ def export_routes(
 
         console.rule(f"[yellow]Exporting routes to {output}[/]", align="left")
 
-        routes_data = generate_routes_json(
-            app, only=only_list, exclude=exclude_list, include_components=include_components
-        )
-
         try:
+            routes_data = generate_routes_json(
+                app, only=only_list, exclude=exclude_list, include_components=include_components
+            )
             content = encode_deterministic_json(routes_data)
             changed = write_if_changed(output, content)
             status = "updated" if changed else "unchanged"
             console.print(f"[green]✓ Routes exported to {output}[/] [dim]({status})[/]")
             console.print(f"[dim]  {len(routes_data.get('routes', {}))} routes exported[/]")
+        except RouteNameCollisionError as exc:
+            raise LitestarCLIException(str(exc)) from exc
         except OSError as e:  # pragma: no cover
             msg = f"Failed to write routes to path {output}"
             raise LitestarCLIException(msg) from e
@@ -1373,6 +1376,14 @@ def generate_types(app: "Litestar", verbose: "bool") -> None:
 
     console.rule("Generating [blue]TypeScript[/] types", align="left")
 
+    try:
+        exported = _export_and_report(app, config, console)
+    except (OSError, TypeError, ValueError) as exc:
+        console.print(f"[red]✗ Failed to export type metadata: {exc}[/]")
+        raise SystemExit(1) from exc
+    if not exported:
+        raise SystemExit(1)
+
     config_path, config_changed = write_runtime_config_file(config, return_status=True)
     config_display = Path(config_path)
     with contextlib.suppress(ValueError):
@@ -1381,14 +1392,6 @@ def generate_types(app: "Litestar", verbose: "bool") -> None:
         console.print(f"[green]✓ Exported {config_display}[/] [dim](updated)[/]")
     else:
         console.print(f"[dim]✓ {config_display} (unchanged)[/]")
-
-    try:
-        exported = _export_and_report(app, config, console)
-    except (OSError, TypeError, ValueError) as exc:
-        console.print(f"[red]✗ Failed to export type metadata: {exc}[/]")
-        raise SystemExit(1) from exc
-    if not exported:
-        raise SystemExit(1)
 
     extra_commands_ok = _run_extra_commands(config, verbose)
 

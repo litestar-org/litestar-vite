@@ -10,9 +10,11 @@ from litestar import Litestar
 from litestar._openapi.datastructures import OpenAPIContext  # pyright: ignore[reportPrivateUsage]
 from litestar._openapi.parameters import create_parameters_for_handler  # pyright: ignore[reportPrivateUsage,reportPrivateImportUsage]
 from litestar.handlers import HTTPRouteHandler, WebsocketRouteHandler
+from litestar.openapi.config import OpenAPIConfig
 from litestar.routes import HTTPRoute, WebSocketRoute
 
 from litestar_vite.codegen._asyncapi import ChannelKeyAllocator, extract_ws_server_url, resolve_asyncapi_document
+from litestar_vite.codegen._openapi import inline_schema_refs
 from litestar_vite.codegen._refs import extract_schema_ref_name, resolve_component_schema_name
 from litestar_vite.codegen._ts import (
     format_ts_property_key,
@@ -27,6 +29,11 @@ _PATH_PARAM_EXTRACT_PATTERN = re.compile(r"\{([^:}]+)(?::([^}]+))?\}")
 
 _HTTP_METHOD_PRIORITY = ["GET", "POST", "PUT", "PATCH", "DELETE"]
 _TS_IDENTIFIER_PATTERN = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
+_ROUTE_CODEGEN_OPT = "litestar_vite_route"
+
+
+class RouteNameCollisionError(ValueError):
+    """Multiple route handlers claim one generated name."""
 
 
 def pick_primary_method(methods: list[str]) -> str:
@@ -142,6 +149,8 @@ class RouteMetadata:
     """Associated AsyncAPI WebSocket channel key when `protocol='websocket'`."""
     wildcard_params: tuple[str, ...] = ()
     """Sorted unique `:path` wildcard parameter names for the route."""
+    include_in_openapi: bool = True
+    """Whether consumers can associate the route with an OpenAPI operation."""
 
 
 def extract_path_params(path: str) -> dict[str, str]:
@@ -193,6 +202,23 @@ def _is_channels_plugin_ws_handler(route_handler: WebsocketRouteHandler, app: Li
     return getattr(route_handler, "handler_name", None) == "ws_handler_func"
 
 
+def route_is_schema_visible(handler: HTTPRouteHandler | WebsocketRouteHandler) -> bool:
+    """Check the schema visibility used by frontend route discovery."""
+    if isinstance(handler, HTTPRouteHandler) and handler.resolve_include_in_schema() is False:
+        return False
+    return (handler.opt or {}).get("include_in_schema") is not False
+
+
+def route_codegen_enabled(handler: HTTPRouteHandler | WebsocketRouteHandler) -> bool:
+    """Allow schema-hidden routes only with an explicit registration-local marker."""
+    if route_is_schema_visible(handler):
+        return True
+    marker = (handler.opt or {}).get(_ROUTE_CODEGEN_OPT)
+    if not isinstance(marker, str) or not marker or marker != handler.name:
+        return False
+    return not any(_ROUTE_CODEGEN_OPT in (layer.opt or {}) for layer in handler.ownership_layers[:-1])
+
+
 def iter_route_handlers(
     app: Litestar,
 ) -> Generator[tuple["HTTPRoute | WebSocketRoute", HTTPRouteHandler | WebsocketRouteHandler], None, None]:
@@ -210,23 +236,15 @@ def iter_route_handlers(
     handlers: list[tuple[HTTPRoute | WebSocketRoute, HTTPRouteHandler | WebsocketRouteHandler]] = []
     for route in app.routes:
         if isinstance(route, HTTPRoute):
-            for http_handler in route.route_handlers:
-                if http_handler.resolve_include_in_schema() is False:
-                    continue
-                opt = getattr(http_handler, "opt", None)
-                if isinstance(opt, dict) and cast("dict[str, Any]", opt).get("include_in_schema") is False:
-                    continue
-                handlers.append((route, http_handler))
+            handlers.extend((route, handler) for handler in route.route_handlers if route_codegen_enabled(handler))
         elif isinstance(route, WebSocketRoute):
             ws_handler = route.route_handler
             if _is_channels_plugin_ws_handler(ws_handler, app):
                 continue
             if _resolve_handler_name(ws_handler) in _INTERNAL_WS_HANDLER_NAMES:
                 continue
-            opt = getattr(ws_handler, "opt", None)
-            if isinstance(opt, dict) and cast("dict[str, Any]", opt).get("include_in_schema") is False:
-                continue
-            handlers.append((route, ws_handler))
+            if route_codegen_enabled(ws_handler):
+                handlers.append((route, ws_handler))
     handlers.sort(key=lambda x: (str(x[0].path), _resolve_handler_name(x[1])))
     yield from handlers
 
@@ -236,6 +254,8 @@ def extract_params_from_litestar(
     http_route: "HTTPRoute | WebSocketRoute",
     openapi_context: OpenAPIContext | None,
     components_schemas: dict[str, Any] | None = None,
+    *,
+    inline_refs: bool = False,
 ) -> tuple[dict[str, str], dict[str, str]]:
     """Extract path and query parameters using Litestar's native OpenAPI generation.
 
@@ -244,6 +264,7 @@ def extract_params_from_litestar(
         http_route: The HTTP route.
         openapi_context: The OpenAPI context, if available.
         components_schemas: OpenAPI ``components.schemas`` map used to resolve enum refs.
+        inline_refs: Expand references without publishing private component schemas.
 
     Returns:
         A tuple of (path_params, query_params) maps.
@@ -257,11 +278,21 @@ def extract_params_from_litestar(
     try:
         route_path_params = http_route.path_parameters
         params = create_parameters_for_handler(openapi_context, handler, route_path_params)
+        if inline_refs:
+            registry = openapi_context.schema_registry
+            components_schemas = {
+                name: schema.to_schema() for name, schema in registry.generate_components_schemas().items()
+            }
 
         for param in params:
             schema_dict = param.schema.to_schema() if param.schema else None
             ts_type = "any"
             if schema_dict:
+                if inline_refs:
+                    try:
+                        schema_dict = cast("dict[str, Any]", inline_schema_refs(schema_dict, components_schemas or {}))
+                    except LookupError:
+                        schema_dict = {"type": "string"}
                 ts_type = (
                     _route_param_type_from_schema(schema_dict, components_schemas)
                     if param.param_in == "path"
@@ -378,13 +409,54 @@ def _extract_openapi_components_schemas(openapi_schema: dict[str, Any] | None) -
     return cast("dict[str, Any]", schemas) if isinstance(schemas, dict) else {}
 
 
-def _resolve_schema_route_name(full_path: str, base_name: str, used_names: set[str]) -> str | None:
+def _resolve_schema_route_name(full_path: str, schema_names: set[str]) -> str | None:
     """Resolve canonical OpenAPI schema route names or None when a schema UI route should be skipped."""
     if "openapi.json" in full_path:
-        return None if "openapi.json" in used_names else "openapi.json"
+        return None if "openapi.json" in schema_names else "openapi.json"
     if "openapi.yaml" in full_path or "openapi.yml" in full_path:
-        return None if "openapi.yaml" in used_names else "openapi.yaml"
+        return None if "openapi.yaml" in schema_names else "openapi.yaml"
     return None
+
+
+def _named_route_handlers(
+    app: Litestar,
+) -> list[tuple[str, HTTPRoute | WebSocketRoute, HTTPRouteHandler | WebsocketRouteHandler, list[str]]]:
+    candidates: list[tuple[str, HTTPRoute | WebSocketRoute, HTTPRouteHandler | WebsocketRouteHandler, list[str]]] = []
+    groups: dict[str, list[tuple[HTTPRouteHandler | WebsocketRouteHandler, str]]] = {}
+    schema_names: set[str] = set()
+    for route, handler in iter_route_handlers(app):
+        methods = (
+            ["WS"]
+            if isinstance(handler, WebsocketRouteHandler)
+            else sorted(method.upper() for method in handler.http_methods)
+        )
+        if methods in (["OPTIONS"], ["HEAD"]):
+            continue
+        path = str(route.path)
+        name = _resolve_handler_name(handler)
+        if isinstance(route, HTTPRoute) and path.startswith("/schema") and route_is_schema_visible(handler):
+            schema_name = _resolve_schema_route_name(path, schema_names)
+            if schema_name is None:
+                continue
+            name = schema_name
+            schema_names.add(name)
+
+        candidates.append((name, route, handler, methods))
+        groups.setdefault(name, []).append((handler, f"{', '.join(methods)} {path}"))
+
+    collisions: list[str] = []
+    for name, registrations in sorted(groups.items()):
+        first_handler = registrations[0][0]
+        if any(handler is not first_handler for handler, _ in registrations[1:]):
+            destinations = "; ".join(sorted({destination for _, destination in registrations}))
+            collisions.append(f"{name!r} ({destinations})")
+
+    if collisions:
+        msg = (
+            f"Ambiguous generated route names: {', '.join(collisions)}. Set a unique name= on each conflicting handler."
+        )
+        raise RouteNameCollisionError(msg)
+    return candidates
 
 
 def extract_route_metadata(
@@ -405,7 +477,9 @@ def extract_route_metadata(
         A list of RouteMetadata objects.
     """
     routes_metadata: list[RouteMetadata] = []
-    used_names: set[str] = set()
+    named_handlers = _named_route_handlers(app)
+    used_names = {name for name, *_ in named_handlers}
+    assigned_names: set[str] = set()
     channel_allocator = ChannelKeyAllocator()
 
     if openapi_schema is None and app.openapi_config is not None:
@@ -419,31 +493,18 @@ def extract_route_metadata(
     components_schemas = _extract_openapi_components_schemas(openapi_schema)
 
     openapi_context: OpenAPIContext | None = None
+    hidden_config = app.openapi_config
     if app.openapi_config is not None:
         with contextlib.suppress(AttributeError, TypeError, ValueError):
             openapi_context = OpenAPIContext(openapi_config=app.openapi_config, plugins=app.plugins.openapi)
 
-    for route, route_handler in iter_route_handlers(app):
-        is_websocket = isinstance(route, WebSocketRoute) or isinstance(route_handler, WebsocketRouteHandler)
-        base_name = _resolve_handler_name(route_handler)
-
-        if is_websocket:
-            methods = ["WS"]
-        else:
-            http_handler = cast("HTTPRouteHandler", route_handler)
-            methods = [method.upper() for method in http_handler.http_methods]
-            if methods in (["OPTIONS"], ["HEAD"]):
-                continue
-
+    for base_name, route, route_handler, methods in named_handlers:
+        is_websocket = isinstance(route, WebSocketRoute)
         full_path = str(route.path)
-
-        if not is_websocket and full_path.startswith("/schema"):
-            resolved_schema_name = _resolve_schema_route_name(full_path, base_name, used_names)
-            if resolved_schema_name is None:
-                continue
-            base_name = resolved_schema_name
-
-        route_name = make_unique_name(base_name, used_names, full_path, methods)
+        route_name = (
+            make_unique_name(base_name, used_names, full_path, methods) if base_name in assigned_names else base_name
+        )
+        assigned_names.add(base_name)
         used_names.add(route_name)
 
         if only and not any(pattern in route_name or pattern in full_path for pattern in only):
@@ -451,8 +512,16 @@ def extract_route_metadata(
         if exclude and any(pattern in route_name or pattern in full_path for pattern in exclude):
             continue
 
+        schema_visible = route_is_schema_visible(route_handler)
+        schema_context = openapi_context
+        if not schema_visible:
+            schema_context = None
+            with contextlib.suppress(AttributeError, TypeError, ValueError):
+                if hidden_config is None:
+                    hidden_config = OpenAPIConfig(title="Route parameters", version="1")
+                schema_context = OpenAPIContext(openapi_config=hidden_config, plugins=app.plugins.openapi)
         params, query_params = extract_params_from_litestar(
-            route_handler, route, openapi_context, components_schemas=components_schemas
+            route_handler, route, schema_context, components_schemas=components_schemas, inline_refs=not schema_visible
         )
 
         if not params:
@@ -465,7 +534,7 @@ def extract_route_metadata(
         )
         normalized_path = normalize_path(full_path)
 
-        if openapi_schema and not is_websocket:
+        if openapi_schema and schema_visible and not is_websocket:
             _update_params_from_openapi(
                 params, query_params, openapi_schema, normalized_path, methods, components_schemas=components_schemas
             )
@@ -488,6 +557,7 @@ def extract_route_metadata(
                 protocol="websocket" if is_websocket else "http",
                 channel_key=channel_key,
                 wildcard_params=wildcard_params,
+                include_in_openapi=schema_visible,
             )
         )
 
@@ -530,6 +600,8 @@ def generate_routes_json(
 
     for route in sorted_routes:
         route_data: dict[str, Any] = {"uri": route.path, "methods": route.methods, "method": route.method}
+        if not route.include_in_openapi:
+            route_data["openapi"] = False
         if route.protocol == "websocket":
             route_data["protocol"] = "websocket"
             if route.channel_key:
@@ -809,6 +881,13 @@ export interface RouteQueryParams {{
 }}
 
 type EmptyParams = Record<string, never>
+type RuntimeRouteDefinition = {{
+  path: string;
+  pathParams: readonly string[];
+  queryParams: readonly string[];
+  wildcardParams?: readonly string[];
+}};
+
 type MergeParams<A, B> =
   A extends EmptyParams ? (B extends EmptyParams ? EmptyParams : B) : B extends EmptyParams ? A : A & B
 
@@ -861,7 +940,7 @@ function encodePathParam(value: unknown, isWildcard: boolean): string {{
 }}
 
 function formatRoutePath<T extends RouteName>(name: T, params?: RouteParams<T>): string {{
-  const def = routeDefinitions[name];
+  const def = (routeDefinitions as Record<T, RuntimeRouteDefinition>)[name];
   const rawPath: string = def.path;
   const pathWildcards = new Set<string>();
   for (const match of rawPath.matchAll(/\\{{([^:}}]+):path\\}}/g)) {{
@@ -1046,11 +1125,12 @@ function compilePattern(path: string): RegExp {{
  */
 export function toRoute(url: string): RouteName | null {{
   // Strip query string and hash
-  const path = url.split('?')[0].split('#')[0];
+  const suffix = url.search(/[?#]/);
+  const path = suffix === -1 ? url : url.slice(0, suffix);
   // Normalize: remove trailing slash except for root
   const normalized = path === '/' ? path : path.replace(/\\/$/, '');
 
-  for (const [name, def] of Object.entries(routeDefinitions)) {{
+  for (const [name, def] of Object.entries<RuntimeRouteDefinition>(routeDefinitions)) {{
     if (compilePattern(def.path).test(normalized)) {{
       return name as RouteName;
     }}

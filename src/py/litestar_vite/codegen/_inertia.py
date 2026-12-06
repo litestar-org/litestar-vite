@@ -18,11 +18,13 @@ from litestar.typing import FieldDefinition
 from litestar_vite.codegen._openapi import (
     OpenAPISupport,
     build_schema_name_map,
+    inline_schema_refs,
     merge_generated_components_into_openapi,
     openapi_components_schemas,
     resolve_page_props_field_definition,
     schema_name_from_ref,
 )
+from litestar_vite.codegen._routes import route_codegen_enabled, route_is_schema_visible
 from litestar_vite.codegen._ts import collect_ref_names, normalize_path, python_type_to_typescript, ts_type_from_openapi
 
 if TYPE_CHECKING:
@@ -351,7 +353,7 @@ def extract_inertia_pages(
     Returns:
         List of InertiaPageMetadata for each discovered page.
     """
-    seen_components: dict[str, tuple[InertiaPageMetadata, bool]] = {}
+    selected: dict[str, tuple[HTTPRouteHandler, str, tuple[bool, bool]]] = {}
 
     if openapi_support is None:
         openapi_support = OpenAPISupport.from_app(app, openapi_schema)
@@ -371,40 +373,57 @@ def extract_inertia_pages(
         if exclude and any(pattern in route_name or pattern in full_path for pattern in exclude):
             continue
 
-        normalized_path = normalize_path(str(http_route.path))
+        priority = ("GET" in route_handler.http_methods, route_is_schema_visible(route_handler))
+        existing = selected.get(component)
+        if existing is None or priority > existing[2]:
+            selected[component] = (route_handler, normalize_path(full_path), priority)
+
+    pages: list[InertiaPageMetadata] = []
+    visible_pages: list[InertiaPageMetadata] = []
+    hidden_schemas: list[tuple[InertiaPageMetadata, Schema | Reference]] = []
+    hidden_support: OpenAPISupport | None = None
+    for component, (route_handler, normalized_path, (_, schema_visible)) in selected.items():
         handler_name = route_handler.handler_name or route_handler.name
-        is_get_handler = "GET" in (route_handler.http_methods or set())
 
-        props_type = infer_inertia_props_type(
-            component,
-            route_handler,
-            openapi_support.schema_creator,
-            page_schema_keys,
-            page_schema_dicts,
-            fallback_type=fallback_type,
-        )
-
-        method = _pick_inertia_method(route_handler.http_methods)
-        schema_ref = get_openapi_schema_ref(route_handler, openapi_schema, normalized_path, method=str(method))
-
-        page_metadata = InertiaPageMetadata(
+        page = InertiaPageMetadata(
             component=component,
             route_path=normalized_path,
-            props_type=props_type,
-            schema_ref=schema_ref,
             handler_name=handler_name,
             wrap_with_content=should_wrap_page_props_with_content(route_handler),
         )
+        pages.append(page)
+        if schema_visible:
+            page.props_type = infer_inertia_props_type(
+                component,
+                route_handler,
+                openapi_support.schema_creator,
+                page_schema_keys,
+                page_schema_dicts,
+                fallback_type=fallback_type,
+            )
+            method = _pick_inertia_method(route_handler.http_methods)
+            page.schema_ref = get_openapi_schema_ref(route_handler, openapi_schema, normalized_path, method=str(method))
+            visible_pages.append(page)
+        else:
+            if hidden_support is None:
+                hidden_support = OpenAPISupport.from_app(app, None)
+            page.props_type = fallback_type
+            if hidden_support.schema_creator is not None:
+                _, result = resolve_page_props_field_definition(route_handler, hidden_support.schema_creator)
+                if isinstance(result, (Schema, Reference)):
+                    hidden_schemas.append((page, result))
 
-        existing = seen_components.get(component)
-        if existing is None or (is_get_handler and not existing[1]):
-            seen_components[component] = (page_metadata, is_get_handler)
-
-    pages = [entry[0] for entry in seen_components.values()]
+    if hidden_schemas and hidden_support is not None and hidden_support.context is not None:
+        registry = hidden_support.context.schema_registry
+        components = {name: schema.to_schema() for name, schema in registry.generate_components_schemas().items()}
+        for page, result in hidden_schemas:
+            with suppress(LookupError):
+                inline = cast("dict[str, Any]", inline_schema_refs(result.to_schema(), components))
+                page.props_type = ts_type_from_openapi(inline)
 
     if openapi_support.enabled:
         finalize_inertia_pages(
-            pages,
+            visible_pages,
             openapi_support=openapi_support,
             page_schema_keys=page_schema_keys,
             page_schema_dicts=page_schema_dicts,
@@ -425,13 +444,7 @@ def iter_route_handlers(app: "Litestar") -> "list[tuple[HTTPRoute, HTTPRouteHand
     handlers: list[tuple[HTTPRoute, HTTPRouteHandler]] = []
     for route in app.routes:
         if isinstance(route, HTTPRoute):
-            for route_handler in route.route_handlers:
-                if route_handler.resolve_include_in_schema() is False:
-                    continue
-                opt = getattr(route_handler, "opt", None)
-                if isinstance(opt, dict) and cast("dict[str, Any]", opt).get("include_in_schema") is False:
-                    continue
-                handlers.append((route, route_handler))
+            handlers.extend((route, handler) for handler in route.route_handlers if route_codegen_enabled(handler))
     return sorted(handlers, key=lambda x: (str(x[0].path), x[1].handler_name or x[1].name or ""))
 
 

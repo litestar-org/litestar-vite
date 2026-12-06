@@ -128,6 +128,8 @@ describe("route helpers", () => {
 
     it("strips both query and hash", () => {
       expect(toRoute("/api/books?page=1#section", sampleRoutes)).toBe("books")
+      expect(toRoute("/api/books/#section?page=1", sampleRoutes)).toBe("books")
+      expect(toRoute("/?page=1#section", sampleRoutes)).toBe("index")
     })
 
     it("normalizes trailing slashes", () => {

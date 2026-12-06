@@ -181,6 +181,23 @@ def schema_name_from_ref(ref: str) -> str:
     return ref.rsplit("/", maxsplit=1)[-1]
 
 
+def inline_schema_refs(value: Any, components: dict[str, Any], visited: frozenset[str] = frozenset()) -> Any:
+    """Expand local component references for types exported without a schema document."""
+    if isinstance(value, list):
+        return [inline_schema_refs(item, components, visited) for item in cast("list[Any]", value)]
+    if not isinstance(value, dict):
+        return value
+    schema = cast("dict[str, Any]", value)
+    ref = schema.get("$ref")
+    if isinstance(ref, str):
+        name = schema_name_from_ref(ref)
+        if ref.startswith("#/components/schemas/") and name in components and name not in visited:
+            return inline_schema_refs(components[name], components, visited | {name})
+        msg = f"Cannot inline schema reference {ref!r}"
+        raise LookupError(msg)
+    return {key: inline_schema_refs(item, components, visited) for key, item in schema.items()}
+
+
 def _filter_response_types_from_union(field_definition: FieldDefinition) -> FieldDefinition | None:
     """Filter out ASGIResponse subtypes from a union type.
 

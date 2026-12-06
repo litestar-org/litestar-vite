@@ -949,6 +949,7 @@ class VitePlugin(InitPlugin, CLIPlugin):
             app: The Litestar application instance.
         """
         from litestar_vite.codegen import export_integration_assets, typegen_outputs_requested
+        from litestar_vite.codegen._routes import RouteNameCollisionError
 
         if not isinstance(self._config.types, TypeGenConfig):
             return
@@ -958,6 +959,8 @@ class VitePlugin(InitPlugin, CLIPlugin):
 
         try:
             export_integration_assets(app, self._config)
+        except RouteNameCollisionError as exc:
+            log_warn(str(exc), level=self._config.logging_config.level)
         except (OSError, TypeError, ValueError, ImportError):  # pragma: no cover
             log_warn(
                 "Vite type metadata export failed; run 'litestar assets generate-types' for details.",

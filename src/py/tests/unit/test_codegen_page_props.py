@@ -829,7 +829,13 @@ def test_extract_inertia_pages_excludes_schema_hidden_routes(exclusion_mode: str
 def test_extract_inertia_pages_prefers_visible_handler_when_hidden_handler_shares_component() -> None:
     """When a component has both a hidden handler and a visible handler, only the visible handler is used."""
 
-    @get("/hidden-dashboard", opt={"component": "Dashboard"}, include_in_schema=False, sync_to_thread=False)
+    @get(
+        "/hidden-dashboard",
+        name="hidden",
+        opt={"component": "Dashboard", "litestar_vite_route": "hidden"},
+        include_in_schema=False,
+        sync_to_thread=False,
+    )
     def hidden_dashboard() -> dict[str, str]:
         return {}
 
@@ -843,6 +849,27 @@ def test_extract_inertia_pages_prefers_visible_handler_when_hidden_handler_share
     assert len(pages) == 1
     assert pages[0].route_path == "/dashboard"
     assert pages[0].handler_name == "visible_dashboard"
+
+
+def test_opted_in_hidden_page_props_stay_out_of_openapi() -> None:
+    @get(
+        "/page",
+        name="private_page",
+        opt={"component": "Private", "litestar_vite_route": "private_page"},
+        include_in_schema=False,
+        signature_namespace={"AuthProps": AuthProps},
+    )
+    async def private_page() -> AuthProps:
+        return AuthProps(is_authenticated=True)
+
+    app = Litestar([private_page])
+    schema = app.openapi_schema.to_schema()
+    page = generate_inertia_pages_json(app, openapi_schema=schema)["pages"]["Private"]
+    assert "is_authenticated" in page["propsType"]
+    assert "email" in page["propsType"]
+    assert "AuthProps" not in str(schema)
+    assert "SharedUser" not in str(schema)
+    assert "/page" not in schema["paths"]
 
 
 @pytest.mark.parametrize(

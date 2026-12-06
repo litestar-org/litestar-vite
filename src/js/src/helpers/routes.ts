@@ -251,7 +251,8 @@ export function wsRoute<TRoutes extends Record<string, RouteDefinition>, TName e
  */
 export function toRoute<T extends string>(url: string, routes: Record<T, RouteDefinition>): T | null {
   // Strip query string and hash
-  const path = url.split("?")[0].split("#")[0]
+  const suffix = url.search(/[?#]/)
+  const path = suffix === -1 ? url : url.slice(0, suffix)
   // Normalize: remove trailing slash except for root
   const normalized = path === "/" ? path : path.replace(/\/$/, "")
 

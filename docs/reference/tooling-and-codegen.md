@@ -15,6 +15,10 @@ API reference for `litestar_vite.codegen`, `litestar_vite.scaffolding`, `litesta
       heading_level: 4
 
 ::: litestar_vite.codegen.typegen_outputs_requested
+
+## Route names
+
+Give frontend-facing handlers explicit, unique Litestar `name=` values for stable route lookup. If two distinct handlers resolve to the same generated name, generation reports their methods and paths and leaves existing artifacts intact. Resolve the collision by naming the conflicting handlers before regenerating. A handler registered on multiple paths keeps its generated aliases. The generated TypeScript supports `strict` and `noUncheckedIndexedAccess`.
     options:
       heading_level: 4
 

@@ -106,7 +106,9 @@ When `TypeGenConfig` is enabled (`ViteConfig(types=True)` or `ViteConfig(types=T
 
 ### `routes.json`
 
-Contains registered HTTP and WebSocket routes with `include_in_schema=True` (filtered by `TypeGenConfig.only_routes` and `TypeGenConfig.exclude_routes`; routes with `include_in_schema=False` are omitted), parameter types, and OpenAPI `operationId` or AsyncAPI `channel_key` links. Used by both Python and the Vite plugin to emit `routes.ts` (`route()`, `toRoute()`, `wsRoute()`, `routeDefinitions`) and `schemas.ts` (`FormInput`, `FormResponse`, `SuccessResponse`).
+Contains registered HTTP and WebSocket routes and their parameter types. Schema-hidden routes are omitted by default. Set `opt={"litestar_vite_route": "manifest"}` on an individual handler with `name="manifest"` to export its URL while retaining its schema visibility. This option is reserved for handlers. `TypeGenConfig.only_routes` and `TypeGenConfig.exclude_routes` apply after eligibility.
+
+Both Python and the Vite plugin use this metadata for route generation. An opted-in hidden route has `openapi: false`, which excludes it from the SDK operation mappings in `schemas.ts`. Its URL remains available through `route()` or `wsRoute()`, and WebSocket entries can still carry an AsyncAPI `channel_key`. The metadata is sent to the frontend and route guards remain responsible for authorization.
 
 ```json
 {
@@ -140,7 +142,7 @@ Canonical OpenAPI 3.1 schema exported from Litestar with deterministic key order
 
 ### `inertia-pages.json`
 
-Maps Inertia component names (`component="..."` on schema-visible route handlers, omitting routes with `include_in_schema=False` and applying `TypeGenConfig.only_routes` and `TypeGenConfig.exclude_routes`) to their return-type TypeScript schemas or OpenAPI `$ref` names, alongside shared props registered on `InertiaConfig`. Consumed by the Vite plugin to generate `page-props.ts`.
+Maps Inertia component names (`component="..."`) to return-type TypeScript schemas or OpenAPI `$ref` names, alongside shared props registered on `InertiaConfig`. Page discovery follows the same visibility and filtering rules as route export. Opted-in hidden pages infer inline prop types without adding their private models to OpenAPI. The Vite plugin uses this metadata to generate `page-props.ts`.
 
 ### `asyncapi.json`
 

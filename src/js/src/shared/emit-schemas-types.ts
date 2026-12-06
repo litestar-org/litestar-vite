@@ -101,6 +101,7 @@ interface RouteDefinition {
   uri: string
   methods: string[]
   method: string
+  openapi?: boolean
   parameters?: string[]
   parameterTypes?: Record<string, string>
   queryParameters?: Record<string, string>
@@ -359,6 +360,7 @@ function createOperationMappings(routes: Record<string, RouteDefinition>, parsed
   const mappings: OperationMapping[] = []
 
   for (const [routeName, route] of Object.entries(routes)) {
+    if (route.openapi === false) continue
     const normalizedPath = normalizePath(route.uri)
     const routeMethod = route.method || (route.methods && route.methods[0]) || "GET"
 

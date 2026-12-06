@@ -37,6 +37,9 @@ jobs:
       - name: Create virtual environment
         run: uv sync --all-extras --dev
 
+      - name: Compile generated routes with strict TypeScript
+        run: uv run --no-sync pytest src/py/tests/unit/test_codegen.py -k test_generate_routes_ts_is_valid_typescript
+
       - name: Install prek hooks
         run: uv run prek install
 
