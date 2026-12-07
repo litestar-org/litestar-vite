@@ -390,7 +390,7 @@ class WasmIPCTransport(BaseIPCTransport):
         settled = ctx.get("__litestar_wasm_settled__")
         if not settled:
             msg = "SSR Promise did not settle within synchronous microtask execution."
-            raise IPCError(msg)
+            raise IPCWorkerCrashError(msg)
 
         result_val = ctx.get("__litestar_wasm_result__")
         return str(result_val or "")
