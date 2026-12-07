@@ -599,3 +599,32 @@ async def test_wasm_ipc_transport_real_quickjs_resource_limits_and_recovery(
     assert recovered["result"] == {"html": expected_html, "head": []}
     assert transport.is_running is True
     await transport.close()
+
+
+@pytest.mark.timeout(15)
+async def test_wasm_ipc_transport_unsettled_promise_resets_context_and_recovers(tmp_path: Path) -> None:
+    """An unsettled async SSR Promise tears down the QuickJS context and recovers on the next request."""
+    pytest.importorskip("quickjs")
+    bundle = tmp_path / "ssr.js"
+    bundle.write_text(
+        """\
+globalThis.__litestar_ssr_dispatch__ = (line) => {
+  const req = JSON.parse(line);
+  if (req.method === "hang") {
+    return new Promise(() => {});
+  }
+  return Promise.resolve(JSON.stringify({ id: req.id, result: { html: "<p>ok</p>", head: [] } }));
+};
+""",
+        encoding="utf-8",
+    )
+
+    transport = WasmIPCTransport(bundle_path=bundle, time_limit=5.0)
+    with pytest.raises(IPCWorkerCrashError, match="did not settle"):
+        await transport.send_request({"method": "hang"}, timeout=5.0)
+    assert transport.is_running is False
+
+    recovered = await transport.send_request({"method": "render"}, timeout=5.0)
+    assert recovered["result"] == {"html": "<p>ok</p>", "head": []}
+    assert transport.is_running is True
+    await transport.close()
