@@ -159,6 +159,7 @@ Configure `InertiaConfig(redirect_404="/404", redirect_unauthorized_to="/login")
 ```python
 from typing import Annotated
 from litestar import post
+from litestar.params import JSONBody
 from msgspec import Meta, Struct
 from litestar_vite.inertia import precognition
 
@@ -170,7 +171,7 @@ class CreateWorkspaceInput(Struct):
 
 @post("/workspaces", name="workspaces.store", sync_to_thread=False)
 @precognition
-def create_workspace(data: CreateWorkspaceInput) -> dict[str, str]:
+def create_workspace(data: JSONBody[CreateWorkspaceInput]) -> dict[str, str]:
     """Only runs on real form submission; Precognition requests short-circuit with 204."""
     return {"slug": data.slug}
 ```

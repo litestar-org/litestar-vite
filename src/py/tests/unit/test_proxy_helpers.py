@@ -1,12 +1,14 @@
 import os
 from pathlib import Path
 from typing import Any, cast
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx2
+import litestar
 import pytest
 from litestar.exceptions import WebSocketDisconnect
-from litestar.types import Receive, Send
+from litestar.middleware import ASGIMiddleware
+from litestar.types import Receive, Scope, Send
 from typing_extensions import Self
 
 from litestar_vite.plugin._proxy import (
@@ -18,6 +20,7 @@ from litestar_vite.plugin._proxy import (
     build_proxy_url,
     check_http2_support,
     create_hmr_target_getter,
+    create_ssr_http_proxy_handler,
     create_ssr_ws_proxy_handler,
     create_target_url_getter,
     create_vite_hmr_handler,
@@ -289,16 +292,19 @@ def _mock_proxy_client(
     return requests
 
 
-async def test_proxy_http_streams_post_body(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE", "QUERY"])
+async def test_proxy_http_streams_request_body(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, method: str) -> None:
     hotfile = tmp_path / "hot"
     hotfile.write_text("http://localhost:5173")
 
     requests = _mock_proxy_client(monkeypatch)
 
-    middleware = ViteProxyMiddleware(app=Mock(), hotfile_path=hotfile, asset_url="/static/")
+    middleware = ViteProxyMiddleware(hotfile_path=hotfile, asset_url="/static/")
+    assert isinstance(middleware, ASGIMiddleware)
 
     scope: dict[str, Any] = {
-        "method": "POST",
+        "type": "http",
+        "method": method,
         "raw_path": b"/@vite/client",
         "query_string": b"",
         "headers": [(b"host", b"example.com")],
@@ -315,10 +321,11 @@ async def test_proxy_http_streams_post_body(tmp_path: Path, monkeypatch: pytest.
     async def send(event: dict[str, object]) -> None:
         events.append(event)
 
-    await middleware._proxy_http(scope, cast("Receive", receive), cast("Send", send))
+    await middleware._proxy_http(scope, cast("Receive", receive), cast("Send", send), AsyncMock())
 
     assert events[0]["status"] == 200
     assert events[1]["body"] == b"ok"
+    assert requests[0].method == method
     assert requests[0].content == b"up-streaming"
 
 
@@ -326,6 +333,7 @@ async def test_proxy_http_no_target(tmp_path: Path) -> None:
     hotfile = tmp_path / "hot"
 
     scope: dict[str, Any] = {
+        "type": "http",
         "method": "GET",
         "raw_path": b"/@vite/client",
         "query_string": b"",
@@ -344,9 +352,9 @@ async def test_proxy_http_no_target(tmp_path: Path) -> None:
         await send({"type": "http.response.start", "status": 404, "headers": []})
         await send({"type": "http.response.body", "body": b"downstream", "more_body": False})
 
-    middleware = ViteProxyMiddleware(app=downstream, hotfile_path=hotfile, asset_url="/static/")
+    middleware = ViteProxyMiddleware(hotfile_path=hotfile, asset_url="/static/")
 
-    await middleware._proxy_http(scope, cast("Receive", receive), cast("Send", send))
+    await middleware._proxy_http(scope, cast("Receive", receive), cast("Send", send), downstream)
     assert events[0]["status"] == 404
     assert events[1]["body"] == b"downstream"
 
@@ -420,8 +428,8 @@ async def test_ssr_proxy_middleware_http_success(monkeypatch: pytest.MonkeyPatch
         [("Content-Type", "text/plain"), ("Set-Cookie", "a=1"), ("Set-Cookie", "b=2"), ("Connection", "keep-alive")],
     )
 
-    inner_app = AsyncMock()
-    middleware = SSRProxyMiddleware(app=inner_app, target="http://localhost:3000", http2=False)
+    middleware = SSRProxyMiddleware(target="http://localhost:3000", http2=False)
+    assert isinstance(middleware, ASGIMiddleware)
 
     send_events: list[dict[str, object]] = []
 
@@ -446,16 +454,128 @@ async def test_ssr_proxy_middleware_http_success(monkeypatch: pytest.MonkeyPatch
     assert streamed_body.startswith(b"ok")
 
 
+@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE", "QUERY"])
+async def test_ssr_proxy_middleware_streams_request_body(monkeypatch: pytest.MonkeyPatch, method: str) -> None:
+    """SSRProxyMiddleware forwards request bodies for body-bearing methods including QUERY."""
+    requests = _mock_proxy_client(monkeypatch)
+    middleware = SSRProxyMiddleware(target="http://localhost:3000", http2=False)
+    app = middleware(AsyncMock())
+
+    chunks = [b'{"filter":', b'"active"}']
+
+    async def receive() -> dict[str, object]:
+        if chunks:
+            return {"type": "http.request", "body": chunks.pop(0), "more_body": bool(chunks)}
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    events: list[dict[str, object]] = []
+
+    async def send(event: dict[str, object]) -> None:
+        events.append(event)
+
+    scope = cast(
+        "Scope",
+        {
+            "type": "http",
+            "method": method,
+            "path": "/search",
+            "raw_path": b"/search",
+            "query_string": b"",
+            "headers": [(b"content-type", b"application/json")],
+        },
+    )
+    await app(scope, cast("Receive", receive), cast("Send", send))
+
+    assert events[0]["status"] == 200
+    assert len(requests) == 1
+    assert requests[0].method == method
+    assert requests[0].content == b'{"filter":"active"}'
+
+
+async def test_ssr_http_proxy_handler_streams_query_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    """create_ssr_http_proxy_handler forwards the request body stream for HTTP QUERY."""
+    requests = _mock_proxy_client(monkeypatch)
+    handler = create_ssr_http_proxy_handler(target="http://localhost:3000", http2=False)
+
+    async def body_stream() -> Any:
+        yield b'{"q":"litestar"}'
+
+    request = MagicMock()
+    request.method = "QUERY"
+    request.url.path = "/search"
+    request.url.query = ""
+    request.headers.items.return_value = [("content-type", "application/json")]
+    request.stream = body_stream
+
+    asgi_response = await handler.fn(request)
+
+    events: list[dict[str, object]] = []
+
+    async def send(event: dict[str, object]) -> None:
+        events.append(event)
+
+    await asgi_response({}, AsyncMock(), send)
+
+    assert events[0]["status"] == 200
+    assert len(requests) == 1
+    assert requests[0].method == "QUERY"
+    assert requests[0].content == b'{"q":"litestar"}'
+
+
+def test_ssr_http_proxy_handler_registers_query_method_when_supported(monkeypatch: pytest.MonkeyPatch) -> None:
+    """create_ssr_http_proxy_handler appends HttpMethod.QUERY when Litestar defines it."""
+    captured_methods: list[Any] = []
+
+    class _FakeHttpMethod:
+        GET = "GET"
+        POST = "POST"
+        PUT = "PUT"
+        PATCH = "PATCH"
+        DELETE = "DELETE"
+        HEAD = "HEAD"
+        OPTIONS = "OPTIONS"
+        QUERY = "QUERY"
+
+    def fake_route(*, http_method: Any, **_kwargs: Any) -> Any:
+        captured_methods.extend(http_method)
+
+        def decorator(fn: Any) -> Any:
+            return fn
+
+        return decorator
+
+    monkeypatch.setattr(litestar, "HttpMethod", _FakeHttpMethod)
+    monkeypatch.setattr(litestar, "route", fake_route)
+
+    create_ssr_http_proxy_handler(target="http://localhost:3000", http2=False)
+
+    assert "QUERY" in captured_methods
+
+
 async def test_ssr_proxy_middleware_falls_through_when_target_unavailable() -> None:
     """When framework dev server is unavailable, the middleware falls through to the next ASGI app."""
     inner_app = AsyncMock()
-    middleware = SSRProxyMiddleware(app=inner_app, target=None, hotfile_path=None, http2=False)
+    app = SSRProxyMiddleware(target=None, hotfile_path=None, http2=False)(inner_app)
 
     scope = cast("Any", {"type": "http", "method": "GET", "path": "/", "raw_path": b"/", "query_string": b""})
     receive = AsyncMock()
     send = AsyncMock()
 
-    await middleware(scope, receive, send)
+    await app(scope, receive, send)
+
+    inner_app.assert_awaited_once_with(scope, receive, send)
+
+
+async def test_ssr_proxy_middleware_bypasses_non_http_scopes() -> None:
+    """Non-HTTP scopes pass directly to the next ASGI app without proxying."""
+    inner_app = AsyncMock()
+    app = SSRProxyMiddleware(target="http://localhost:3000", http2=False)(inner_app)
+
+    scope = cast("Any", {"type": "websocket", "path": "/_hmr", "raw_path": b"/_hmr", "query_string": b""})
+    receive = AsyncMock()
+    send = AsyncMock()
+
+    await app(scope, receive, send)
 
     inner_app.assert_awaited_once_with(scope, receive, send)
 
@@ -476,9 +596,10 @@ async def test_proxy_http_bodyless_methods_do_not_send_body(
 
     requests = _mock_proxy_client(monkeypatch)
 
-    middleware = ViteProxyMiddleware(app=Mock(), hotfile_path=hotfile, asset_url="/static/")
+    middleware = ViteProxyMiddleware(hotfile_path=hotfile, asset_url="/static/")
 
     scope: dict[str, Any] = {
+        "type": "http",
         "method": method,
         "raw_path": b"/@vite/client",
         "query_string": b"",
@@ -497,7 +618,7 @@ async def test_proxy_http_bodyless_methods_do_not_send_body(
     async def send(event: dict[str, object]) -> None:
         events.append(event)
 
-    await middleware._proxy_http(scope, cast("Receive", receive), cast("Send", send))
+    await middleware._proxy_http(scope, cast("Receive", receive), cast("Send", send), AsyncMock())
 
     assert events[0]["status"] == 200
     assert receive_called is False
@@ -673,7 +794,7 @@ def test_ssr_proxy_should_proxy_get_root_when_only_websocket_routes_claim_it() -
             await socket.accept()
 
     app = Litestar(route_handlers=[_WSOnly])
-    middleware = SSRProxyMiddleware.__new__(SSRProxyMiddleware)
+    middleware = SSRProxyMiddleware()
     scope = {"type": "http", "method": "GET", "path": "/", "app": app}
 
     assert middleware._should_proxy(cast("Any", scope)) is True  # pyright: ignore[reportPrivateUsage]

@@ -11,6 +11,7 @@ from litestar.channels import ChannelsPlugin
 from litestar.channels.backends.memory import MemoryChannelsBackend
 from litestar.config.app import AppConfig
 from litestar.handlers import websocket_listener
+from litestar.params import FromPath
 from litestar.plugins import InitPluginProtocol
 from litestar.response import ServerSentEvent
 from litestar_asyncapi import AsyncAPIConfig, ChannelDefinition, DocsConfig, MessageDefinition, OperationDefinition
@@ -214,7 +215,7 @@ def test_resolve_asyncapi_document_with_real_asyncapi_plugin() -> None:
         reply: str
 
     @websocket_listener("/ws/chat/{room_id:str}")
-    def chat_handler(data: ChatInbound, room_id: str) -> ChatOutbound:
+    def chat_handler(data: ChatInbound, room_id: FromPath[str]) -> ChatOutbound:
         return ChatOutbound(reply=data.text)
 
     @websocket("/ws/raw")
@@ -495,7 +496,7 @@ def test_asyncapi_servers_passthrough_and_route_channel_key_parity(tmp_path: Pat
         return data
 
     @websocket_listener("/ws/{room:str}/b", name="ws_room")
-    def ws_room(data: str, room: str) -> str:
+    def ws_room(data: str, room: FromPath[str]) -> str:
         return f"{room}:{data}"
 
     asyncapi_plugin = RealAsyncAPIPlugin(

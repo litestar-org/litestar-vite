@@ -178,14 +178,13 @@ def precognition(fn: "Callable[..., Any]") -> "Callable[..., Any]":
 
     Example:
         ```python
-        from litestar import post
+        from litestar import Request, post
+        from litestar.params import JSONBody
         from litestar_vite.inertia import precognition, InertiaRedirect
 
         @post("/users")
         @precognition
-        async def create_user(data: UserDTO) -> InertiaRedirect:
-            # This only runs for actual form submissions
-            # Precognition validation requests return 204 automatically
+        async def create_user(request: Request, data: JSONBody[UserDTO]) -> InertiaRedirect:
             user = await User.create(**data.dict())
             return InertiaRedirect(request, f"/users/{user.id}")
         ```

@@ -8,6 +8,7 @@ import pytest
 from litestar import Request, post
 from litestar.exceptions import ValidationException
 from litestar.middleware.session.server_side import ServerSideSessionConfig
+from litestar.params import JSONBody
 from litestar.plugins.jinja import JinjaTemplateEngine
 from litestar.status_codes import HTTP_204_NO_CONTENT, HTTP_422_UNPROCESSABLE_ENTITY
 from litestar.stores.memory import MemoryStore
@@ -345,7 +346,7 @@ def test_precognition_decorator_uses_middleware_context_without_request_paramete
 
     @post("/users")
     @precognition
-    async def create_user(data: UserPayload) -> dict[str, str]:
+    async def create_user(data: JSONBody[UserPayload]) -> dict[str, str]:
         calls.append(data.email)
         return {"result": "executed"}
 

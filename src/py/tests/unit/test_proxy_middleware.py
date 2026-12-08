@@ -38,7 +38,8 @@ async def test_proxy_http_short_circuits_non_vite_paths(hotfile: Path) -> None:
         await send({"type": "http.response.start", "status": 200, "headers": []})
         await send({"type": "http.response.body", "body": b"ok"})  # type: ignore[arg-type]
 
-    middleware = ViteProxyMiddleware(downstream, hotfile_path=hotfile)
+    middleware = ViteProxyMiddleware(hotfile_path=hotfile)
+    app = middleware(downstream)
 
     scope = {
         "type": "http",
@@ -52,28 +53,42 @@ async def test_proxy_http_short_circuits_non_vite_paths(hotfile: Path) -> None:
     async def receive() -> HTTPRequestEvent:
         return {"type": "http.request", "body": b"", "more_body": False}
 
-    await middleware(scope, receive, sent.__call__)  # type: ignore[arg-type]
+    await app(scope, receive, sent.__call__)  # type: ignore[arg-type]
 
     assert any(ev.get("status") == 200 for ev in sent.events)
 
 
 @pytest.mark.anyio
-async def test_proxy_should_proxy_matches_vite_paths(hotfile: Path) -> None:
-    # We don't actually hit upstream; just check that _should_proxy matches prefixes
-    async def noop(scope: Scope, receive: Receive, send: Send) -> None:
-        return None
+async def test_proxy_bypasses_websocket_scope(hotfile: Path) -> None:
+    """Non-HTTP scopes bypass ViteProxyMiddleware and invoke the downstream app."""
+    called = False
 
-    middleware = ViteProxyMiddleware(noop, hotfile_path=hotfile)
+    async def downstream(_scope: Scope, _receive: Receive, _send: Send) -> None:
+        nonlocal called
+        called = True
+
+    app = ViteProxyMiddleware(hotfile_path=hotfile)(downstream)
+    scope: dict[str, Any] = {"type": "websocket", "path": "/@vite/client", "headers": []}
+
+    async def receive() -> HTTPRequestEvent:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    await app(scope, receive, _Recorder().__call__)  # type: ignore[arg-type]
+
+    assert called is True
+
+
+@pytest.mark.anyio
+async def test_proxy_should_proxy_matches_vite_paths(hotfile: Path) -> None:
+    middleware = ViteProxyMiddleware(hotfile_path=hotfile)
     dummy_scope: Scope = {"type": "http", "path": "/", "headers": [], "app": None}  # type: ignore
 
-    # Vite internal paths are always proxied
     assert middleware._should_proxy("/@vite/client", dummy_scope)
     assert middleware._should_proxy("/node_modules/.vite/chunk.js", dummy_scope)
     assert middleware._should_proxy("/vite-hmr", dummy_scope)
     assert middleware._should_proxy("/@analogjs/vite-plugin-angular", dummy_scope)
     assert not middleware._should_proxy("/api/users", dummy_scope)
 
-    # Static file extensions from any path should be proxied
     assert middleware._should_proxy("/fonts/my-font.woff2", dummy_scope)
     assert middleware._should_proxy("/fonts/my-font.WOFF2", dummy_scope)
     assert middleware._should_proxy("/assets/logo.png", dummy_scope)
@@ -82,19 +97,15 @@ async def test_proxy_should_proxy_matches_vite_paths(hotfile: Path) -> None:
     assert middleware._should_proxy("/assets/bundle.wasm", dummy_scope)
     assert middleware._should_proxy("/deep/path/to/script.ts", dummy_scope)
 
-    # Files without static extensions and not in Vite paths should not be proxied
     assert not middleware._should_proxy("/api/data", dummy_scope)
     assert not middleware._should_proxy("/login", dummy_scope)
 
-    # node_modules paths for npm packages with static assets (e.g., @fontsource fonts)
     assert middleware._should_proxy("/node_modules/@fontsource/geist/files/font.woff2", dummy_scope)
 
-    # Project paths (resource_dir) are proxied when configured
-    middleware_with_src = ViteProxyMiddleware(noop, hotfile_path=hotfile, resource_dir=Path("src"))
+    middleware_with_src = ViteProxyMiddleware(hotfile_path=hotfile, resource_dir=Path("src"))
     assert middleware_with_src._should_proxy("/src/main.ts", dummy_scope)
 
-    # Custom resource dir
-    middleware_with_resources = ViteProxyMiddleware(noop, hotfile_path=hotfile, resource_dir=Path("resources"))
+    middleware_with_resources = ViteProxyMiddleware(hotfile_path=hotfile, resource_dir=Path("resources"))
     assert middleware_with_resources._should_proxy("/resources/app.tsx", dummy_scope)
     assert not middleware_with_resources._should_proxy("/src/README.md", dummy_scope)
 
@@ -102,11 +113,7 @@ async def test_proxy_should_proxy_matches_vite_paths(hotfile: Path) -> None:
 @pytest.mark.anyio
 async def test_proxy_should_proxy_uses_decoded_path_for_litestar_routes(hotfile: Path) -> None:
     """Decode path before route checks so encoded API/static boundary routes are respected."""
-
-    async def noop(scope: Scope, receive: Receive, send: Send) -> None:
-        return None
-
-    middleware = ViteProxyMiddleware(noop, hotfile_path=hotfile)
+    middleware = ViteProxyMiddleware(hotfile_path=hotfile)
 
     class MockRoute:
         def __init__(self, path: str) -> None:
@@ -141,16 +148,13 @@ async def test_proxy_response_includes_more_body_field(hotfile: Path) -> None:
         await send({"type": "http.response.start", "status": 404, "headers": []})
         await send({"type": "http.response.body", "body": b"downstream", "more_body": False})
 
-    ViteProxyMiddleware(downstream, hotfile_path=hotfile)
-
-    # Test the fallback response when Vite server is not running (hotfile doesn't exist)
     no_hotfile = Path("/nonexistent/hot")
-    middleware_no_server = ViteProxyMiddleware(downstream, hotfile_path=no_hotfile)
+    middleware_no_server = ViteProxyMiddleware(hotfile_path=no_hotfile)(downstream)
 
     scope = {
         "type": "http",
         "method": "GET",
-        "path": "/@vite/client",  # A Vite path that should be proxied
+        "path": "/@vite/client",
         "raw_path": b"/@vite/client",
         "query_string": b"",
         "headers": [],
@@ -176,11 +180,7 @@ async def test_proxy_respects_litestar_routes_when_asset_url_is_root(hotfile: Pa
     even when the Vite proxy is configured to capture everything (asset_url='/').
     """
 
-    async def noop(scope: Scope, receive: Receive, send: Send) -> None:
-        return None
-
-    # Configure middleware with asset_url="/" (catch-all)
-    middleware = ViteProxyMiddleware(noop, hotfile_path=hotfile, asset_url="/")
+    middleware = ViteProxyMiddleware(hotfile_path=hotfile, asset_url="/")
 
     # Mock app structure for route detection
     class MockRoute:
@@ -218,10 +218,7 @@ async def test_proxy_respects_litestar_routes_when_asset_url_is_root(hotfile: Pa
 def test_should_proxy_rejects_path_traversal(hotfile: Path) -> None:
     """Paths containing traversal sequences after URL decoding must be rejected."""
 
-    async def downstream(scope: Scope, receive: Receive, send: Send) -> None:
-        pass
-
-    middleware = ViteProxyMiddleware(downstream, hotfile_path=hotfile)
+    middleware = ViteProxyMiddleware(hotfile_path=hotfile)
     scope: Scope = {"type": "http", "path": "/", "headers": []}  # type: ignore
 
     # Encoded traversal: %2e%2e/
@@ -269,10 +266,7 @@ def test_proxy_target_preserves_resolved_vite_hotfile_url_when_bridge_exists(
     )
     monkeypatch.setenv("LITESTAR_VITE_CONFIG_PATH", str(bridge))
 
-    async def noop(scope: Scope, receive: Receive, send: Send) -> None:
-        return None
-
-    middleware = ViteProxyMiddleware(noop, hotfile_path=hotfile)
+    middleware = ViteProxyMiddleware(hotfile_path=hotfile)
     target = middleware._get_target_base_url()
 
     assert target == "https://[::1]:5173"
@@ -291,10 +285,7 @@ def test_proxy_target_preserves_hotfile_for_framework_proxy_mode(
     )
     monkeypatch.setenv("LITESTAR_VITE_CONFIG_PATH", str(bridge))
 
-    async def noop(scope: Scope, receive: Receive, send: Send) -> None:
-        return None
-
-    middleware = ViteProxyMiddleware(noop, hotfile_path=hotfile)
+    middleware = ViteProxyMiddleware(hotfile_path=hotfile)
     target = middleware._get_target_base_url()
 
     assert target == "http://framework-dev-server:4321"
@@ -309,10 +300,7 @@ def test_proxy_target_falls_back_to_hotfile_when_bridge_missing(
     hotfile.write_text("http://127.0.0.1:9999")
     monkeypatch.setenv("LITESTAR_VITE_CONFIG_PATH", str(tmp_path / "missing.json"))
 
-    async def noop(scope: Scope, receive: Receive, send: Send) -> None:
-        return None
-
-    middleware = ViteProxyMiddleware(noop, hotfile_path=hotfile)
+    middleware = ViteProxyMiddleware(hotfile_path=hotfile)
     target = middleware._get_target_base_url()
 
     assert target == "http://127.0.0.1:9999"
@@ -329,10 +317,7 @@ def test_proxy_target_falls_back_to_hotfile_when_bridge_lacks_host_port(
     bridge = _write_bridge(tmp_path, {"appUrl": "http://anywhere", "host": "127.0.0.1", "port": "not-an-int"})
     monkeypatch.setenv("LITESTAR_VITE_CONFIG_PATH", str(bridge))
 
-    async def noop(scope: Scope, receive: Receive, send: Send) -> None:
-        return None
-
-    middleware = ViteProxyMiddleware(noop, hotfile_path=hotfile)
+    middleware = ViteProxyMiddleware(hotfile_path=hotfile)
     target = middleware._get_target_base_url()
 
     assert target == "http://127.0.0.1:9999"
@@ -343,10 +328,7 @@ def test_proxy_target_returns_none_when_neither_present(tmp_path: Path, monkeypa
     read_bridge_config.cache_clear()
     monkeypatch.setenv("LITESTAR_VITE_CONFIG_PATH", str(tmp_path / "missing.json"))
 
-    async def noop(scope: Scope, receive: Receive, send: Send) -> None:
-        return None
-
-    middleware = ViteProxyMiddleware(noop, hotfile_path=tmp_path / "no-hot")
+    middleware = ViteProxyMiddleware(hotfile_path=tmp_path / "no-hot")
     target = middleware._get_target_base_url()
 
     assert target is None
@@ -373,10 +355,7 @@ def test_proxy_target_cache_invariant(tmp_path: Path, monkeypatch: pytest.Monkey
     monkeypatch.setattr(proxy_module, "read_hotfile_url", counting_read)
     monkeypatch.setattr(proxy_module.time, "monotonic", lambda: fake_time[0])
 
-    async def noop(scope: Scope, receive: Receive, send: Send) -> None:
-        return None
-
-    middleware = ViteProxyMiddleware(noop, hotfile_path=hotfile)
+    middleware = ViteProxyMiddleware(hotfile_path=hotfile)
 
     middleware._get_target_base_url()
     middleware._get_target_base_url()
@@ -397,13 +376,10 @@ def test_proxy_target_cache_invariant(tmp_path: Path, monkeypatch: pytest.Monkey
 def test_proxy_target_recovers_after_initial_missing_hotfile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import litestar_vite.plugin._proxy as proxy_module
 
-    async def noop(scope: Scope, receive: Receive, send: Send) -> None:
-        return None
-
     hotfile = tmp_path / "hot"
     fake_time = [1000.0]
     monkeypatch.setattr(proxy_module.time, "monotonic", lambda: fake_time[0])
-    middleware = ViteProxyMiddleware(noop, hotfile_path=hotfile)
+    middleware = ViteProxyMiddleware(hotfile_path=hotfile)
 
     assert middleware._get_target_base_url() is None
 
@@ -434,12 +410,8 @@ def test_proxy_target_recovers_after_initial_missing_hotfile(tmp_path: Path, mon
 )
 def test_should_proxy_rejects_bridge_env_git_and_dotfiles(hotfile: Path, blocked_path: str) -> None:
     """Bridge config, env files, Git metadata, and dotfiles must never be proxied to Vite."""
-
-    async def noop(scope: Scope, receive: Receive, send: Send) -> None:
-        return None
-
-    default_middleware = ViteProxyMiddleware(noop, hotfile_path=hotfile)
-    root_middleware = ViteProxyMiddleware(noop, hotfile_path=hotfile, asset_url="/")
+    default_middleware = ViteProxyMiddleware(hotfile_path=hotfile)
+    root_middleware = ViteProxyMiddleware(hotfile_path=hotfile, asset_url="/")
     scope: Scope = {"type": "http", "path": "/", "headers": []}  # type: ignore
 
     assert not default_middleware._should_proxy(blocked_path, scope)
@@ -463,11 +435,7 @@ def test_should_proxy_rejects_bridge_env_git_and_dotfiles(hotfile: Path, blocked
 )
 def test_should_proxy_keeps_vite_package_manager_and_well_known_paths(hotfile: Path, allowed_path: str) -> None:
     """Vite endpoints, package-manager dot-directories, and .well-known remain proxied."""
-
-    async def noop(scope: Scope, receive: Receive, send: Send) -> None:
-        return None
-
-    middleware = ViteProxyMiddleware(noop, hotfile_path=hotfile)
+    middleware = ViteProxyMiddleware(hotfile_path=hotfile)
     scope: Scope = {"type": "http", "path": "/", "headers": []}  # type: ignore
 
     assert middleware._should_proxy(allowed_path, scope)

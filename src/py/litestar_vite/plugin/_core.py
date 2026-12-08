@@ -12,7 +12,6 @@ from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlsplit
 
 from litestar.exceptions import NotFoundException, SerializationException
-from litestar.middleware import DefineMiddleware
 from litestar.plugins import CLIPlugin, InitPlugin
 from litestar.serialization import decode_json
 from litestar.static_files import create_static_files_router  # pyright: ignore[reportUnknownVariableType]
@@ -61,6 +60,7 @@ if TYPE_CHECKING:
     from click import Group
     from litestar import Litestar
     from litestar.config.app import AppConfig
+    from litestar.middleware import ASGIMiddleware
     from litestar.types import ControllerRouterHandler, ExceptionHandlersMap
 
     from litestar_vite.config import InertiaSSRConfig, ViteConfig
@@ -521,7 +521,7 @@ class VitePlugin(InitPlugin, CLIPlugin):
 
         return app_config
 
-    def _insert_dev_proxy_middleware(self, app_config: "AppConfig", middleware: "DefineMiddleware") -> None:
+    def _insert_dev_proxy_middleware(self, app_config: "AppConfig", middleware: "ASGIMiddleware") -> None:
         """Insert a dev proxy middleware at the earliest safe position.
 
         Ordering guarantees:
@@ -533,7 +533,7 @@ class VitePlugin(InitPlugin, CLIPlugin):
         """
         insert_at = 0
         for idx, existing in enumerate(app_config.middleware):
-            if getattr(existing, "middleware", None) is ProxyHeadersMiddleware:
+            if isinstance(existing, ProxyHeadersMiddleware):
                 insert_at = idx + 1
                 break
 
@@ -700,8 +700,7 @@ class VitePlugin(InitPlugin, CLIPlugin):
         self._ensure_proxy_target()
         self._insert_dev_proxy_middleware(
             app_config,
-            DefineMiddleware(
-                ViteProxyMiddleware,
+            ViteProxyMiddleware(
                 hotfile_path=hotfile_path,
                 asset_url=self._config.asset_url,
                 resource_dir=self._config.resource_dir,
@@ -766,8 +765,7 @@ class VitePlugin(InitPlugin, CLIPlugin):
 
         self._insert_dev_proxy_middleware(
             app_config,
-            DefineMiddleware(
-                ViteProxyMiddleware,
+            ViteProxyMiddleware(
                 hotfile_path=hotfile_path,
                 asset_url=self._config.asset_url,
                 resource_dir=self._config.resource_dir,
@@ -816,9 +814,7 @@ class VitePlugin(InitPlugin, CLIPlugin):
         app_config.signature_namespace["Request"] = LitestarRequest
 
         if self._config.trusted_proxies is not None:
-            app_config.middleware.insert(
-                0, DefineMiddleware(ProxyHeadersMiddleware, trusted_hosts=self._config.trusted_proxies)
-            )
+            app_config.middleware.insert(0, ProxyHeadersMiddleware(trusted_hosts=self._config.trusted_proxies))
 
         handlers: ExceptionHandlersMap = cast("ExceptionHandlersMap", app_config.exception_handlers or {})  # pyright: ignore
         if NotFoundException not in handlers:

@@ -1435,7 +1435,7 @@ wheels = [
 
 [[package]]
 name = "litestar-vite"
-version = "0.35.1"
+version = "0.36.0"
 source = { editable = "." }
 dependencies = [
     { name = "httpx2", version = "2.14.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
@@ -1546,7 +1546,7 @@ requires-dist = [
     { name = "h2", marker = "extra == 'http2'", specifier = ">=4.0.0" },
     { name = "httpx2", specifier = ">=2.13.1" },
     { name = "jinja2", marker = "extra == 'jinja'", specifier = ">=3.1.6" },
-    { name = "litestar", specifier = ">=2.22.0" },
+    { name = "litestar", specifier = ">=2.25.0" },
     { name = "litestar-asyncapi", marker = "extra == 'asyncapi'", specifier = ">=0.2.0" },
     { name = "markupsafe", specifier = ">=2.0" },
     { name = "nodeenv", marker = "extra == 'nodeenv'" },

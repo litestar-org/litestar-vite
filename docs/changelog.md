@@ -2,6 +2,17 @@
 
 Notable changes to this project are documented in this file.
 
+## 0.36.0 - 2026-12-08
+
+### Added
+
+- Added HTTP `QUERY` (RFC 10008) request-body forwarding in `ViteProxyMiddleware`, `SSRProxyMiddleware`, and `create_ssr_http_proxy_handler()`, and registered `HttpMethod.QUERY` on `create_ssr_http_proxy_handler()` when provided by the installed Litestar version. ([#434](https://github.com/litestar-org/litestar-vite/issues/434))
+
+### Changed
+
+- **Breaking**: Migrated `InertiaMiddleware`, `ProxyHeadersMiddleware`, `ViteProxyMiddleware`, and `SSRProxyMiddleware` from deprecated `litestar.middleware.AbstractMiddleware` to `litestar.middleware.ASGIMiddleware`, replacing `DefineMiddleware` and bare class registration in `VitePlugin` and `InertiaPlugin` with middleware instances. Applications wiring these classes manually should pass configured instances directly (for example, `ProxyHeadersMiddleware(trusted_hosts="127.0.0.1")` or `InertiaMiddleware()`) instead of `DefineMiddleware(...)`. ([#434](https://github.com/litestar-org/litestar-vite/issues/434))
+- Raised the minimum `litestar` dependency floor to `litestar>=2.25.0` and updated documentation examples and tests to use explicit Litestar 2.25 parameter and body markers (`FromPath`, `FromQuery`, `JSONBody`, `MultipartBody`) and current plugin module imports (`litestar.plugins.jinja`, `litestar_htmx`). ([#434](https://github.com/litestar-org/litestar-vite/issues/434))
+
 ## 0.35.1 - 2026-12-08
 
 ### Fixed

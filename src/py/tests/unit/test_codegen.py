@@ -15,7 +15,7 @@ from litestar.channels import ChannelsPlugin
 from litestar.channels.backends.memory import MemoryChannelsBackend
 from litestar.config.csrf import CSRFConfig
 from litestar.handlers import websocket_listener
-from litestar.params import FromPath, FromQuery, QueryParameter
+from litestar.params import FromPath, FromQuery, JSONBody, QueryParameter
 
 from litestar_vite.codegen import export_integration_assets, generate_routes_json, generate_routes_ts
 from litestar_vite.codegen._routes import (
@@ -225,7 +225,7 @@ def test_generate_routes_ts_multiple_methods() -> None:
         return {"id": id}
 
     @post("/resources/{id:int}", name="update_resource", sync_to_thread=False)
-    def update_resource(id: FromPath[int], data: dict[str, str]) -> dict[str, int]:
+    def update_resource(id: FromPath[int], data: JSONBody[dict[str, str]]) -> dict[str, int]:
         return {"id": id}
 
     app = Litestar([get_resource, update_resource])
@@ -704,7 +704,7 @@ def test_post_body_param_not_in_query_params() -> None:
         name: str
 
     @post("/teams", name="teams.add", sync_to_thread=False)
-    def add_team(data: TeamCreate) -> dict[str, str]:
+    def add_team(data: JSONBody[TeamCreate]) -> dict[str, str]:
         return {}
 
     app = Litestar([add_team])
@@ -725,7 +725,7 @@ def test_post_body_and_query_params_separated() -> None:
         name: str
 
     @post("/teams", name="teams.add", sync_to_thread=False)
-    def add_team(data: TeamCreate, notify: FromQuery[bool] = False) -> dict[str, str]:
+    def add_team(data: JSONBody[TeamCreate], notify: FromQuery[bool] = False) -> dict[str, str]:
         return {}
 
     app = Litestar([add_team])
@@ -749,7 +749,7 @@ def test_put_body_param_excluded() -> None:
         name: str
 
     @put("/teams/{team_id:int}", name="teams.update", sync_to_thread=False)
-    def update_team(team_id: FromPath[int], data: TeamUpdate) -> dict[str, str]:
+    def update_team(team_id: FromPath[int], data: JSONBody[TeamUpdate]) -> dict[str, str]:
         return {}
 
     app = Litestar([update_team])
@@ -772,7 +772,7 @@ def test_patch_body_param_excluded() -> None:
         name: str | None = None
 
     @patch("/teams/{team_id:int}", name="teams.patch", sync_to_thread=False)
-    def patch_team(team_id: FromPath[int], data: TeamPatch) -> dict[str, str]:
+    def patch_team(team_id: FromPath[int], data: JSONBody[TeamPatch]) -> dict[str, str]:
         return {}
 
     app = Litestar([patch_team])
@@ -811,7 +811,7 @@ def test_schema_excluded_endpoint_body_detection() -> None:
         name: str
 
     @post("/internal/teams", name="internal.teams.add", include_in_schema=False, sync_to_thread=False)
-    def add_internal_team(data: TeamCreate, notify: FromQuery[bool] = False) -> dict[str, str]:
+    def add_internal_team(data: JSONBody[TeamCreate], notify: FromQuery[bool] = False) -> dict[str, str]:
         return {}
 
     @get("/teams", name="teams.list", sync_to_thread=False)
@@ -835,7 +835,7 @@ def test_endpoint_body_detection_without_openapi_path_entry() -> None:
         name: str
 
     @post("/teams", name="teams.add", sync_to_thread=False)
-    def add_team(data: TeamCreate, notify: FromQuery[bool] = False) -> dict[str, str]:
+    def add_team(data: JSONBody[TeamCreate], notify: FromQuery[bool] = False) -> dict[str, str]:
         return {}
 
     app = Litestar([add_team])
@@ -864,7 +864,7 @@ def test_body_param_uses_data_convention() -> None:
         name: str
 
     @post("/teams", name="teams.add", sync_to_thread=False)
-    def add_team(data: TeamPayload, active: FromQuery[bool] = True) -> dict[str, str]:
+    def add_team(data: JSONBody[TeamPayload], active: FromQuery[bool] = True) -> dict[str, str]:
         return {}
 
     app = Litestar([add_team])
@@ -886,7 +886,7 @@ def test_list_body_type() -> None:
         name: str
 
     @post("/teams/bulk", name="teams.bulk_add", sync_to_thread=False)
-    def bulk_add_teams(data: list[TeamCreate]) -> dict[str, str]:
+    def bulk_add_teams(data: JSONBody[list[TeamCreate]]) -> dict[str, str]:
         return {}
 
     app = Litestar([bulk_add_teams])

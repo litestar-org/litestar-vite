@@ -11,14 +11,13 @@ When `TypeGenConfig(generate_routes=True)` is active (the default whenever `type
 Give your Litestar route handlers semantic `name="..."` identifiers. If `name` is omitted, `extract_route_metadata()` derives a deterministic name from the handler function name:
 
 ```python
-from typing import Annotated
 from uuid import UUID
 from litestar import get
-from litestar.params import Parameter
+from litestar.params import FromPath, FromQuery
 
 
 @get("/api/organizations/{org_id:uuid}/members", name="orgs:members", sync_to_thread=False)
-def list_members(org_id: Annotated[UUID, Parameter()], role: str = "all") -> list[dict[str, str]]:
+def list_members(org_id: FromPath[UUID], role: FromQuery[str] = "all") -> list[dict[str, str]]:
     """Return members for an organization."""
     return [{"org_id": str(org_id), "role": role}]
 ```

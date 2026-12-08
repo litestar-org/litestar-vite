@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Any
 
 from litestar import Litestar, Request, post
-from litestar.params import Body
+from litestar.params import JSONBody
 from msgspec import Struct
 
 from litestar_vite import InertiaConfig, RuntimeConfig, ViteConfig, VitePlugin
@@ -29,7 +29,7 @@ class CreateProjectPayload(Struct, frozen=True, gc=False):
 
 @post("/projects", component="Projects/Index", sync_to_thread=False)
 @precognition
-def create_project(request: Request[Any, Any, Any], data: Annotated[CreateProjectPayload, Body()]) -> dict[str, Any]:
+def create_project(request: Request[Any, Any, Any], data: JSONBody[CreateProjectPayload]) -> dict[str, Any]:
     """Validate and create a project with Precognition and flash notifications."""
     share(request, "currentUser", AuthenticatedUser(id=7, email="ada@example.com", role="admin"))
     if data.slug == "reserved":

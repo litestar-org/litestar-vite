@@ -3,8 +3,8 @@
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
-from litestar.middleware import AbstractMiddleware
-from litestar.types import Receive, Scope, Send
+from litestar.enums import ScopeType
+from litestar.middleware import ASGIMiddleware
 
 from litestar_vite.inertia.request import InertiaRequest
 from litestar_vite.inertia.response import InertiaExternalRedirect
@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 _current_inertia_scope: ContextVar["Scope | None"] = ContextVar("current_inertia_scope", default=None)
 
 
-class InertiaMiddleware(AbstractMiddleware):
+class InertiaMiddleware(ASGIMiddleware):
     """Middleware for handling Inertia.js protocol requirements.
 
     This middleware:
@@ -28,19 +28,25 @@ class InertiaMiddleware(AbstractMiddleware):
     3. Triggers client-side hard refresh to reload the updated assets
     """
 
-    def __init__(self, app: "ASGIApp") -> None:
-        super().__init__(app)
-        self.app = app
+    scopes = (ScopeType.HTTP,)
 
-    async def __call__(self, scope: "Scope", receive: "Receive", send: "Send") -> None:
-        if scope["type"] != "http":
-            await self.app(scope, receive, send)
+    async def handle(self, scope: "Scope", receive: "Receive", send: "Send", next_app: "ASGIApp") -> None:
+        """Enforce Inertia asset version checks and expose the current request scope.
+
+        Args:
+            scope: The ASGI connection scope.
+            receive: The ASGI receive callable.
+            send: The ASGI send callable.
+            next_app: The next ASGI application in the middleware stack.
+        """
+        if scope["type"] != ScopeType.HTTP:
+            await next_app(scope, receive, send)
             return
 
         token = _current_inertia_scope.set(scope)
         try:
             if not _is_inertia_request(scope["headers"]):
-                await self.app(scope, receive, send)
+                await next_app(scope, receive, send)
                 return
 
             request: InertiaRequest[Any, Any, Any] = InertiaRequest(scope=scope)
@@ -49,7 +55,7 @@ class InertiaMiddleware(AbstractMiddleware):
                 response = redirect.to_asgi_response(app=None, request=request)  # pyright: ignore[reportUnknownMemberType]
                 await response(scope, receive, send)
             else:
-                await self.app(scope, receive, send)
+                await next_app(scope, receive, send)
         finally:
             _current_inertia_scope.reset(token)
 

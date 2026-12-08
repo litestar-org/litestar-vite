@@ -150,7 +150,7 @@ class InertiaPlugin(InitPlugin):
         app_config.exception_handlers.update(exception_handlers)  # pyright: ignore[reportUnknownMemberType]
         app_config.request_class = InertiaRequest
         app_config.response_class = InertiaResponse
-        app_config.middleware.append(InertiaMiddleware)
+        app_config.middleware.append(InertiaMiddleware())
         app_config.signature_types.extend([InertiaRequest, InertiaResponse, InertiaBack, StaticProp, DeferredProp])
         app_config.type_encoders = {
             StaticProp: lambda val: val.render(),

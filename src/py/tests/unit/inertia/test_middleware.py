@@ -1,17 +1,19 @@
 """Tests for InertiaMiddleware version mismatch detection."""
 
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from litestar import Request, delete, get, patch, post, put
+from litestar.middleware import ASGIMiddleware
 from litestar.middleware.session.server_side import ServerSideSessionConfig
 from litestar.params import FromQuery
 from litestar.stores.memory import MemoryStore
 from litestar.template.config import TemplateConfig
 from litestar.testing import create_test_client
+from litestar.types import Receive, Scope, Send
 
-from litestar_vite.inertia import InertiaHeaders, InertiaPlugin
-from litestar_vite.inertia.middleware import InertiaRequest
+from litestar_vite.inertia import InertiaHeaders, InertiaMiddleware, InertiaPlugin
+from litestar_vite.inertia.middleware import InertiaRequest, redirect_on_asset_version_mismatch
 from litestar_vite.plugin import VitePlugin
 
 
@@ -278,6 +280,61 @@ async def test_version_mismatch_preserves_query_string(
             "/search?q=test", headers={InertiaHeaders.ENABLED.value: "true", InertiaHeaders.VERSION.value: "old"}
         )
         assert response.status_code == 409
-        # URL should include query parameters
         location = response.headers[InertiaHeaders.LOCATION.value]
         assert "q=test" in location
+
+
+async def test_inertia_middleware_is_asgi_middleware_and_bypasses_non_http_scopes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """InertiaMiddleware subclasses ASGIMiddleware and skips non-HTTP scopes cleanly."""
+    middleware = InertiaMiddleware()
+    assert isinstance(middleware, ASGIMiddleware)
+
+    constructed = False
+
+    class GuardedInertiaRequest(InertiaRequest):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            nonlocal constructed
+            constructed = True
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr("litestar_vite.inertia.middleware.InertiaRequest", GuardedInertiaRequest)
+
+    downstream_called = False
+
+    async def downstream(_scope: Scope, _receive: Receive, _send: Send) -> None:
+        nonlocal downstream_called
+        downstream_called = True
+
+    wrapped = middleware(downstream)
+    ws_scope = cast(
+        "Scope", {"type": "websocket", "path": "/ws", "headers": [(b"x-inertia", b"true")], "route_handler": None}
+    )
+
+    async def receive() -> dict[str, Any]:
+        return {}
+
+    async def send(_message: dict[str, Any]) -> None:
+        return None
+
+    await wrapped(ws_scope, cast("Receive", receive), cast("Send", send))
+
+    assert downstream_called is True
+    assert constructed is False
+
+
+def test_version_mismatch_ignored_for_query_method() -> None:
+    """RFC 10008 QUERY requests carry bodies and must not trigger 409 GET-only version redirects."""
+    scope = cast(
+        "Scope",
+        {
+            "type": "http",
+            "method": "QUERY",
+            "path": "/search",
+            "headers": [(b"x-inertia", b"true"), (b"x-inertia-version", b"stale-version")],
+        },
+    )
+    request: InertiaRequest[Any, Any, Any] = InertiaRequest(scope=scope)
+
+    assert redirect_on_asset_version_mismatch(request) is None

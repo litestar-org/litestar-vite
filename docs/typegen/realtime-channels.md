@@ -58,6 +58,7 @@ Use `@websocket_listener` for typed request/response message loops or low-level 
 
 ```python
 from litestar import WebSocket, websocket, websocket_listener
+from litestar.params import FromPath
 from msgspec import Struct
 
 
@@ -72,13 +73,13 @@ class ChatOutbound(Struct):
 
 
 @websocket_listener("/ws/chat/{room_id:str}", name="chat:room")
-def handle_chat_message(data: ChatInbound, room_id: str) -> ChatOutbound:
+def handle_chat_message(data: ChatInbound, room_id: FromPath[str]) -> ChatOutbound:
     """Receive typed JSON and broadcast a typed response."""
     return ChatOutbound(room_id=room_id, sender="user", text=data.text)
 
 
 @websocket("/ws/raw/{stream_id:str}", name="raw:stream")
-async def raw_socket_handler(socket: WebSocket, stream_id: str) -> None:
+async def raw_socket_handler(socket: WebSocket, stream_id: FromPath[str]) -> None:
     """Low-level WebSocket lifecycle handler."""
     await socket.accept()
     await socket.send_json({"stream_id": stream_id, "status": "connected"})
