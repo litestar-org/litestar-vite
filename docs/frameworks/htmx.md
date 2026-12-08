@@ -42,10 +42,11 @@ my-project/
     from pathlib import Path
 
     from litestar import Litestar, get, post
-    from litestar.contrib.jinja import JinjaTemplateEngine
-    from litestar.plugins.htmx import HTMXPlugin, HTMXRequest, HTMXTemplate
+    from litestar.params import JSONBody
+    from litestar.plugins.jinja import JinjaTemplateEngine
     from litestar.response import Template
     from litestar.template.config import TemplateConfig
+    from litestar_htmx import HTMXPlugin, HTMXRequest, HTMXTemplate
     from litestar_vite import PathConfig, ViteConfig, VitePlugin
 
 
@@ -56,7 +57,7 @@ my-project/
 
 
     @post("/items", sync_to_thread=False)
-    def add_item(request: HTMXRequest, data: dict[str, str]) -> Template:
+    def add_item(request: HTMXRequest, data: JSONBody[dict[str, str]]) -> Template:
         """Return partial HTML fragment for HTMX swap."""
         item = data.get("name", "New Task")
         if request.htmx:
@@ -66,7 +67,6 @@ my-project/
 
     app = Litestar(
         route_handlers=[index, add_item],
-        Request=HTMXRequest,
         plugins=[
             VitePlugin(
                 config=ViteConfig(

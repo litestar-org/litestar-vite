@@ -14,7 +14,7 @@ import httpx2
 import websockets
 from litestar.enums import ScopeType
 from litestar.exceptions import WebSocketDisconnect
-from litestar.middleware import AbstractMiddleware
+from litestar.middleware import ASGIMiddleware
 
 from litestar_vite.plugin._utils import (
     check_h2_available,
@@ -36,7 +36,9 @@ if TYPE_CHECKING:
 
 _DISCONNECT_EXCEPTIONS = (WebSocketDisconnect, anyio.ClosedResourceError, websockets.ConnectionClosed)
 
-_BODY_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+_BODY_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE", "QUERY"})
+
+_PROXY_HEADER_SCOPE_TYPES = frozenset({ScopeType.HTTP, ScopeType.WEBSOCKET})
 
 _PROXY_ALLOW_PREFIXES: tuple[str, ...] = (
     "/@vite",
@@ -476,7 +478,7 @@ class TrustedHosts:
         return hosts[0]
 
 
-class ProxyHeadersMiddleware(AbstractMiddleware):
+class ProxyHeadersMiddleware(ASGIMiddleware):
     """ASGI middleware for secure proxy header handling.
 
     Only processes X-Forwarded-* headers when the direct caller (scope["client"])
@@ -493,25 +495,21 @@ class ProxyHeadersMiddleware(AbstractMiddleware):
         to only allow http/https/ws/wss.
     """
 
-    scopes = {ScopeType.HTTP, ScopeType.WEBSOCKET}
+    scopes = (ScopeType.HTTP, ScopeType.WEBSOCKET, ScopeType.ASGI)
 
-    def __init__(
-        self, app: "ASGIApp", trusted_hosts: "list[str] | str" = "127.0.0.1", handle_forwarded_host: bool = True
-    ) -> None:
+    def __init__(self, trusted_hosts: "list[str] | str" = "127.0.0.1", handle_forwarded_host: bool = True) -> None:
         """Initialize the proxy headers middleware.
 
         Args:
-            app: The ASGI application to wrap.
             trusted_hosts: Hosts to trust for X-Forwarded-* headers.
                 Defaults to "127.0.0.1" (localhost only).
             handle_forwarded_host: Whether to handle X-Forwarded-Host header
                 for Host header rewriting. Defaults to True.
         """
-        super().__init__(app)
         self.trusted_hosts = TrustedHosts(trusted_hosts)
         self.handle_forwarded_host = handle_forwarded_host
 
-    async def __call__(self, scope: "Scope", receive: "Receive", send: "Send") -> None:
+    async def handle(self, scope: "Scope", receive: "Receive", send: "Send", next_app: "ASGIApp") -> None:
         """Process the request and apply proxy headers if trusted.
 
         Joins repeated ``X-Forwarded-For``, ``X-Forwarded-Proto``, and
@@ -521,8 +519,13 @@ class ProxyHeadersMiddleware(AbstractMiddleware):
             scope: The ASGI scope.
             receive: The receive callable.
             send: The send callable.
+            next_app: The next ASGI application in the middleware stack.
         """
         scope_dict = cast("dict[str, Any]", scope)
+        if scope_dict.get("type") not in _PROXY_HEADER_SCOPE_TYPES:
+            await next_app(scope, receive, send)
+            return
+
         client_addr = scope_dict.get("client")
         client_host = client_addr[0] if client_addr else None
 
@@ -555,7 +558,7 @@ class ProxyHeadersMiddleware(AbstractMiddleware):
                 if _parse_authority(candidate) is not None:
                     scope_dict["headers"] = self._rewrite_host_header(raw_headers, candidate.encode("latin-1"))
 
-        await self.app(scope, receive, send)
+        await next_app(scope, receive, send)
 
     @staticmethod
     def _rewrite_host_header(
@@ -586,7 +589,7 @@ class ProxyHeadersMiddleware(AbstractMiddleware):
         return new_headers
 
 
-class ViteProxyMiddleware(AbstractMiddleware):
+class ViteProxyMiddleware(ASGIMiddleware):
     """ASGI middleware to proxy Vite dev HTTP traffic to internal Vite server.
 
     HTTP requests use the HTTPX2 client with connection pooling and HTTP/2
@@ -597,11 +600,10 @@ class ViteProxyMiddleware(AbstractMiddleware):
     ensuring it always connects to the correct Vite server even if the port changes.
     """
 
-    scopes = {ScopeType.HTTP}
+    scopes = (ScopeType.HTTP, ScopeType.ASGI)
 
     def __init__(
         self,
-        app: "ASGIApp",
         hotfile_path: Path,
         asset_url: "str | None" = None,
         resource_dir: "Path | None" = None,
@@ -610,7 +612,6 @@ class ViteProxyMiddleware(AbstractMiddleware):
         http2: bool = True,
         plugin: "VitePlugin | None" = None,
     ) -> None:
-        super().__init__(app)
         self.hotfile_path = hotfile_path
         self._get_target_url = create_target_url_getter(None, hotfile_path, [None], debug_label="vite-proxy")
         self.asset_prefix = normalize_prefix(asset_url) if asset_url else "/"
@@ -641,16 +642,28 @@ class ViteProxyMiddleware(AbstractMiddleware):
         """
         return self._get_target_url()
 
-    async def __call__(self, scope: "Scope", receive: "Receive", send: "Send") -> None:
+    async def handle(self, scope: "Scope", receive: "Receive", send: "Send", next_app: "ASGIApp") -> None:
+        """Proxy eligible Vite dev-server HTTP requests and pass other requests through.
+
+        Args:
+            scope: The ASGI connection scope.
+            receive: The ASGI receive callable.
+            send: The ASGI send callable.
+            next_app: The next ASGI application in the middleware stack.
+        """
         scope_dict = cast("dict[str, Any]", scope)
+        if scope_dict.get("type") != ScopeType.HTTP:
+            await next_app(scope, receive, send)
+            return
+
         path = scope_dict.get("path", "")
         should = self._should_proxy(path, scope)
         if is_proxy_debug():
             console.print(f"[dim][vite-proxy] {path} → proxy={should}[/]")
         if should:
-            await self._proxy_http(scope_dict, receive, send)
+            await self._proxy_http(scope_dict, receive, send, next_app)
             return
-        await self.app(scope, receive, send)
+        await next_app(scope, receive, send)
 
     @staticmethod
     def _has_path_traversal(path: str) -> bool:
@@ -702,7 +715,7 @@ class ViteProxyMiddleware(AbstractMiddleware):
 
         return not (is_litestar_route(path, app) or is_litestar_route(decoded, app))
 
-    async def _proxy_http(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+    async def _proxy_http(self, scope: dict[str, Any], receive: Any, send: Any, next_app: "ASGIApp") -> None:
         """Proxy a single HTTP request to the Vite dev server.
 
         The upstream response is streamed directly from Vite to the client. When
@@ -711,7 +724,7 @@ class ViteProxyMiddleware(AbstractMiddleware):
         """
         target_base_url = self._get_target_base_url()
         if target_base_url is None:
-            await self.app(cast("Scope", scope), receive, send)
+            await next_app(cast("Scope", scope), receive, send)
             return
 
         method = scope.get("method", "GET")
@@ -1288,7 +1301,7 @@ async def _proxy_ssr_websocket_from_socket(
     await _handle_ssr_websocket_proxy(socket, ws_url, headers, typed_subprotocols)
 
 
-class SSRProxyMiddleware(AbstractMiddleware):
+class SSRProxyMiddleware(ASGIMiddleware):
     """ASGI middleware that proxies HTTP traffic to an SSR framework dev server.
 
     Used in framework mode (Astro / Nuxt / SvelteKit / Angular CLI). Any path that does
@@ -1301,17 +1314,15 @@ class SSRProxyMiddleware(AbstractMiddleware):
     HTTP only. WebSocket HMR proxying is handled by ``create_ssr_ws_proxy_handler``.
     """
 
-    scopes = {ScopeType.HTTP}
+    scopes = (ScopeType.HTTP, ScopeType.ASGI)
 
     def __init__(
         self,
-        app: "ASGIApp",
         target: "str | None" = None,
         hotfile_path: "Path | None" = None,
         http2: bool = True,
         plugin: "VitePlugin | None" = None,
     ) -> None:
-        super().__init__(app)
         self._http2 = http2
         self._plugin = plugin
         self._get_target_url = create_target_url_getter(target, hotfile_path, [target])
@@ -1348,17 +1359,29 @@ class SSRProxyMiddleware(AbstractMiddleware):
 
         return not (is_litestar_route(path, app) or is_litestar_route(decoded, app))
 
-    async def __call__(self, scope: "Scope", receive: "Receive", send: "Send") -> None:
+    async def handle(self, scope: "Scope", receive: "Receive", send: "Send", next_app: "ASGIApp") -> None:
+        """Proxy unmatched HTTP requests to the SSR framework dev server.
+
+        Args:
+            scope: The ASGI connection scope.
+            receive: The ASGI receive callable.
+            send: The ASGI send callable.
+            next_app: The next ASGI application in the middleware stack.
+        """
+        scope_dict = cast("dict[str, Any]", scope)
+        if scope_dict.get("type") != ScopeType.HTTP:
+            await next_app(scope, receive, send)
+            return
+
         if not self._should_proxy(scope):
-            await self.app(scope, receive, send)
+            await next_app(scope, receive, send)
             return
 
         target_base_url = self._get_target_base_url()
         if target_base_url is None:
-            await self.app(scope, receive, send)
+            await next_app(scope, receive, send)
             return
 
-        scope_dict = cast("dict[str, Any]", scope)
         await self._proxy_http(scope_dict, receive, send, target_base_url)
 
     async def _proxy_http(self, scope: dict[str, Any], receive: Any, send: Any, target_base_url: str) -> None:
@@ -1425,17 +1448,21 @@ def create_ssr_http_proxy_handler(
     cached_target: list[str | None] = [target]
     get_target_url = create_target_url_getter(target, hotfile_path, cached_target)
 
+    http_methods: list[HttpMethod] = [
+        HttpMethod.GET,
+        HttpMethod.POST,
+        HttpMethod.PUT,
+        HttpMethod.PATCH,
+        HttpMethod.DELETE,
+        HttpMethod.HEAD,
+        HttpMethod.OPTIONS,
+    ]
+    if (query_method := getattr(HttpMethod, "QUERY", None)) is not None:
+        http_methods.append(query_method)
+
     @route(
         path=paths,
-        http_method=[
-            HttpMethod.GET,
-            HttpMethod.POST,
-            HttpMethod.PUT,
-            HttpMethod.PATCH,
-            HttpMethod.DELETE,
-            HttpMethod.HEAD,
-            HttpMethod.OPTIONS,
-        ],
+        http_method=http_methods,
         name="ssr_proxy_http",
         include_in_schema=False,
         opt={"exclude_from_auth": True},

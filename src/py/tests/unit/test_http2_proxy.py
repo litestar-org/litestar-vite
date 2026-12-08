@@ -59,8 +59,9 @@ async def test_proxy_forwards_via_http_client(monkeypatch: pytest.MonkeyPatch, h
     async def downstream(_scope: Scope, _receive: Receive, _send: Send) -> None:
         return None
 
-    middleware = ViteProxyMiddleware(downstream, hotfile_path=hotfile, http2=True)
-    await middleware(scope, cast("Receive", receive), cast("Send", send))
+    middleware = ViteProxyMiddleware(hotfile_path=hotfile, http2=True)
+    app = middleware(downstream)
+    await app(scope, cast("Receive", receive), cast("Send", send))
 
     assert captured_targets == ["http://upstream/@vite/client"]
     assert sent[0]["status"] == 200

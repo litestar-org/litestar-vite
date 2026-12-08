@@ -14,8 +14,7 @@ from typing import Annotated, Any
 
 from litestar import Request, post
 from litestar.datastructures import UploadFile
-from litestar.enums import RequestEncodingType
-from litestar.params import Body
+from litestar.params import MultipartBody
 from msgspec import Struct
 from litestar_vite.inertia import InertiaRedirect, flash
 
@@ -33,7 +32,7 @@ class UploadDocumentsPayload(Struct):
 @post("/profile/avatar", name="profile.avatar", sync_to_thread=False)
 async def update_avatar(
     request: Request[Any, Any, Any],
-    data: Annotated[UpdateAvatarPayload, Body(media_type=RequestEncodingType.MULTI_PART)],
+    data: MultipartBody[UpdateAvatarPayload],
 ) -> InertiaRedirect:
     """Read uploaded avatar bytes and redirect back to profile."""
     content = await data.avatar.read()

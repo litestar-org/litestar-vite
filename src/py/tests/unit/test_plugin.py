@@ -14,7 +14,7 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from litestar import Litestar, get, post
+from litestar import Litestar, Request, get, post
 from litestar.config.app import AppConfig
 from litestar.datastructures import CacheControlHeader
 from litestar.exceptions import WebSocketDisconnect
@@ -703,9 +703,37 @@ def test_vite_plugin_middleware_order_preserves_proxy_headers_before_vite_proxy(
 
     plugin.on_app_init(app_config)
 
-    assert cast("Any", app_config.middleware[0]).middleware is ProxyHeadersMiddleware
-    assert cast("Any", app_config.middleware[1]).middleware is ViteProxyMiddleware
+    assert isinstance(app_config.middleware[0], ProxyHeadersMiddleware)
+    assert isinstance(app_config.middleware[1], ViteProxyMiddleware)
     assert cast("Any", app_config.middleware[2]).middleware is _PassthroughMiddleware
+
+
+def test_vite_plugin_trusted_proxies_rewrites_request_in_litestar_app() -> None:
+    """VitePlugin registers ProxyHeadersMiddleware as a working ASGIMiddleware in Litestar."""
+
+    @get("/whoami", sync_to_thread=False)
+    def whoami(request: Request[Any, Any, Any]) -> dict[str, Any]:
+        return {
+            "scheme": request.url.scheme,
+            "host": request.headers.get("host"),
+            "client": request.client.host if request.client else None,
+        }
+
+    config = ViteConfig(runtime=RuntimeConfig(dev_mode=False, trusted_proxies="*"))
+    app = Litestar(route_handlers=[whoami], plugins=[VitePlugin(config=config)])
+
+    with TestClient(app=app) as client:
+        response = client.get(
+            "/whoami",
+            headers={
+                "X-Forwarded-Proto": "https",
+                "X-Forwarded-Host": "app.example.com",
+                "X-Forwarded-For": "203.0.113.10",
+            },
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {"scheme": "https", "host": "app.example.com", "client": "203.0.113.10"}
 
 
 def test_vite_plugin_app_init_production_mode_static_config(tmp_path: Path) -> None:

@@ -3,6 +3,7 @@
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
+from litestar.middleware import ASGIMiddleware
 
 from litestar_vite.plugin._proxy import ProxyHeadersMiddleware, TrustedHosts, _parse_authority
 
@@ -197,19 +198,21 @@ async def test_middleware_ignores_untrusted_client() -> None:
     """Test that middleware ignores headers from untrusted clients."""
     recorder = _ScopeRecorder()
 
-    middleware = ProxyHeadersMiddleware(recorder, trusted_hosts="10.0.0.1")
+    middleware = ProxyHeadersMiddleware(trusted_hosts="10.0.0.1")
+    assert isinstance(middleware, ASGIMiddleware)
+    app = middleware(recorder)
 
     scope = {
         "type": "http",
         "scheme": "http",
-        "client": ("1.2.3.4", 12345),  # Untrusted client
+        "client": ("1.2.3.4", 12345),
         "headers": [(b"x-forwarded-proto", b"https")],
     }
 
-    await middleware(scope, lambda: ..., lambda x: ...)  # type: ignore
+    await _invoke_proxy_middleware(app, scope)
 
     assert len(recorder.scopes) == 1
-    assert recorder.scopes[0]["scheme"] == "http"  # NOT changed
+    assert recorder.scopes[0]["scheme"] == "http"
 
 
 @pytest.mark.anyio
@@ -217,7 +220,7 @@ async def test_middleware_applies_forwarded_proto() -> None:
     """Test that middleware applies X-Forwarded-Proto from trusted client."""
     recorder = _ScopeRecorder()
 
-    middleware = ProxyHeadersMiddleware(recorder, trusted_hosts="127.0.0.1")
+    app = ProxyHeadersMiddleware(trusted_hosts="127.0.0.1")(recorder)
 
     scope = {
         "type": "http",
@@ -226,7 +229,7 @@ async def test_middleware_applies_forwarded_proto() -> None:
         "headers": [(b"x-forwarded-proto", b"https")],
     }
 
-    await middleware(scope, lambda: ..., lambda x: ...)  # type: ignore
+    await _invoke_proxy_middleware(app, scope)
 
     assert len(recorder.scopes) == 1
     assert recorder.scopes[0]["scheme"] == "https"
@@ -237,7 +240,7 @@ async def test_middleware_applies_http_scheme() -> None:
     """Test that middleware can set http scheme."""
     recorder = _ScopeRecorder()
 
-    middleware = ProxyHeadersMiddleware(recorder, trusted_hosts="*")
+    app = ProxyHeadersMiddleware(trusted_hosts="*")(recorder)
 
     scope = {
         "type": "http",
@@ -246,7 +249,7 @@ async def test_middleware_applies_http_scheme() -> None:
         "headers": [(b"x-forwarded-proto", b"http")],
     }
 
-    await middleware(scope, lambda: ..., lambda x: ...)  # type: ignore
+    await _invoke_proxy_middleware(app, scope)
 
     assert recorder.scopes[0]["scheme"] == "http"
 
@@ -256,18 +259,18 @@ async def test_middleware_rejects_invalid_scheme() -> None:
     """Test that middleware rejects invalid X-Forwarded-Proto values."""
     recorder = _ScopeRecorder()
 
-    middleware = ProxyHeadersMiddleware(recorder, trusted_hosts="*")
+    app = ProxyHeadersMiddleware(trusted_hosts="*")(recorder)
 
     scope = {
         "type": "http",
         "scheme": "http",
         "client": ("127.0.0.1", 12345),
-        "headers": [(b"x-forwarded-proto", b"javascript")],  # Invalid!
+        "headers": [(b"x-forwarded-proto", b"javascript")],
     }
 
-    await middleware(scope, lambda: ..., lambda x: ...)  # type: ignore
+    await _invoke_proxy_middleware(app, scope)
 
-    assert recorder.scopes[0]["scheme"] == "http"  # NOT changed
+    assert recorder.scopes[0]["scheme"] == "http"
 
 
 @pytest.mark.anyio
@@ -275,11 +278,11 @@ async def test_middleware_rejects_empty_scheme() -> None:
     """Test that middleware ignores empty X-Forwarded-Proto."""
     recorder = _ScopeRecorder()
 
-    middleware = ProxyHeadersMiddleware(recorder, trusted_hosts="*")
+    app = ProxyHeadersMiddleware(trusted_hosts="*")(recorder)
 
     scope = {"type": "http", "scheme": "http", "client": ("127.0.0.1", 12345), "headers": [(b"x-forwarded-proto", b"")]}
 
-    await middleware(scope, lambda: ..., lambda x: ...)  # type: ignore
+    await _invoke_proxy_middleware(app, scope)
 
     assert recorder.scopes[0]["scheme"] == "http"
 
@@ -289,7 +292,7 @@ async def test_middleware_applies_forwarded_for() -> None:
     """Test that middleware applies X-Forwarded-For from trusted client."""
     recorder = _ScopeRecorder()
 
-    middleware = ProxyHeadersMiddleware(recorder, trusted_hosts="*")
+    app = ProxyHeadersMiddleware(trusted_hosts="*")(recorder)
 
     scope = {
         "type": "http",
@@ -298,7 +301,7 @@ async def test_middleware_applies_forwarded_for() -> None:
         "headers": [(b"x-forwarded-for", b"1.2.3.4")],
     }
 
-    await middleware(scope, lambda: ..., lambda x: ...)  # type: ignore
+    await _invoke_proxy_middleware(app, scope)
 
     assert recorder.scopes[0]["client"] == ("1.2.3.4", 0)
 
@@ -308,8 +311,7 @@ async def test_middleware_applies_forwarded_for_chain() -> None:
     """Test that middleware extracts correct client from X-Forwarded-For chain."""
     recorder = _ScopeRecorder()
 
-    # Trust only the direct proxy
-    middleware = ProxyHeadersMiddleware(recorder, trusted_hosts="127.0.0.1")
+    app = ProxyHeadersMiddleware(trusted_hosts="127.0.0.1")(recorder)
 
     scope = {
         "type": "http",
@@ -318,9 +320,8 @@ async def test_middleware_applies_forwarded_for_chain() -> None:
         "headers": [(b"x-forwarded-for", b"1.2.3.4, 5.6.7.8")],
     }
 
-    await middleware(scope, lambda: ..., lambda x: ...)  # type: ignore
+    await _invoke_proxy_middleware(app, scope)
 
-    # Neither 1.2.3.4 nor 5.6.7.8 are trusted, so return rightmost untrusted
     assert recorder.scopes[0]["client"] == ("5.6.7.8", 0)
 
 
@@ -329,7 +330,7 @@ async def test_middleware_applies_forwarded_host() -> None:
     """Test that middleware applies X-Forwarded-Host."""
     recorder = _ScopeRecorder()
 
-    middleware = ProxyHeadersMiddleware(recorder, trusted_hosts="*", handle_forwarded_host=True)
+    app = ProxyHeadersMiddleware(trusted_hosts="*", handle_forwarded_host=True)(recorder)
 
     scope = {
         "type": "http",
@@ -338,9 +339,8 @@ async def test_middleware_applies_forwarded_host() -> None:
         "headers": [(b"host", b"internal.local"), (b"x-forwarded-host", b"example.com")],
     }
 
-    await middleware(scope, lambda: ..., lambda x: ...)  # type: ignore
+    await _invoke_proxy_middleware(app, scope)
 
-    # Host should be replaced
     headers = dict(recorder.scopes[0]["headers"])
     assert headers[b"host"] == b"example.com"
 
@@ -350,7 +350,7 @@ async def test_middleware_skips_forwarded_host_when_disabled() -> None:
     """Test that X-Forwarded-Host is skipped when handle_forwarded_host=False."""
     recorder = _ScopeRecorder()
 
-    middleware = ProxyHeadersMiddleware(recorder, trusted_hosts="*", handle_forwarded_host=False)
+    app = ProxyHeadersMiddleware(trusted_hosts="*", handle_forwarded_host=False)(recorder)
 
     scope = {
         "type": "http",
@@ -359,9 +359,8 @@ async def test_middleware_skips_forwarded_host_when_disabled() -> None:
         "headers": [(b"host", b"internal.local"), (b"x-forwarded-host", b"example.com")],
     }
 
-    await middleware(scope, lambda: ..., lambda x: ...)  # type: ignore
+    await _invoke_proxy_middleware(app, scope)
 
-    # Host should NOT be replaced
     headers = dict(recorder.scopes[0]["headers"])
     assert headers[b"host"] == b"internal.local"
 
@@ -371,7 +370,7 @@ async def test_middleware_adds_host_if_missing() -> None:
     """Test that X-Forwarded-Host adds Host header if not present."""
     recorder = _ScopeRecorder()
 
-    middleware = ProxyHeadersMiddleware(recorder, trusted_hosts="*")
+    app = ProxyHeadersMiddleware(trusted_hosts="*")(recorder)
 
     scope = {
         "type": "http",
@@ -380,7 +379,7 @@ async def test_middleware_adds_host_if_missing() -> None:
         "headers": [(b"x-forwarded-host", b"example.com")],
     }
 
-    await middleware(scope, lambda: ..., lambda x: ...)  # type: ignore
+    await _invoke_proxy_middleware(app, scope)
 
     headers = dict(recorder.scopes[0]["headers"])
     assert headers[b"host"] == b"example.com"
@@ -391,7 +390,7 @@ async def test_middleware_websocket_https_to_wss() -> None:
     """Test that middleware converts https to wss for WebSocket scope."""
     recorder = _ScopeRecorder()
 
-    middleware = ProxyHeadersMiddleware(recorder, trusted_hosts="*")
+    app = ProxyHeadersMiddleware(trusted_hosts="*")(recorder)
 
     scope = {
         "type": "websocket",
@@ -400,7 +399,7 @@ async def test_middleware_websocket_https_to_wss() -> None:
         "headers": [(b"x-forwarded-proto", b"https")],
     }
 
-    await middleware(scope, lambda: ..., lambda x: ...)  # type: ignore
+    await _invoke_proxy_middleware(app, scope)
 
     assert recorder.scopes[0]["scheme"] == "wss"
 
@@ -410,7 +409,7 @@ async def test_middleware_websocket_http_to_ws() -> None:
     """Test that middleware converts http to ws for WebSocket scope."""
     recorder = _ScopeRecorder()
 
-    middleware = ProxyHeadersMiddleware(recorder, trusted_hosts="*")
+    app = ProxyHeadersMiddleware(trusted_hosts="*")(recorder)
 
     scope = {
         "type": "websocket",
@@ -419,7 +418,7 @@ async def test_middleware_websocket_http_to_ws() -> None:
         "headers": [(b"x-forwarded-proto", b"http")],
     }
 
-    await middleware(scope, lambda: ..., lambda x: ...)  # type: ignore
+    await _invoke_proxy_middleware(app, scope)
 
     assert recorder.scopes[0]["scheme"] == "ws"
 
@@ -429,7 +428,7 @@ async def test_middleware_websocket_ws_unchanged() -> None:
     """Test that ws scheme is preserved for WebSocket."""
     recorder = _ScopeRecorder()
 
-    middleware = ProxyHeadersMiddleware(recorder, trusted_hosts="*")
+    app = ProxyHeadersMiddleware(trusted_hosts="*")(recorder)
 
     scope = {
         "type": "websocket",
@@ -438,7 +437,7 @@ async def test_middleware_websocket_ws_unchanged() -> None:
         "headers": [(b"x-forwarded-proto", b"ws")],
     }
 
-    await middleware(scope, lambda: ..., lambda x: ...)  # type: ignore
+    await _invoke_proxy_middleware(app, scope)
 
     assert recorder.scopes[0]["scheme"] == "ws"
 
@@ -448,7 +447,7 @@ async def test_middleware_websocket_wss_unchanged() -> None:
     """Test that wss scheme is preserved for WebSocket."""
     recorder = _ScopeRecorder()
 
-    middleware = ProxyHeadersMiddleware(recorder, trusted_hosts="*")
+    app = ProxyHeadersMiddleware(trusted_hosts="*")(recorder)
 
     scope = {
         "type": "websocket",
@@ -457,7 +456,7 @@ async def test_middleware_websocket_wss_unchanged() -> None:
         "headers": [(b"x-forwarded-proto", b"wss")],
     }
 
-    await middleware(scope, lambda: ..., lambda x: ...)  # type: ignore
+    await _invoke_proxy_middleware(app, scope)
 
     assert recorder.scopes[0]["scheme"] == "wss"
 
@@ -467,18 +466,12 @@ async def test_middleware_no_client() -> None:
     """Test that middleware handles missing client gracefully."""
     recorder = _ScopeRecorder()
 
-    middleware = ProxyHeadersMiddleware(recorder, trusted_hosts="*")
+    app = ProxyHeadersMiddleware(trusted_hosts="*")(recorder)
 
-    scope = {
-        "type": "http",
-        "scheme": "http",
-        "client": None,  # No client info
-        "headers": [(b"x-forwarded-proto", b"https")],
-    }
+    scope = {"type": "http", "scheme": "http", "client": None, "headers": [(b"x-forwarded-proto", b"https")]}
 
-    await middleware(scope, lambda: ..., lambda x: ...)  # type: ignore
+    await _invoke_proxy_middleware(app, scope)
 
-    # Should not apply because client is None (not in trusted hosts)
     assert recorder.scopes[0]["scheme"] == "http"
 
 
@@ -487,22 +480,22 @@ async def test_middleware_cidr_trust() -> None:
     """Test middleware with CIDR network trust."""
     recorder = _ScopeRecorder()
 
-    middleware = ProxyHeadersMiddleware(recorder, trusted_hosts="10.0.0.0/8")
+    app = ProxyHeadersMiddleware(trusted_hosts="10.0.0.0/8")(recorder)
 
     scope = {
         "type": "http",
         "scheme": "http",
-        "client": ("10.123.45.67", 12345),  # In 10.0.0.0/8
+        "client": ("10.123.45.67", 12345),
         "headers": [(b"x-forwarded-proto", b"https")],
     }
 
-    await middleware(scope, lambda: ..., lambda x: ...)  # type: ignore
+    await _invoke_proxy_middleware(app, scope)
 
     assert recorder.scopes[0]["scheme"] == "https"
 
 
-async def _invoke_proxy_middleware(middleware: ProxyHeadersMiddleware, scope: dict[str, Any]) -> None:
-    """Invoke middleware with minimal typed ASGI stubs."""
+async def _invoke_proxy_middleware(app: Any, scope: dict[str, Any]) -> None:
+    """Invoke wrapped ASGI middleware with minimal typed ASGI stubs."""
 
     async def _receive() -> dict[str, Any]:
         return {}
@@ -510,7 +503,25 @@ async def _invoke_proxy_middleware(middleware: ProxyHeadersMiddleware, scope: di
     async def _send(_message: dict[str, Any]) -> None:
         return None
 
-    await middleware(cast("Scope", scope), cast("Receive", _receive), cast("Send", _send))
+    await app(cast("Scope", scope), cast("Receive", _receive), cast("Send", _send))
+
+
+@pytest.mark.anyio
+async def test_middleware_bypasses_non_http_non_websocket_scope() -> None:
+    """Non-HTTP/WebSocket scopes pass through untouched without mutating scope."""
+    recorder = _ScopeRecorder()
+    middleware = ProxyHeadersMiddleware(trusted_hosts="*")
+
+    scope = {
+        "type": "lifespan",
+        "scheme": "http",
+        "client": ("127.0.0.1", 12345),
+        "headers": [(b"x-forwarded-proto", b"https")],
+    }
+
+    await _invoke_proxy_middleware(middleware(recorder), scope)
+
+    assert recorder.scopes[0]["scheme"] == "http"
 
 
 @pytest.mark.anyio
@@ -518,7 +529,7 @@ async def test_middleware_repeated_conflicting_forwarded_proto_ignored() -> None
     """Test that repeated conflicting X-Forwarded-Proto headers are joined and rejected."""
     recorder = _ScopeRecorder()
 
-    middleware = ProxyHeadersMiddleware(recorder, trusted_hosts="*")
+    app = ProxyHeadersMiddleware(trusted_hosts="*")(recorder)
 
     scope = {
         "type": "http",
@@ -527,7 +538,7 @@ async def test_middleware_repeated_conflicting_forwarded_proto_ignored() -> None
         "headers": [(b"x-forwarded-proto", b"https"), (b"x-forwarded-proto", b"http")],
     }
 
-    await _invoke_proxy_middleware(middleware, scope)
+    await _invoke_proxy_middleware(app, scope)
 
     assert recorder.scopes[0]["scheme"] == "http"
 
@@ -561,11 +572,11 @@ async def test_middleware_repeated_forwarded_for_headers_right_to_left(
 ) -> None:
     """Test that repeated X-Forwarded-For headers are joined and resolved right-to-left."""
     recorder = _ScopeRecorder()
-    middleware = ProxyHeadersMiddleware(recorder, trusted_hosts=trusted_hosts)
+    app = ProxyHeadersMiddleware(trusted_hosts=trusted_hosts)(recorder)
 
     scope = {"type": "http", "scheme": "http", "client": (client_ip, 12345), "headers": headers}
 
-    await _invoke_proxy_middleware(middleware, scope)
+    await _invoke_proxy_middleware(app, scope)
 
     assert recorder.scopes[0]["client"] == expected_client
 
@@ -587,7 +598,7 @@ async def test_middleware_repeated_forwarded_for_headers_right_to_left(
 async def test_middleware_valid_forwarded_host_authorities(raw_host: bytes, expected_host: bytes) -> None:
     """Test that valid single-authority X-Forwarded-Host values rewrite Host."""
     recorder = _ScopeRecorder()
-    middleware = ProxyHeadersMiddleware(recorder, trusted_hosts="127.0.0.1", handle_forwarded_host=True)
+    app = ProxyHeadersMiddleware(trusted_hosts="127.0.0.1", handle_forwarded_host=True)(recorder)
 
     scope = {
         "type": "http",
@@ -596,7 +607,7 @@ async def test_middleware_valid_forwarded_host_authorities(raw_host: bytes, expe
         "headers": [(b"host", b"internal.local"), (b"x-forwarded-host", raw_host)],
     }
 
-    await _invoke_proxy_middleware(middleware, scope)
+    await _invoke_proxy_middleware(app, scope)
 
     headers = dict(recorder.scopes[0]["headers"])
     assert headers[b"host"] == expected_host
@@ -627,7 +638,7 @@ async def test_middleware_valid_forwarded_host_authorities(raw_host: bytes, expe
 async def test_middleware_invalid_forwarded_host_preserves_original_host(invalid_host: bytes) -> None:
     """Test that invalid X-Forwarded-Host values leave the original Host untouched."""
     recorder = _ScopeRecorder()
-    middleware = ProxyHeadersMiddleware(recorder, trusted_hosts="127.0.0.1", handle_forwarded_host=True)
+    app = ProxyHeadersMiddleware(trusted_hosts="127.0.0.1", handle_forwarded_host=True)(recorder)
 
     scope = {
         "type": "http",
@@ -636,7 +647,7 @@ async def test_middleware_invalid_forwarded_host_preserves_original_host(invalid
         "headers": [(b"host", b"internal.local"), (b"x-forwarded-host", invalid_host)],
     }
 
-    await _invoke_proxy_middleware(middleware, scope)
+    await _invoke_proxy_middleware(app, scope)
 
     assert recorder.scopes[0]["headers"] == [(b"host", b"internal.local"), (b"x-forwarded-host", invalid_host)]
 
@@ -645,12 +656,12 @@ async def test_middleware_invalid_forwarded_host_preserves_original_host(invalid
 async def test_middleware_repeated_forwarded_host_headers_ignored() -> None:
     """Test that repeated X-Forwarded-Host headers join with comma and leave Host unchanged."""
     recorder = _ScopeRecorder()
-    middleware = ProxyHeadersMiddleware(recorder, trusted_hosts="127.0.0.1", handle_forwarded_host=True)
+    app = ProxyHeadersMiddleware(trusted_hosts="127.0.0.1", handle_forwarded_host=True)(recorder)
 
     initial_headers = [(b"host", b"internal.local"), (b"x-forwarded-host", b"a.com"), (b"x-forwarded-host", b"b.com")]
     scope = {"type": "http", "scheme": "http", "client": ("127.0.0.1", 12345), "headers": initial_headers}
 
-    await _invoke_proxy_middleware(middleware, scope)
+    await _invoke_proxy_middleware(app, scope)
 
     assert recorder.scopes[0]["headers"] == initial_headers
 
@@ -659,7 +670,7 @@ async def test_middleware_repeated_forwarded_host_headers_ignored() -> None:
 async def test_middleware_forwarded_host_replaces_case_insensitive_and_drops_duplicates() -> None:
     """Test that Host rewriting replaces the first Host header case-insensitively and drops duplicates."""
     recorder = _ScopeRecorder()
-    middleware = ProxyHeadersMiddleware(recorder, trusted_hosts="127.0.0.1", handle_forwarded_host=True)
+    app = ProxyHeadersMiddleware(trusted_hosts="127.0.0.1", handle_forwarded_host=True)(recorder)
 
     scope = {
         "type": "http",
@@ -668,7 +679,7 @@ async def test_middleware_forwarded_host_replaces_case_insensitive_and_drops_dup
         "headers": [(b"Host", b"internal.local"), (b"HOST", b"duplicate.local"), (b"X-Forwarded-Host", b"example.com")],
     }
 
-    await _invoke_proxy_middleware(middleware, scope)
+    await _invoke_proxy_middleware(app, scope)
 
     host_headers = [(k, v) for k, v in recorder.scopes[0]["headers"] if k.lower() == b"host"]
     assert host_headers == [(b"host", b"example.com")]
@@ -678,7 +689,7 @@ async def test_middleware_forwarded_host_replaces_case_insensitive_and_drops_dup
 async def test_middleware_case_insensitive_forwarded_proto_header_name() -> None:
     """Test that mixed-case X-Forwarded-Proto header names are recognized."""
     recorder = _ScopeRecorder()
-    middleware = ProxyHeadersMiddleware(recorder, trusted_hosts="127.0.0.1")
+    app = ProxyHeadersMiddleware(trusted_hosts="127.0.0.1")(recorder)
 
     scope = {
         "type": "http",
@@ -687,7 +698,7 @@ async def test_middleware_case_insensitive_forwarded_proto_header_name() -> None
         "headers": [(b"X-Forwarded-Proto", b"https")],
     }
 
-    await _invoke_proxy_middleware(middleware, scope)
+    await _invoke_proxy_middleware(app, scope)
 
     assert recorder.scopes[0]["scheme"] == "https"
 
@@ -723,7 +734,7 @@ async def test_middleware_case_insensitive_scheme() -> None:
     """Test that scheme comparison is case-insensitive."""
     recorder = _ScopeRecorder()
 
-    middleware = ProxyHeadersMiddleware(recorder, trusted_hosts="*")
+    app = ProxyHeadersMiddleware(trusted_hosts="*")(recorder)
 
     scope = {
         "type": "http",
@@ -732,7 +743,7 @@ async def test_middleware_case_insensitive_scheme() -> None:
         "headers": [(b"x-forwarded-proto", b"HTTPS")],
     }
 
-    await middleware(scope, lambda: ..., lambda x: ...)  # type: ignore
+    await _invoke_proxy_middleware(app, scope)
 
     assert recorder.scopes[0]["scheme"] == "https"
 
@@ -742,7 +753,7 @@ async def test_middleware_all_headers_combined() -> None:
     """Test that all X-Forwarded-* headers are applied together."""
     recorder = _ScopeRecorder()
 
-    middleware = ProxyHeadersMiddleware(recorder, trusted_hosts="*")
+    app = ProxyHeadersMiddleware(trusted_hosts="*")(recorder)
 
     scope = {
         "type": "http",
@@ -756,7 +767,7 @@ async def test_middleware_all_headers_combined() -> None:
         ],
     }
 
-    await middleware(scope, lambda: ..., lambda x: ...)  # type: ignore
+    await _invoke_proxy_middleware(app, scope)
 
     assert recorder.scopes[0]["scheme"] == "https"
     assert recorder.scopes[0]["client"] == ("1.2.3.4", 0)

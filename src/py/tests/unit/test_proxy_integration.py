@@ -56,8 +56,9 @@ async def test_proxy_http_forwarding(monkeypatch: pytest.MonkeyPatch, hotfile: P
     async def downstream(_scope: Scope, _receive: Receive, _send: Send) -> None:
         return None
 
-    middleware = ViteProxyMiddleware(downstream, hotfile_path=hotfile)
-    await middleware(scope, cast("Receive", receive), cast("Send", send))
+    middleware = ViteProxyMiddleware(hotfile_path=hotfile)
+    app = middleware(downstream)
+    await app(scope, cast("Receive", receive), cast("Send", send))
     statuses = [m for m in sent if m.get("type") == "http.response.start"]
     bodies = [m for m in sent if m.get("type") == "http.response.body"]
     assert statuses and statuses[0]["status"] == 200
@@ -92,8 +93,9 @@ async def test_proxy_falls_through_when_hotfile_missing(tmp_path: Path) -> None:
         await _send({"type": "http.response.start", "status": 404, "headers": []})
         await _send({"type": "http.response.body", "body": b"downstream", "more_body": False})
 
-    middleware = ViteProxyMiddleware(downstream, hotfile_path=hotfile_path)
-    await middleware(scope, cast("Receive", receive), cast("Send", send))
+    middleware = ViteProxyMiddleware(hotfile_path=hotfile_path)
+    app = middleware(downstream)
+    await app(scope, cast("Receive", receive), cast("Send", send))
     statuses = [m for m in sent if m.get("type") == "http.response.start"]
     bodies = [m for m in sent if m.get("type") == "http.response.body"]
     assert statuses and statuses[0]["status"] == 404

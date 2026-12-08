@@ -182,12 +182,7 @@ def test_inertia_middleware_installed_only_once(
     with create_test_client(
         plugins=[VitePlugin(config=inertia_vite_config)], **_handler_kwargs(template_config_inertia)
     ) as client:
-        middleware_classes = [
-            getattr(mw, "middleware", mw)
-            for mw in client.app.middleware  # pyright: ignore[reportUnknownArgumentType,reportUnknownVariableType]
-        ]
-        # InertiaMiddleware is appended as a class (not DefineMiddleware).
-        count = sum(1 for mw in middleware_classes if mw is InertiaMiddleware)
+        count = sum(1 for mw in client.app.middleware if isinstance(mw, InertiaMiddleware))
         assert count == 1, f"InertiaMiddleware registered {count} times, expected 1"
 
 

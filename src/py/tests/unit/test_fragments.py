@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 import pytest
 from litestar import Litestar, get
 from litestar.exceptions import ImproperlyConfiguredException
+from litestar.params import FromPath
 from litestar.testing import create_test_client
 
 from litestar_vite.config import PathConfig, RuntimeConfig, ViteConfig
@@ -437,7 +438,7 @@ def test_jinja_reuses_stdio_worker_across_requests(tmp_path: Path) -> None:
     transport = plugin.get_ipc_transport()
 
     @get("/{name:str}")
-    async def index(name: str) -> Template:
+    async def index(name: FromPath[str]) -> Template:
         return Template(template_str='{{ vite_fragment("Card.vue", name=name) }}', context={"name": name})
 
     with create_test_client(
