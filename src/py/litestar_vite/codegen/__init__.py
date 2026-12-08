@@ -30,6 +30,7 @@ from litestar_vite.codegen._export import (
 from litestar_vite.codegen._inertia import InertiaPageMetadata, extract_inertia_pages, generate_inertia_pages_json
 from litestar_vite.codegen._routes import (
     RouteMetadata,
+    RouteNameCollisionError,
     extract_route_metadata,
     generate_routes_json,
     generate_routes_ts,
@@ -42,6 +43,7 @@ __all__ = (
     "ExportResult",
     "InertiaPageMetadata",
     "RouteMetadata",
+    "RouteNameCollisionError",
     "asyncapi_docs_paths",
     "channel_key_base",
     "encode_deterministic_json",

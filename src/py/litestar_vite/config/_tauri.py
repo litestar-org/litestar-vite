@@ -2,18 +2,22 @@
 
 import contextlib
 import ipaddress
-import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 from urllib.parse import urlsplit
 
+from litestar.exceptions import SerializationException
+from litestar.serialization import decode_json, encode_json
+
 from litestar_vite.config._runtime import ExternalDevServer  # pyright: ignore[reportPrivateUsage]
 from litestar_vite.config._types import TypeGenConfig  # pyright: ignore[reportPrivateUsage]
 
 if TYPE_CHECKING:
     from litestar_vite.config import ViteConfig
+
+__all__ = ("TAURI_TARGET_ENV", "TauriConfig", "resolve_tauri_target")
 
 TAURI_TARGET_ENV = "LITESTAR_VITE_TAURI"
 
@@ -112,8 +116,8 @@ def resolve_tauri_target(config: "ViteConfig", *, serve: bool) -> str:
             raise ValueError(msg)
 
     try:
-        tauri_document: object = json.loads(conf_path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeError, ValueError):
+        tauri_document: object = decode_json(conf_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, SerializationException):
         msg = "Unable to read Tauri configuration as JSON. Check tauri.conf_path"
         raise ValueError(msg) from None
     document = cast("dict[str, object]", tauri_document) if isinstance(tauri_document, dict) else {}
@@ -133,13 +137,13 @@ def resolve_tauri_target(config: "ViteConfig", *, serve: bool) -> str:
     if serve:
         dev_url = _validate_dev_url(build.get("devUrl"), config)
 
-    return json.dumps({
+    return encode_json({
         "root": str(root),
         "outDir": str(out_dir),
         "protectedPaths": sorted(str(directory) for directory in protected_paths),
         "publicDir": str(public_dir) if public_dir is not None else None,
         "devUrl": dev_url,
-    })
+    }).decode("utf-8")
 
 
 def _validate_dev_url(value: object, config: "ViteConfig") -> str:

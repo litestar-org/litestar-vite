@@ -11,20 +11,29 @@ interface TauriTarget {
   devUrl?: string | null
 }
 
+const INVALID_TAURI_TARGET_MESSAGE = "litestar-vite: invalid Tauri target. Invoke litestar assets build/serve --target tauri."
+
 export function readTauriTarget(): TauriTarget | null {
   const value = process.env.LITESTAR_VITE_TAURI
   if (!value) return null
-  const target = JSON.parse(value) as Partial<TauriTarget> | null
+  let target: Partial<TauriTarget> | null
+  try {
+    target = JSON.parse(value) as Partial<TauriTarget> | null
+  } catch (error) {
+    throw new Error(INVALID_TAURI_TARGET_MESSAGE, { cause: error })
+  }
   if (
     !target ||
     typeof target.root !== "string" ||
+    !target.root ||
     typeof target.outDir !== "string" ||
+    !target.outDir ||
     !Array.isArray(target.protectedPaths) ||
     !target.protectedPaths.every((directory) => typeof directory === "string") ||
     (target.publicDir != null && typeof target.publicDir !== "string") ||
     (target.devUrl != null && typeof target.devUrl !== "string")
   ) {
-    throw new Error("litestar-vite: invalid Tauri target. Invoke litestar assets build/serve --target tauri.")
+    throw new Error(INVALID_TAURI_TARGET_MESSAGE)
   }
   return target as TauriTarget
 }
@@ -161,7 +170,9 @@ export function createTauriPlugin(target: TauriTarget, options: TauriPluginOptio
   const publicDir = target.publicDir ? path.resolve(target.publicDir) : false
   const index = path.join(root, "index.html")
   const devUrl = target.devUrl ? parseDevUrl(target.devUrl) : undefined
-  const configuredWebDirectories = [...webDirectories]
+  const expectedHost = devUrl?.hostname.toLowerCase().replace(/^\[|\]$/g, "")
+  const expectedPort = devUrl ? Number(devUrl.port || (devUrl.protocol === "https:" ? 443 : 80)) : undefined
+  let configuredWebDirectories = [...webDirectories]
   const outputMarker = path.join(path.dirname(outDir), `.${path.basename(outDir)}.litestar-vite-tauri`)
   const lockDir = `${outputMarker}.lock`
   const leasedEnvironments = new WeakSet<object>()
@@ -189,7 +200,12 @@ export function createTauriPlugin(target: TauriTarget, options: TauriPluginOptio
   }
 
   async function releaseOutput(environment: object): Promise<void> {
-    if (leasedEnvironments.delete(environment)) await fs.rmdir(lockDir)
+    if (!leasedEnvironments.delete(environment)) return
+    try {
+      await fs.rmdir(lockDir)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+    }
   }
 
   return {
@@ -199,6 +215,7 @@ export function createTauriPlugin(target: TauriTarget, options: TauriPluginOptio
       if ((command === "serve") !== (devUrl !== undefined)) {
         throw new Error("litestar-vite: Tauri command does not match the selected build or development target.")
       }
+      configuredWebDirectories = [...webDirectories]
       if (typeof user.build?.outDir === "string" && user.build.outDir) configuredWebDirectories.push(user.build.outDir)
       if (typeof user.publicDir === "string" && user.publicDir) configuredWebDirectories.push(user.publicDir)
       return {
@@ -223,8 +240,8 @@ export function createTauriPlugin(target: TauriTarget, options: TauriPluginOptio
           fs: { deny: [...new Set([...fileDeny, ...(user.server?.fs?.deny ?? []), "**/.litestar.json", `**/${hotFileName}`])] },
           ...(devUrl
             ? {
-                host: user.server?.host ?? devUrl.hostname.replace(/^\[|\]$/g, ""),
-                port: user.server?.port ?? Number(devUrl.port || (devUrl.protocol === "https:" ? 443 : 80)),
+                host: user.server?.host ?? expectedHost,
+                port: user.server?.port ?? expectedPort,
                 strictPort: user.server?.strictPort ?? true,
               }
             : {}),
@@ -266,8 +283,6 @@ export function createTauriPlugin(target: TauriTarget, options: TauriPluginOptio
         throw new Error("litestar-vite: the Tauri target requires a standalone SPA and its configured public directory.")
       }
       if (devUrl) {
-        const expectedPort = Number(devUrl.port || (devUrl.protocol === "https:" ? 443 : 80))
-        const expectedHost = devUrl.hostname.toLowerCase().replace(/^\[|\]$/g, "")
         const protocol = config.server.https ? "https:" : "http:"
         if (
           config.server.port !== expectedPort ||

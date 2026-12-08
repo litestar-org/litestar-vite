@@ -2,6 +2,20 @@
 
 Notable changes to this project are documented in this file.
 
+## 0.35.1 - 2026-12-08
+
+### Fixed
+
+- Restored `debug=True` auto-`dev_mode` in `litestar assets serve` and switched its dev/production check to `ViteConfig.is_dev_mode` so `debug=True`, `RuntimeConfig(dev_mode=True)`, and `VITE_DEV_MODE=true` all launch the Vite dev server without mutating declared host or port. ([#432](https://github.com/litestar-org/litestar-vite/pull/432))
+- Cleared ambient `LITESTAR_VITE_TAURI` during web `assets build`, `assets serve`, and `assets deploy` invocations so explicit web runs do not inherit Tauri target settings. ([#432](https://github.com/litestar-org/litestar-vite/pull/432))
+- Validated route names and exported metadata before `set_environment()` writes `.litestar.json` in `litestar assets build`, matching `litestar assets generate-types`. ([#432](https://github.com/litestar-org/litestar-vite/pull/432))
+- Matched the configured OpenAPI schema mount prefix on a segment boundary in `extract_route_metadata()` so schema-visible user routes such as `/schemas` and `/schema-status` remain exported. ([#432](https://github.com/litestar-org/litestar-vite/pull/432))
+- Hardened `readTauriTarget()` against malformed JSON and empty `root`/`outDir` strings, ignored `ENOENT` in Tauri build lock cleanup so original build failures are preserved, reset `configuredWebDirectories` across reused plugin instances, and parsed `tauri.conf.json` with `litestar.serialization.decode_json` for strict RFC 8259 JSON compliance. ([#432](https://github.com/litestar-org/litestar-vite/pull/432))
+
+### Changed
+
+- Re-exported `RouteNameCollisionError` from `litestar_vite.codegen` and documented it in the codegen API reference. ([#432](https://github.com/litestar-org/litestar-vite/pull/432))
+
 ## 0.35.0 - 2026-12-06
 
 ### Added

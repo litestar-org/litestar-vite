@@ -948,8 +948,7 @@ class VitePlugin(InitPlugin, CLIPlugin):
         Args:
             app: The Litestar application instance.
         """
-        from litestar_vite.codegen import export_integration_assets, typegen_outputs_requested
-        from litestar_vite.codegen._routes import RouteNameCollisionError
+        from litestar_vite.codegen import RouteNameCollisionError, export_integration_assets, typegen_outputs_requested
 
         if not isinstance(self._config.types, TypeGenConfig):
             return

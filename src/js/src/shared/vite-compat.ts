@@ -48,8 +48,7 @@ export const isVite81Plus: boolean = viteMajor > 8 || (viteMajor === 8 && viteMi
  */
 export function buildInputOptions(input: string | string[] | undefined): Record<string, unknown> {
   if (input === undefined) return {}
-  const key = isVite8Plus ? "rolldownOptions" : "rollupOptions"
-  return { [key]: { input } }
+  return { [bundlerOptionKey()]: { input } }
 }
 
 /**
@@ -79,8 +78,7 @@ export function hasBundlerOutputOverride(build: BuildWithBundlerOutput): boolean
  * bundler key for the running Vite version.
  */
 export function buildBundlerOptions(options: Record<string, unknown>): Record<string, unknown> {
-  const key = isVite8Plus ? "rolldownOptions" : "rollupOptions"
-  return { [key]: options }
+  return { [bundlerOptionKey()]: options }
 }
 
 /**

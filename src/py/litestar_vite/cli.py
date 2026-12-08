@@ -15,8 +15,13 @@ from litestar.cli._utils import LitestarCLIException, LitestarEnv, LitestarGroup
 from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 
-from litestar_vite.codegen import encode_deterministic_json, generate_routes_json, generate_routes_ts, write_if_changed
-from litestar_vite.codegen._routes import RouteNameCollisionError
+from litestar_vite.codegen import (
+    RouteNameCollisionError,
+    encode_deterministic_json,
+    generate_routes_json,
+    generate_routes_ts,
+    write_if_changed,
+)
 from litestar_vite.config import DeployConfig, ExternalDevServer, LoggingConfig, TypeGenConfig, ViteConfig
 from litestar_vite.config._tauri import TAURI_TARGET_ENV, resolve_tauri_target  # pyright: ignore[reportPrivateUsage]
 from litestar_vite.deploy import ViteDeployer, format_bytes
@@ -36,10 +41,13 @@ FRAMEWORK_CHOICES = [t.value for t in FrameworkType]
 
 
 @contextlib.contextmanager
-def _temporary_env_var(name: str, value: str) -> "Any":
-    """Temporarily set an environment variable."""
+def _temporary_env_var(name: str, value: str | None) -> "Any":
+    """Temporarily set or unset an environment variable."""
     previous = os.environ.get(name)
-    os.environ[name] = value
+    if value is None:
+        os.environ.pop(name, None)
+    else:
+        os.environ[name] = value
     try:
         yield
     finally:
@@ -265,10 +273,10 @@ def _build_deploy_config(
 
 def _prepare_and_build(config: ViteConfig, root_dir: Path, console: Any, app: "Litestar | None", verbose: bool) -> None:
     """Export metadata, run typegen, and execute the configured frontend build."""
+    generated_assets = _generate_schema_and_routes(app, config, console) if app is not None else False
+
     if config.set_environment:
         set_environment(config=config, app=app)
-
-    generated_assets = _generate_schema_and_routes(app, config, console) if app is not None else False
 
     if not (root_dir / "node_modules").exists():
         console.print("[dim]Installing frontend dependencies (node_modules missing)...[/]")
@@ -319,7 +327,8 @@ def _run_vite_build(
 
     console.rule("Starting [blue]Vite[/] build process", align="left")
     try:
-        _prepare_and_build(config, root_dir, console, app, verbose)
+        with _temporary_env_var(TAURI_TARGET_ENV, None):
+            _prepare_and_build(config, root_dir, console, app, verbose)
         console.print("[bold green]✓ Build complete[/]")
     except ViteExecutionError as exc:
         msg = f"Build failed: {exc!s}"
@@ -852,12 +861,8 @@ def vite_build(app: "Litestar", verbose: "bool", quiet: "bool", target: str = "w
         console.rule("Starting [blue]Vite[/] build process", align="left")
     try:
         root_dir = plugin.config.root_dir or Path.cwd()
-        tauri_context = (
-            _temporary_env_var(TAURI_TARGET_ENV, resolve_tauri_target(plugin.config, serve=False))
-            if target == "tauri"
-            else contextlib.nullcontext()
-        )
-        with tauri_context:
+        tauri_value = resolve_tauri_target(plugin.config, serve=False) if target == "tauri" else None
+        with _temporary_env_var(TAURI_TARGET_ENV, tauri_value):
             _prepare_and_build(plugin.config, Path(root_dir), console, app, verbose)
         console.print("[bold green]✓ Assets built[/]")
     except (ValueError, ViteExecutionError) as e:
@@ -969,6 +974,7 @@ def vite_serve(app: "Litestar", verbose: "bool", quiet: "bool", production: "boo
 
     Use --production to force running the production server (serve_command).
     """
+    app_was_debug = bool(app.debug)
     if verbose:
         app.debug = True
 
@@ -990,10 +996,13 @@ def vite_serve(app: "Litestar", verbose: "bool", quiet: "bool", production: "boo
             raise SystemExit(1) from None
         return
 
+    if app_was_debug and not production and plugin.config.enabled is not False:
+        plugin.config.enable_debug_auto_dev_mode()
+
     if plugin.config.set_environment:
         set_environment(config=plugin.config, app=app)
 
-    use_production_server = production or not plugin.config.dev_mode
+    use_production_server = production or not plugin.config.is_dev_mode
 
     if use_production_server:
         console.rule("Starting [blue]Vite[/] server", align="left")
@@ -1011,7 +1020,8 @@ def vite_serve(app: "Litestar", verbose: "bool", quiet: "bool", production: "boo
     if plugin.config.executor:
         try:
             root_dir = plugin.config.root_dir or Path.cwd()
-            plugin.config.executor.execute(command_to_run, cwd=root_dir)
+            with _temporary_env_var(TAURI_TARGET_ENV, None):
+                plugin.config.executor.execute(command_to_run, cwd=root_dir)
             console.print("[yellow]Vite process stopped.[/]")
         except ViteExecutionError as e:
             console.print(f"[red]Vite process failed: {e!s}[/]")

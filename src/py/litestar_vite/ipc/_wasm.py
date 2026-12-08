@@ -346,8 +346,9 @@ class WasmIPCTransport(BaseIPCTransport):
 
         Raises:
             IPCTimeoutError: If the engine interrupted execution.
-            IPCError: If the bundle reported an error or never settled.
-            IPCWorkerCrashError: If the context or bridge is not initialized.
+            IPCError: If the bundle reported a non-fatal error.
+            IPCWorkerCrashError: If the context or bridge is not initialized, a resource
+                limit error was raised, or an async SSR Promise did not settle.
         """
         if self._engine is not None:
             return self._engine(request_line)
