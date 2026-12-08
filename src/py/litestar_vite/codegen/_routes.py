@@ -10,11 +10,10 @@ from litestar import Litestar
 from litestar._openapi.datastructures import OpenAPIContext  # pyright: ignore[reportPrivateUsage]
 from litestar._openapi.parameters import create_parameters_for_handler  # pyright: ignore[reportPrivateUsage,reportPrivateImportUsage]
 from litestar.handlers import HTTPRouteHandler, WebsocketRouteHandler
-from litestar.openapi.config import OpenAPIConfig
 from litestar.routes import HTTPRoute, WebSocketRoute
 
 from litestar_vite.codegen._asyncapi import ChannelKeyAllocator, extract_ws_server_url, resolve_asyncapi_document
-from litestar_vite.codegen._openapi import inline_schema_refs
+from litestar_vite.codegen._openapi import inline_schema_refs, openapi_components_schemas, try_create_openapi_context
 from litestar_vite.codegen._refs import extract_schema_ref_name, resolve_component_schema_name
 from litestar_vite.codegen._ts import (
     format_ts_property_key,
@@ -398,15 +397,9 @@ def _resolve_ws_channel_key(
     return allocator.allocate(normalized_path, "websocket")
 
 
-def _extract_openapi_components_schemas(openapi_schema: dict[str, Any] | None) -> dict[str, Any]:
-    """Extract components.schemas map from an OpenAPI schema dictionary."""
-    if not isinstance(openapi_schema, dict):
-        return {}
-    components = openapi_schema.get("components")
-    if not isinstance(components, dict):
-        return {}
-    schemas = cast("dict[str, Any]", components).get("schemas")
-    return cast("dict[str, Any]", schemas) if isinstance(schemas, dict) else {}
+def _is_schema_route_path(path: str, schema_prefix: str) -> bool:
+    """Return whether ``path`` matches the OpenAPI schema mount prefix on a segment boundary."""
+    return path == schema_prefix or path.startswith(f"{schema_prefix}/")
 
 
 def _resolve_schema_route_name(full_path: str, schema_names: set[str]) -> str | None:
@@ -424,6 +417,9 @@ def _named_route_handlers(
     candidates: list[tuple[str, HTTPRoute | WebSocketRoute, HTTPRouteHandler | WebsocketRouteHandler, list[str]]] = []
     groups: dict[str, list[tuple[HTTPRouteHandler | WebsocketRouteHandler, str]]] = {}
     schema_names: set[str] = set()
+    raw_schema_path = getattr(app.openapi_config, "path", None) if app.openapi_config is not None else None
+    schema_prefix = (raw_schema_path if isinstance(raw_schema_path, str) and raw_schema_path else "/schema").rstrip("/")
+    schema_prefix = schema_prefix or "/schema"
     for route, handler in iter_route_handlers(app):
         methods = (
             ["WS"]
@@ -434,7 +430,11 @@ def _named_route_handlers(
             continue
         path = str(route.path)
         name = _resolve_handler_name(handler)
-        if isinstance(route, HTTPRoute) and path.startswith("/schema") and route_is_schema_visible(handler):
+        if (
+            isinstance(route, HTTPRoute)
+            and _is_schema_route_path(path, schema_prefix)
+            and route_is_schema_visible(handler)
+        ):
             schema_name = _resolve_schema_route_name(path, schema_names)
             if schema_name is None:
                 continue
@@ -490,13 +490,8 @@ def extract_route_metadata(
         with contextlib.suppress(Exception):
             asyncapi_schema = resolve_asyncapi_document(app)
 
-    components_schemas = _extract_openapi_components_schemas(openapi_schema)
-
-    openapi_context: OpenAPIContext | None = None
-    hidden_config = app.openapi_config
-    if app.openapi_config is not None:
-        with contextlib.suppress(AttributeError, TypeError, ValueError):
-            openapi_context = OpenAPIContext(openapi_config=app.openapi_config, plugins=app.plugins.openapi)
+    components_schemas = openapi_components_schemas(openapi_schema)
+    openapi_context, _ = try_create_openapi_context(app)
 
     for base_name, route, route_handler, methods in named_handlers:
         is_websocket = isinstance(route, WebSocketRoute)
@@ -513,13 +508,9 @@ def extract_route_metadata(
             continue
 
         schema_visible = route_is_schema_visible(route_handler)
-        schema_context = openapi_context
-        if not schema_visible:
-            schema_context = None
-            with contextlib.suppress(AttributeError, TypeError, ValueError):
-                if hidden_config is None:
-                    hidden_config = OpenAPIConfig(title="Route parameters", version="1")
-                schema_context = OpenAPIContext(openapi_config=hidden_config, plugins=app.plugins.openapi)
+        schema_context = (
+            openapi_context if schema_visible else try_create_openapi_context(app, allow_default_config=True)[0]
+        )
         params, query_params = extract_params_from_litestar(
             route_handler, route, schema_context, components_schemas=components_schemas, inline_refs=not schema_visible
         )

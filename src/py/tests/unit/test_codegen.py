@@ -1496,6 +1496,23 @@ def test_generate_routes_ts_quotes_non_identifier_query_params() -> None:
     assert '"filter-by"?: string;' in ts_content
 
 
+def test_schema_prefix_boundary_preserves_user_routes() -> None:
+    """User routes sharing the /schema prefix outside a segment boundary remain exported."""
+
+    @get("/schemas", name="schemas_list", sync_to_thread=False)
+    def list_schemas() -> list[str]:
+        return []
+
+    @get("/schema-status", name="schema_status", sync_to_thread=False)
+    def schema_status() -> dict[str, str]:
+        return {}
+
+    app = Litestar([list_schemas, schema_status])
+    routes = generate_routes_json(app, openapi_schema=app.openapi_schema.to_schema())["routes"]
+    assert "schemas_list" in routes
+    assert "schema_status" in routes
+
+
 def test_generated_tauri_routes_factory_is_per_origin_and_strictly_typed(tmp_path: Path) -> None:
     node = shutil.which("node")
     tsc = Path(__file__).resolve().parents[4] / "node_modules" / "typescript" / "bin" / "tsc"
@@ -1512,10 +1529,10 @@ def test_generated_tauri_routes_factory_is_per_origin_and_strictly_typed(tmp_pat
         await socket.send_text(room)
 
     generated = generate_routes_ts(Litestar([book, chat]))
-    (tmp_path / "routes.mts").write_text(generated)
+    (tmp_path / "routes.mts").write_text(generated, encoding="utf-8")
     (tmp_path / "assertions.mts").write_text(
         r"""
-import { createRoutes, route } from './routes.mts'
+import { createRoutes, route } from './routes.mjs'
 const first = createRoutes({ serverUrl: 'https://api.example.test' })
 const second = createRoutes({ serverUrl: 'https://other.example.test:8443/' })
 if (route('book', { book_id: 2 }) !== '/api/books/2') throw new Error('web')
@@ -1534,13 +1551,14 @@ if (false) {
   // @ts-expect-error websocket helper rejects HTTP routes
   first.wsRoute('book', { book_id: 2 })
 }
-"""
+""",
+        encoding="utf-8",
     )
+    out_dir = tmp_path / "out"
     result = subprocess.run(
         [
             node,
             str(tsc),
-            "--noEmit",
             "--strict",
             "--noUncheckedIndexedAccess",
             "--exactOptionalPropertyTypes",
@@ -1549,14 +1567,18 @@ if (false) {
             "es2022",
             "--module",
             "nodenext",
-            "--allowImportingTsExtensions",
+            "--outDir",
+            str(out_dir),
             "assertions.mts",
         ],
         cwd=tmp_path,
         capture_output=True,
         text=True,
         check=False,
+        timeout=30,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    result = subprocess.run([node, "assertions.mts"], cwd=tmp_path, capture_output=True, text=True, check=False)
+    result = subprocess.run(
+        [node, str(out_dir / "assertions.mjs")], cwd=tmp_path, capture_output=True, text=True, check=False, timeout=30
+    )
     assert result.returncode == 0, result.stdout + result.stderr

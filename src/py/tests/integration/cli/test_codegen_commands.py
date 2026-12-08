@@ -15,7 +15,7 @@ from litestar_vite.config import PathConfig, TypeGenConfig, ViteConfig
 from litestar_vite.plugin import VitePlugin
 
 
-@pytest.mark.parametrize("args", [["export-routes"], ["export-routes", "--typescript"], ["generate-types"]])
+@pytest.mark.parametrize("args", [["export-routes"], ["export-routes", "--typescript"], ["generate-types"], ["build"]])
 def test_cli_reports_ambiguous_route_names_without_overwriting_output(tmp_path: Path, args: list[str]) -> None:
     @get("/first")
     async def items() -> list[str]:

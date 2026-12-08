@@ -42,6 +42,10 @@ Give frontend-facing handlers explicit, unique Litestar `name=` values for stabl
     options:
       heading_level: 4
 
+::: litestar_vite.codegen.RouteNameCollisionError
+    options:
+      heading_level: 4
+
 ::: litestar_vite.codegen.extract_route_metadata
     options:
       heading_level: 4
