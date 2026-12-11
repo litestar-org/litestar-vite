@@ -1,6 +1,14 @@
 """Filesystem, package resource, and `.litestar.json` bridge reading utilities."""
 
-__all__ = ("get_package_path", "get_static_resource_path", "read_bridge_config", "read_hotfile_url", "read_text_file")
+__all__ = (
+    "find_node_modules_dirs",
+    "find_workspace_search_dirs",
+    "get_package_path",
+    "get_static_resource_path",
+    "read_bridge_config",
+    "read_hotfile_url",
+    "read_text_file",
+)
 
 import os
 from importlib.util import find_spec
@@ -50,6 +58,86 @@ def read_text_file(path: Path, *, encoding: str = "utf-8") -> str:
         File contents.
     """
     return path.read_text(encoding=encoding)
+
+
+def find_workspace_search_dirs(root_dir: Path) -> tuple[Path, ...]:
+    """Return candidate directories from ``root_dir`` up to the nearest workspace or VCS root.
+
+    Walks ``root_dir`` and its ancestors, stopping inclusively at the nearest
+    workspace root (``package.json`` declaring non-empty ``workspaces``,
+    ``pnpm-workspace.yaml``, or ``deno.json`` declaring non-empty ``workspace``)
+    or VCS root (``.git``, ``.hg``, ``.jj``). When no workspace or VCS boundary
+    exists in any ancestor, returns only ``(start,)`` so unrelated parent
+    directories outside the project are never searched.
+
+    Args:
+        root_dir: Project or workspace package directory to start from.
+
+    Returns:
+        Ordered tuple of directories from nearest (``root_dir``) to the boundary root.
+    """
+    start = root_dir if root_dir.is_absolute() else root_dir.absolute()
+    candidates: list[Path] = []
+    for directory in (start, *start.parents):
+        candidates.append(directory)
+        if _is_workspace_root(directory) or _is_vcs_root(directory):
+            return tuple(candidates)
+    return (start,)
+
+
+def find_node_modules_dirs(root_dir: Path) -> tuple[Path, ...]:
+    """Return existing ``node_modules`` directories from ``root_dir`` up to the workspace boundary.
+
+    Args:
+        root_dir: Project or workspace package directory to start from.
+
+    Returns:
+        Ordered tuple of existing ``node_modules`` directories, nearest first.
+    """
+    return tuple(
+        node_modules
+        for directory in find_workspace_search_dirs(root_dir)
+        if (node_modules := directory / "node_modules").is_dir()
+    )
+
+
+def _is_vcs_root(directory: Path) -> bool:
+    """Return ``True`` when ``directory`` contains a VCS root marker."""
+    return any((directory / marker).exists() for marker in (".git", ".hg", ".jj"))
+
+
+def _is_workspace_root(directory: Path) -> bool:
+    """Return ``True`` when ``directory`` declares a JS/TS workspace root."""
+    if (directory / "pnpm-workspace.yaml").is_file():
+        return True
+
+    package_json = directory / "package.json"
+    if package_json.is_file():
+        try:
+            parsed = decode_json(package_json.read_bytes())
+        except (OSError, SerializationException):
+            parsed = None
+        if isinstance(parsed, dict):
+            workspaces: object = cast("dict[str, object]", parsed).get("workspaces")
+            if isinstance(workspaces, list) and workspaces:
+                return True
+            if isinstance(workspaces, dict):
+                packages: object = cast("dict[str, object]", workspaces).get("packages")
+                if isinstance(packages, list) and packages:
+                    return True
+
+    deno_json = directory / "deno.json"
+    if deno_json.is_file():
+        try:
+            parsed_deno = decode_json(deno_json.read_bytes())
+        except (OSError, SerializationException):
+            parsed_deno = None
+        if isinstance(parsed_deno, dict):
+            workspace: object = cast("dict[str, object]", parsed_deno).get("workspace")
+            if isinstance(workspace, list) and workspace:
+                return True
+
+    return False
 
 
 def read_hotfile_url(hotfile_path: Path) -> str:

@@ -16,7 +16,7 @@ from litestar.serialization import decode_json
 
 from litestar_vite.config import DeployConfig, PathConfig, RuntimeConfig, TypeGenConfig, ViteConfig
 from litestar_vite.plugin import _utils as utils
-from litestar_vite.utils import read_hotfile_url
+from litestar_vite.utils import find_node_modules_dirs, find_workspace_search_dirs, read_hotfile_url
 
 
 def test_is_proxy_debug_caches(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -332,3 +332,71 @@ def test_read_hotfile_url_rejects_non_utf8_bytes(tmp_path: Path) -> None:
 def test_read_hotfile_url_propagates_file_not_found(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         read_hotfile_url(tmp_path / "missing-hot")
+
+
+@pytest.mark.parametrize(
+    ("marker_name", "marker_content"),
+    [
+        ("package.json", '{"name": "ws", "workspaces": ["web", "templates"]}'),
+        ("package.json", '{"name": "ws", "workspaces": {"packages": ["web"]}}'),
+        ("pnpm-workspace.yaml", "packages:\n  - web\n"),
+        ("deno.json", '{"workspace": ["./web"]}'),
+    ],
+)
+def test_find_workspace_search_dirs_stops_at_workspace_root(
+    tmp_path: Path, marker_name: str, marker_content: str
+) -> None:
+    outer_nm = tmp_path / "node_modules"
+    outer_nm.mkdir()
+    ws_root = tmp_path / "repo" / "src" / "js"
+    web_dir = ws_root / "web"
+    web_dir.mkdir(parents=True)
+    (tmp_path / "repo" / ".git").mkdir(parents=True)
+    (ws_root / marker_name).write_text(marker_content, encoding="utf-8")
+
+    assert find_workspace_search_dirs(web_dir) == (web_dir, ws_root)
+
+
+@pytest.mark.parametrize(("vcs_marker", "is_file"), [(".git", False), (".git", True), (".hg", False), (".jj", False)])
+def test_find_workspace_search_dirs_stops_at_vcs_root(tmp_path: Path, vcs_marker: str, is_file: bool) -> None:
+    repo_root = tmp_path / "repo"
+    web_dir = repo_root / "src" / "web"
+    web_dir.mkdir(parents=True)
+    marker = repo_root / vcs_marker
+    if is_file:
+        marker.write_text("gitdir: ../.git/worktrees/repo\n", encoding="utf-8")
+    else:
+        marker.mkdir()
+
+    assert find_workspace_search_dirs(web_dir) == (web_dir, repo_root / "src", repo_root)
+
+
+def test_find_workspace_search_dirs_without_boundary_returns_only_root(tmp_path: Path) -> None:
+    (tmp_path / "node_modules").mkdir()
+    web_dir = tmp_path / "web"
+    web_dir.mkdir()
+
+    assert find_workspace_search_dirs(web_dir) == (web_dir,)
+    assert find_node_modules_dirs(web_dir) == ()
+
+
+@pytest.mark.parametrize("package_json_body", ["{not-json", '{"workspaces": []}', '{"workspaces": {"packages": []}}'])
+def test_find_workspace_search_dirs_ignores_invalid_or_empty_workspaces(tmp_path: Path, package_json_body: str) -> None:
+    repo_root = tmp_path / "repo"
+    ws_dir = repo_root / "js"
+    web_dir = ws_dir / "web"
+    web_dir.mkdir(parents=True)
+    (repo_root / ".git").mkdir()
+    (ws_dir / "package.json").write_text(package_json_body, encoding="utf-8")
+
+    assert find_workspace_search_dirs(web_dir) == (web_dir, ws_dir, repo_root)
+
+
+def test_find_node_modules_dirs_orders_nearest_first(tmp_path: Path) -> None:
+    ws_root = tmp_path / "src" / "js"
+    web_dir = ws_root / "web"
+    (ws_root / "node_modules").mkdir(parents=True)
+    (web_dir / "node_modules").mkdir(parents=True)
+    (ws_root / "package.json").write_text('{"workspaces": ["web"]}', encoding="utf-8")
+
+    assert find_node_modules_dirs(web_dir) == (web_dir / "node_modules", ws_root / "node_modules")

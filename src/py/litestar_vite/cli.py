@@ -30,6 +30,7 @@ from litestar_vite.exceptions import ViteExecutionError
 from litestar_vite.plugin import VitePlugin, set_environment
 from litestar_vite.scaffolding import TemplateContext, generate_project, get_available_templates
 from litestar_vite.scaffolding.templates import FrameworkType, get_template
+from litestar_vite.utils import find_node_modules_dirs
 
 if TYPE_CHECKING:
     from litestar import Litestar
@@ -278,7 +279,7 @@ def _prepare_and_build(config: ViteConfig, root_dir: Path, console: Any, app: "L
     if config.set_environment:
         set_environment(config=config, app=app)
 
-    if not (root_dir / "node_modules").exists():
+    if not find_node_modules_dirs(root_dir):
         console.print("[dim]Installing frontend dependencies (node_modules missing)...[/]")
         config.executor.install(root_dir)
 
@@ -1184,15 +1185,28 @@ def _format_local_install_hint(executor: "str | None", binary: str, *, package_n
             return f"npm install -D {package}"
 
 
-def _get_local_binary_cmd(root_dir: Path, binary: str) -> "list[str] | None":
-    """Resolve a locally installed project binary from ``node_modules/.bin``."""
-    bin_dir = root_dir / "node_modules" / ".bin"
+def _find_local_binary_in_bin_dir(bin_dir: Path, binary: str) -> "Path | None":
+    """Locate a platform executable for ``binary`` within a single ``.bin`` directory."""
     candidates = [bin_dir / binary]
     if os.name == "nt":
         candidates = [bin_dir / f"{binary}.cmd", bin_dir / f"{binary}.CMD", bin_dir / f"{binary}.exe", *candidates]
 
     for candidate in candidates:
         if candidate.exists():
+            return candidate
+
+    return None
+
+
+def _get_local_binary_cmd(root_dir: Path, binary: str) -> "list[str] | None":
+    """Resolve a locally installed project binary from ``node_modules/.bin``.
+
+    Searches ``root_dir`` and workspace ancestor ``node_modules/.bin`` directories
+    up to the nearest workspace or VCS root so workspace-hoisted binaries resolve.
+    """
+    for node_modules_dir in find_node_modules_dirs(root_dir):
+        candidate = _find_local_binary_in_bin_dir(node_modules_dir / ".bin", binary)
+        if candidate is not None:
             return [str(candidate)]
 
     return None
@@ -1218,11 +1232,25 @@ def _is_direct_js_cli(candidate: Path) -> bool:
 
 
 def _get_local_js_cli_cmd(root_dir: Path, binary: str) -> "list[str] | None":
-    """Resolve a local binary only when it points at a direct JS CLI file."""
-    bin_dir = root_dir / "node_modules" / ".bin"
-    for candidate in (bin_dir / binary, bin_dir / f"{binary}.js", bin_dir / f"{binary}.mjs", bin_dir / f"{binary}.cjs"):
-        if candidate.exists() and _is_direct_js_cli(candidate):
-            return [str(candidate)]
+    """Resolve a local binary only when it points at a direct JS CLI file.
+
+    Searches ``root_dir`` and workspace ancestor ``node_modules/.bin`` directories
+    up to the nearest workspace or VCS root so workspace-hoisted binaries resolve.
+    Stops at the first ``.bin`` directory containing ``binary`` so a non-JS shim
+    in a child package never silently dispatches to a different parent binary.
+    """
+    for node_modules_dir in find_node_modules_dirs(root_dir):
+        bin_dir = node_modules_dir / ".bin"
+        for candidate in (
+            bin_dir / binary,
+            bin_dir / f"{binary}.js",
+            bin_dir / f"{binary}.mjs",
+            bin_dir / f"{binary}.cjs",
+        ):
+            if candidate.exists() and _is_direct_js_cli(candidate):
+                return [str(candidate)]
+        if _find_local_binary_in_bin_dir(bin_dir, binary) is not None:
+            return None
     return None
 
 
@@ -1231,10 +1259,11 @@ def _resolve_js_cli(
 ) -> "list[str] | None":
     """Resolve a locally installed JS CLI command, honoring the configured executor.
 
-    Resolves ``node_modules/.bin/<binary>`` without falling back to unpinned
-    package runners. When the resolved binary is a direct JS CLI and the
-    executor is ``bun`` or ``deno``, the runtime is prepended explicitly so the
-    shebang does not require ``node`` on PATH.
+    Resolves ``node_modules/.bin/<binary>`` across ``root_dir`` and hoisted
+    workspace ancestors without falling back to unpinned package runners. When
+    the resolved binary is a direct JS CLI and the executor is ``bun`` or
+    ``deno``, the runtime is prepended explicitly so the shebang does not
+    require ``node`` on PATH.
 
     Returns:
         A command list suitable for subprocess.run, or None if unavailable.
