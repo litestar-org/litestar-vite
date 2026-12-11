@@ -636,3 +636,42 @@ def test_doctor_reports_tauri_mismatch_without_fixing_config(doctor: ViteDoctor,
     assert "build.devUrl" in issue.message
     assert not issue.auto_fixable
     assert config_file.read_text() == contents
+
+
+@pytest.mark.parametrize(
+    ("marker_name", "marker_content"),
+    [("package.json", '{"workspaces": ["web"]}'), ("pnpm-workspace.yaml", "packages:\n  - web\n")],
+)
+def test_doctor_accepts_workspace_hoisted_node_modules(
+    doctor: ViteDoctor, tmp_path: Path, marker_name: str, marker_content: str
+) -> None:
+    ws_root = tmp_path / "src" / "js"
+    web_dir = ws_root / "web"
+    web_dir.mkdir(parents=True)
+    (ws_root / marker_name).write_text(marker_content, encoding="utf-8")
+    _prepare_node_modules(ws_root)
+
+    doctor.config.paths.root = web_dir
+    doctor._check_node_modules()
+    doctor._check_dist_files()
+    doctor._check_typegen_package_dependencies()
+
+    assert doctor.issues == []
+
+
+def test_doctor_ignores_unrelated_parent_node_modules_without_workspace_boundary(
+    doctor: ViteDoctor, tmp_path: Path
+) -> None:
+    _prepare_node_modules(tmp_path)
+    web_dir = tmp_path / "web"
+    web_dir.mkdir()
+
+    doctor.config.paths.root = web_dir
+    doctor._check_node_modules()
+    doctor._check_dist_files()
+    doctor._check_typegen_package_dependencies()
+
+    checks = {issue.check for issue in doctor.issues}
+    assert "Node Modules Missing" in checks
+    assert "Plugin Dist Missing" in checks
+    assert "TypeGen Package Dependency" in checks

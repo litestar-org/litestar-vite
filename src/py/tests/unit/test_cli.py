@@ -21,8 +21,11 @@ from litestar_vite.cli import (
     _format_command,
     _format_local_install_hint,
     _generate_schema_and_routes,
+    _get_local_binary_cmd,
+    _get_local_js_cli_cmd,
     _invoke_typegen_cli,
     _parse_storage_options,
+    _prepare_and_build,
     _print_recommended_config,
     _prompt_for_options,
     _redact_storage_url,
@@ -1595,3 +1598,121 @@ def test_cli_print_recommended_config_tanstack_includes_extra_commands(capsys: p
     assert "extra_commands" in output
     assert "tsr" in output
     assert "@tanstack/router-cli" in output
+
+
+@pytest.mark.parametrize(
+    ("marker_name", "marker_content"),
+    [
+        ("package.json", '{"name": "ws", "workspaces": ["web", "templates"]}'),
+        ("package.json", '{"name": "ws", "workspaces": {"packages": ["web"]}}'),
+        ("pnpm-workspace.yaml", "packages:\n  - web\n"),
+        ("deno.json", '{"workspace": ["./web"]}'),
+    ],
+)
+@pytest.mark.parametrize(
+    ("executor", "expected_prefix"),
+    [("node", []), ("pnpm", []), ("yarn", []), (None, []), ("bun", ["bun", "run"]), ("deno", ["deno", "run", "-A"])],
+)
+def test_cli_resolve_js_cli_finds_workspace_hoisted_binary(
+    tmp_path: Path, marker_name: str, marker_content: str, executor: str | None, expected_prefix: list[str]
+) -> None:
+    ws_root = tmp_path / "src" / "js"
+    web_dir = ws_root / "web"
+    web_dir.mkdir(parents=True)
+    (ws_root / marker_name).write_text(marker_content, encoding="utf-8")
+    hoisted_bin = _make_local_bin(ws_root, "litestar-vite-typegen")
+
+    assert _get_local_binary_cmd(web_dir, "litestar-vite-typegen") == [str(hoisted_bin)]
+    assert _get_local_js_cli_cmd(web_dir, "litestar-vite-typegen") == [str(hoisted_bin)]
+    assert _resolve_js_cli(web_dir, executor, "litestar-vite-typegen") == [*expected_prefix, str(hoisted_bin)]
+
+
+def test_cli_resolve_js_cli_prefers_package_local_binary_over_hoisted(tmp_path: Path) -> None:
+    ws_root = tmp_path / "src" / "js"
+    web_dir = ws_root / "web"
+    web_dir.mkdir(parents=True)
+    (ws_root / "package.json").write_text('{"workspaces": ["web"]}', encoding="utf-8")
+    _make_local_bin(ws_root, "litestar-vite-typegen")
+    local_bin = _make_local_bin(web_dir, "litestar-vite-typegen")
+
+    assert _resolve_js_cli(web_dir, "node", "litestar-vite-typegen") == [str(local_bin)]
+    assert _resolve_js_cli(web_dir, "bun", "litestar-vite-typegen") == ["bun", "run", str(local_bin)]
+
+
+@pytest.mark.parametrize("executor", ["bun", "deno"])
+def test_cli_resolve_js_cli_does_not_cross_levels_when_local_bin_is_shell_shim(tmp_path: Path, executor: str) -> None:
+    ws_root = tmp_path / "src" / "js"
+    web_dir = ws_root / "web"
+    web_dir.mkdir(parents=True)
+    (ws_root / "package.json").write_text('{"workspaces": ["web"]}', encoding="utf-8")
+    _make_local_bin(ws_root, "tool")
+    local_shim = web_dir / "node_modules" / ".bin" / "tool"
+    local_shim.parent.mkdir(parents=True, exist_ok=True)
+    local_shim.write_text('#!/bin/sh\nexec node ../tool/bin.js "$@"\n', encoding="utf-8")
+
+    assert _resolve_js_cli(web_dir, executor, "tool") is None
+
+
+def test_cli_resolve_js_cli_stops_at_workspace_boundary(tmp_path: Path) -> None:
+    _make_local_bin(tmp_path, "litestar-vite-typegen")
+    ws_root = tmp_path / "workspace"
+    web_dir = ws_root / "web"
+    web_dir.mkdir(parents=True)
+    (ws_root / "package.json").write_text('{"workspaces": ["web"]}', encoding="utf-8")
+
+    assert _resolve_js_cli(web_dir, "node", "litestar-vite-typegen") is None
+    assert _resolve_js_cli(web_dir, "bun", "litestar-vite-typegen") is None
+
+
+def test_cli_resolve_js_cli_ignores_unrelated_parent_without_boundary(tmp_path: Path) -> None:
+    _make_local_bin(tmp_path, "litestar-vite-typegen")
+    web_dir = tmp_path / "web"
+    web_dir.mkdir(parents=True)
+
+    assert _resolve_js_cli(web_dir, "node", "litestar-vite-typegen") is None
+
+
+def test_cli_invoke_typegen_and_extra_commands_use_workspace_hoisted_binaries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ws_root = tmp_path / "src" / "js"
+    web_dir = ws_root / "web"
+    web_dir.mkdir(parents=True)
+    (ws_root / "package.json").write_text('{"workspaces": ["web"]}', encoding="utf-8")
+    typegen_bin = _make_local_bin(ws_root, "litestar-vite-typegen")
+    tsr_bin = _make_local_bin(ws_root, "tsr")
+
+    config = ViteConfig(
+        paths=PathConfig(root=web_dir),
+        runtime=RuntimeConfig(executor="bun"),
+        types=TypeGenConfig(extra_commands=[["tsr", "generate"]]),
+    )
+    run = Mock(return_value=Mock(returncode=0))
+    monkeypatch.setattr("litestar_vite.cli.subprocess.run", run)
+
+    assert _run_extra_commands(config, verbose=False) is True
+    _invoke_typegen_cli(config, verbose=False)
+
+    assert run.call_count == 2
+    assert run.call_args_list[0].args[0] == ["bun", "run", str(tsr_bin), "generate"]
+    assert run.call_args_list[0].kwargs["cwd"] == web_dir
+    assert run.call_args_list[1].args[0] == ["bun", "run", str(typegen_bin)]
+    assert run.call_args_list[1].kwargs["cwd"] == web_dir
+
+
+def test_cli_prepare_and_build_skips_install_when_workspace_node_modules_hoisted(tmp_path: Path) -> None:
+    ws_root = tmp_path / "src" / "js"
+    web_dir = ws_root / "web"
+    web_dir.mkdir(parents=True)
+    (ws_root / "package.json").write_text('{"workspaces": ["web"]}', encoding="utf-8")
+    (ws_root / "node_modules").mkdir()
+
+    fake_executor = FakeExecutor()
+    config = ViteConfig(paths=PathConfig(root=web_dir), runtime=RuntimeConfig(set_environment=False), types=False)
+    config._executor_instance = fake_executor
+
+    _prepare_and_build(config, web_dir, Mock(), None, verbose=False)
+
+    assert fake_executor.installs == []
+    assert len(fake_executor.executes) == 1
+    assert fake_executor.executes[0][1] == web_dir

@@ -21,6 +21,7 @@ from rich.table import Table
 
 from litestar_vite.config import ExternalDevServer, TypeGenConfig, detect_runtime_marker
 from litestar_vite.config._tauri import resolve_tauri_target  # pyright: ignore[reportPrivateUsage]
+from litestar_vite.utils import find_node_modules_dirs
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -971,14 +972,17 @@ class ViteDoctor:
         return
 
     def _check_dist_files(self) -> None:
-        """Verify JS plugin dist files exist."""
+        """Verify JS plugin dist files exist in local or hoisted workspace ``node_modules``."""
         root = self.config.root_dir or Path.cwd()
-        pkg_paths = [
-            root / "node_modules" / "@litestar" / "vite-plugin" / "dist",
-            root / "node_modules" / "litestar-vite-plugin" / "dist",
-        ]
-
-        dist_path = next((p for p in pkg_paths if p.exists()), None)
+        dist_path: Path | None = None
+        for node_modules_dir in find_node_modules_dirs(root):
+            pkg_paths = (
+                node_modules_dir / "@litestar" / "vite-plugin" / "dist",
+                node_modules_dir / "litestar-vite-plugin" / "dist",
+            )
+            dist_path = next((p for p in pkg_paths if p.exists()), None)
+            if dist_path is not None:
+                break
 
         if dist_path is None:
             self.issues.append(
@@ -1007,11 +1011,11 @@ class ViteDoctor:
             )
 
     def _check_node_modules(self) -> None:
-        """Check if node_modules directory exists."""
+        """Check if a local or workspace-hoisted ``node_modules`` directory exists."""
         root = self.config.root_dir or Path.cwd()
-        node_modules = root / "node_modules"
+        node_modules_dirs = find_node_modules_dirs(root)
 
-        if not node_modules.exists():
+        if not node_modules_dirs:
             self.issues.append(
                 DoctorIssue(
                     check="Node Modules Missing",
@@ -1033,8 +1037,11 @@ class ViteDoctor:
             return
 
         root = self.config.root_dir or Path.cwd()
-        hey_api_package = root / "node_modules" / "@hey-api" / "openapi-ts" / "package.json"
-        if not hey_api_package.exists():
+        has_hey_api = any(
+            (node_modules_dir / "@hey-api" / "openapi-ts" / "package.json").exists()
+            for node_modules_dir in find_node_modules_dirs(root)
+        )
+        if not has_hey_api:
             self.issues.append(
                 DoctorIssue(
                     check="TypeGen Package Dependency",
