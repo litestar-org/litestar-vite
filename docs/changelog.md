@@ -2,6 +2,12 @@
 
 Notable changes to this project are documented in this file.
 
+## 0.36.1 - 2026-12-11
+
+### Fixed
+
+- Resolved workspace-hoisted `node_modules` and `.bin` executables across `_resolve_js_cli()`, `_get_local_binary_cmd()`, `_get_local_js_cli_cmd()`, `_prepare_and_build()`, and `ViteDoctor` (`_check_node_modules()`, `_check_dist_files()`, `_check_typegen_package_dependencies()`) using `find_workspace_search_dirs()` and `find_node_modules_dirs()`, stopping at the nearest workspace root (`package.json` `workspaces`, `pnpm-workspace.yaml`, or `deno.json` `workspace`) or VCS root while preserving `bun` and `deno` direct-JS runtime prefixing. ([#436](https://github.com/litestar-org/litestar-vite/issues/436))
+
 ## 0.36.0 - 2026-12-08
 
 ### Added
