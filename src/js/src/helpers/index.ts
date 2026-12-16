@@ -51,6 +51,7 @@ export {
   type ChannelsStreamOptions,
   type RealtimeChannelShape,
   type TypedChannelOptions,
+  type TypedChannelsConfig,
 } from "./channels.js"
 // HTMX utilities
 export { addDirective, registerHtmxExtension, setDebug as setHtmxDebug, swapJson, type HtmxExtensionOptions } from "./htmx.js"

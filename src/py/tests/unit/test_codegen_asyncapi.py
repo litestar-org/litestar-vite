@@ -716,3 +716,95 @@ def test_opted_in_hidden_websocket_route_preserves_asyncapi_channel_key() -> Non
     assert rows["private_ws"]["openapi"] is False
     assert rows["private_ws"]["protocol"] == "websocket"
     assert rows["private_ws"]["channel_key"] == "ws__private"
+
+
+def test_normalize_asyncapi_document_defaults_to_310_and_rewrites_channel_pointers() -> None:
+    """Missing asyncapi defaults to 3.1.0, escapes special message tokens, and rewrites channel payload refs."""
+    raw_doc: dict[str, Any] = {
+        "info": {"title": "Pointer Rewrite", "version": "1.0.0"},
+        "channels": {
+            "/ws/requests": {
+                "address": "/ws/requests",
+                "bindings": {"ws": {}},
+                "messages": {
+                    "chat/req": {"payload": {"type": "string"}},
+                    "mirrored": {"payload": {"$ref": "#/channels/~1ws~1requests/messages/chat~1req/payload"}},
+                },
+            }
+        },
+        "operations": {
+            "recvReq": {
+                "action": "receive",
+                "channel": {"$ref": "#/channels/~1ws~1requests"},
+                "messages": [{"$ref": "#/channels/~1ws~1requests/messages/chat~1req"}],
+            }
+        },
+        "components": {
+            "replies": {
+                "DefaultReply": {
+                    "channel": {"$ref": "#/channels/~1ws~1requests"},
+                    "messages": [{"$ref": "#/channels/~1ws~1requests/messages/chat~1req"}],
+                }
+            }
+        },
+    }
+
+    normalized = normalize_asyncapi_document(raw_doc)
+    assert normalized["asyncapi"] == "3.1.0"
+    assert normalized["operations"]["recvReq"]["messages"][0]["$ref"] == "#/channels/ws__requests/messages/chat~1req"
+    assert (
+        normalized["channels"]["ws__requests"]["messages"]["mirrored"]["payload"]["$ref"]
+        == "#/channels/ws__requests/messages/chat~1req/payload"
+    )
+    assert normalized["components"]["replies"]["DefaultReply"]["channel"]["$ref"] == "#/channels/ws__requests"
+    assert (
+        normalized["components"]["replies"]["DefaultReply"]["messages"][0]["$ref"]
+        == "#/channels/ws__requests/messages/chat~1req"
+    )
+
+
+@pytest.mark.parametrize("route_variant", ["media_type", "union_return"])
+def test_missing_asyncapi_plugin_warns_for_sse_media_type_and_union_return(tmp_path: Path, route_variant: str) -> None:
+    """Stale invalidation detects SSE routes declared via media_type or ServerSentEvent unions."""
+    if route_variant == "media_type":
+
+        @get("/sse/media", media_type="text/event-stream", sync_to_thread=False)
+        def sse_handler() -> str:
+            return ""
+
+    else:
+
+        @get("/sse/union", sync_to_thread=False)
+        def sse_handler() -> ServerSentEvent | None:
+            return None
+
+    config = ViteConfig(types=TypeGenConfig(output=tmp_path, generate_channels=True))
+    app = Litestar(route_handlers=[sse_handler], openapi_config=None)
+    with pytest.warns(UserWarning, match="registered AsyncAPIPlugin"):
+        export_integration_assets(app=app, config=config)
+
+
+def test_export_asyncapi_uses_app_type_encoders_when_serializer_omitted(tmp_path: Path) -> None:
+    """Direct export_asyncapi calls inherit app.type_encoders when no custom serializer is passed."""
+
+    class _CustomToken:
+        def __init__(self, value: str) -> None:
+            self.value = value
+
+    plugin = AsyncAPIPlugin(
+        doc={
+            "asyncapi": "3.1.0",
+            "info": {"title": "Custom Encoder", "version": "1.0.0"},
+            "channels": {
+                "ws_custom": {"address": "/ws/custom", "bindings": {"ws": {}}, "x-custom": _CustomToken("encoded-ok")}
+            },
+        }
+    )
+    app = Litestar(plugins=[plugin], type_encoders={_CustomToken: lambda token: token.value})
+    types_config = TypeGenConfig(output=tmp_path / "sdk")
+    result = ExportResult()
+
+    export_asyncapi(app=app, types_config=types_config, result=result)
+
+    written = msgspec.json.decode((tmp_path / "sdk" / "asyncapi.json").read_bytes())
+    assert written["channels"]["ws__custom"]["x-custom"] == "encoded-ok"

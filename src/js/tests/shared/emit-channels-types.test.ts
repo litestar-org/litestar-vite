@@ -582,4 +582,193 @@ describe("emitChannelsTypes", () => {
     const outputB = generateChannelsTs(docB)
     expect(outputA).toBe(outputB)
   })
+
+  it("handles Draft07 nullable type arrays, tuples, const, MultiFormatSchema, and boolean schemas", () => {
+    const doc = {
+      asyncapi: "3.1.0",
+      channels: {
+        ws_draft07: {
+          address: "/ws/draft07",
+          bindings: { ws: {} },
+          messages: {
+            inMsg: {
+              payload: {
+                schemaFormat: "application/schema+json;version=draft-07",
+                schema: { $ref: "#/components/schemas/Draft07Payload" },
+              },
+            },
+            outMsg: {
+              payload: {
+                schemaFormat: "application/vnd.apache.avro;version=1.9.0",
+                schema: "record AvroMsg { string id; }",
+              },
+            },
+            neverMsg: {
+              payload: false,
+            },
+            anyMsg: {
+              payload: true,
+            },
+          },
+        },
+      },
+      operations: {
+        recv_in: {
+          action: "receive" as const,
+          channel: { $ref: "#/channels/ws_draft07" },
+          messages: [{ $ref: "#/channels/ws_draft07/messages/inMsg" }],
+        },
+        send_out: {
+          action: "send" as const,
+          channel: { $ref: "#/channels/ws_draft07" },
+          messages: [{ $ref: "#/channels/ws_draft07/messages/outMsg" }, { $ref: "#/channels/ws_draft07/messages/neverMsg" }],
+        },
+      },
+      components: {
+        schemas: {
+          Draft07Payload: {
+            schemaFormat: "application/schema+json;version=draft-07",
+            schema: {
+              type: "object",
+              properties: {
+                opt_str: { type: ["string", "null"] },
+                opt_obj: {
+                  type: ["object", "null"],
+                  properties: { active: { type: "boolean" } },
+                  required: ["active"],
+                },
+                opt_arr: { type: ["array", "null"], items: { type: "integer" } },
+                fixed_pair: {
+                  type: "array",
+                  items: [{ type: "string" }, { type: "integer" }],
+                  minItems: 2,
+                  maxItems: 2,
+                },
+                strict_pair: {
+                  type: "array",
+                  items: [{ type: "boolean" }, { type: "string" }],
+                  additionalItems: false,
+                },
+                rest_tuple: {
+                  type: "array",
+                  items: [{ type: "string" }],
+                  additionalItems: { type: "number" },
+                },
+                open_tuple: {
+                  type: "array",
+                  items: [{ type: "string" }],
+                  additionalItems: true,
+                },
+                kind: { const: "event" },
+                empty_closed: { type: "object", additionalProperties: false },
+                allow_any: true,
+                allow_none: false,
+              },
+              required: ["opt_str", "fixed_pair", "strict_pair", "rest_tuple", "open_tuple", "kind", "empty_closed", "allow_any", "allow_none"],
+            },
+          },
+          NullableRecord: {
+            type: ["object", "null"],
+            properties: {
+              id: { type: "string" },
+            },
+            required: ["id"],
+          },
+          BooleanTrue: true,
+          BooleanFalse: false,
+        },
+      },
+    }
+
+    const content = generateChannelsTs(doc)
+
+    expect(content).toContain("export interface Draft07Payload {")
+    expect(content).toContain("opt_str: string | null;")
+    expect(content).toContain("opt_obj?: {\n    active: boolean;\n  } | null;")
+    expect(content).toContain("opt_arr?: (number)[] | null;")
+    expect(content).toContain("fixed_pair: [string, number];")
+    expect(content).toContain("strict_pair: [boolean, string];")
+    expect(content).toContain("rest_tuple: [string, ...(number)[]];")
+    expect(content).toContain("open_tuple: [string, ...unknown[]];")
+    expect(content).toContain('kind: "event";')
+    expect(content).toContain("empty_closed: Record<string, never>;")
+    expect(content).toContain("allow_any: unknown;")
+    expect(content).toContain("allow_none: never;")
+    expect(content).toContain("export type NullableRecord = {\n  id: string;\n} | null;")
+    expect(content).toContain("export type BooleanTrue = unknown;")
+    expect(content).toContain("export type BooleanFalse = never;")
+    expect(content).toContain("send: Draft07Payload;")
+    expect(content).toContain("receive: never | unknown;")
+  })
+
+  it("resolves op.reply same-channel, cross-channel, component replies, and JSON-Pointer escaped refs", () => {
+    const doc = {
+      asyncapi: "3.1.0",
+      channels: {
+        ws_rpc: {
+          address: "/ws/rpc",
+          bindings: { ws: {} },
+          messages: {
+            "req/v1": { payload: { $ref: "#/components/schemas/Rpc~1Request" } },
+            "ack~ok": { $ref: "#/components/messages/AckMessage" },
+          },
+        },
+        ws_results: {
+          address: "/ws/results",
+          bindings: { ws: {} },
+          messages: {
+            "res/v1": { payload: { type: "number" } },
+          },
+        },
+      },
+      operations: {
+        rpc_call: {
+          action: "receive" as const,
+          channel: { $ref: "#/channels/ws_rpc" },
+          messages: [{ $ref: "#/channels/ws_rpc/messages/req~1v1" }],
+          reply: {
+            messages: [{ $ref: "#/channels/ws_rpc/messages/ack~0ok" }],
+          },
+        },
+        rpc_async_call: {
+          action: "receive" as const,
+          channel: { $ref: "#/channels/ws_rpc" },
+          messages: [{ $ref: "#/channels/ws_rpc/messages/req%2Fv1" }],
+          reply: {
+            $ref: "#/components/replies/AsyncResultReply",
+          },
+        },
+      },
+      components: {
+        schemas: {
+          "Rpc/Request": {
+            type: "object",
+            properties: { method: { type: "string" } },
+            required: ["method"],
+          },
+        },
+        messages: {
+          AckMessage: {
+            payload: { type: "boolean" },
+          },
+        },
+        replies: {
+          AsyncResultReply: {
+            channel: { $ref: "#/channels/ws_results" },
+            messages: [{ $ref: "#/channels/ws_results/messages/res~1v1" }],
+          },
+        },
+      },
+    }
+
+    const content = generateChannelsTs(doc)
+
+    expect(content).toContain("export interface Rpc_Request {")
+    expect(content).toContain(
+      '"ws_rpc": {\n    address: "/ws/rpc";\n    protocol: "websocket";\n    params: Record<string, never>;\n    send: Rpc_Request;\n    receive: boolean;\n  };',
+    )
+    expect(content).toContain(
+      '"ws_results": {\n    address: "/ws/results";\n    protocol: "websocket";\n    params: Record<string, never>;\n    send: never;\n    receive: number;\n  };',
+    )
+  })
 })

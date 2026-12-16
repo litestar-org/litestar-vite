@@ -10,6 +10,7 @@ from typing import Any, cast
 
 __all__ = (
     "escape_json_for_html",
+    "extract_asset_crossorigin_modes",
     "inject_head_html",
     "inject_head_script",
     "inject_inertia_ssr_tags",
@@ -28,6 +29,93 @@ _BODY_END_PATTERN = re.compile(r"</body\s*>", re.IGNORECASE)
 _HTML_END_PATTERN = re.compile(r"</html\s*>", re.IGNORECASE)
 _SCRIPT_SRC_PATTERN = re.compile(r'(<script[^>]*\s+src\s*=\s*["\'])([^"\']+)(["\'][^>]*>)', re.IGNORECASE)
 _LINK_HREF_PATTERN = re.compile(r'(<link[^>]*\s+href\s*=\s*["\'])([^"\']+)(["\'][^>]*>)', re.IGNORECASE)
+_CROSSORIGIN_ATTR_PATTERN = re.compile(r"\bcrossorigin(?:\s*=|\s|>|/|$)", re.IGNORECASE)
+
+
+def _normalize_crossorigin_value(value: str | None) -> str:
+    """Normalize a present HTML ``crossorigin`` attribute value per the HTML CORS settings spec.
+
+    Returns:
+        ``"use-credentials"`` for that keyword (case-insensitive), otherwise ``"anonymous"``.
+    """
+    if isinstance(value, str) and value.lower() == "use-credentials":
+        return "use-credentials"
+    return "anonymous"
+
+
+class _AssetCrossoriginParser(HTMLParser):
+    """Extract stylesheet and module ``crossorigin`` modes from rendered HTML."""
+
+    def __init__(self, html: str) -> None:
+        super().__init__(convert_charrefs=True)
+        self.stylesheets: dict[str, str | None] = {}
+        self.scripts: dict[str, str | None] = {}
+        self._template_depth = 0
+        self.feed(html)
+        self.close()
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        lower_tag = tag.lower()
+        if lower_tag == "template":
+            self._template_depth += 1
+            return
+        if self._template_depth > 0 or lower_tag not in {"link", "script"}:
+            return
+
+        attr_map: dict[str, str | None] = {}
+        for name, value in attrs:
+            key = name.lower()
+            if key not in attr_map:
+                attr_map[key] = value
+
+        has_crossorigin = "crossorigin" in attr_map
+        mode = _normalize_crossorigin_value(attr_map["crossorigin"]) if has_crossorigin else None
+
+        if lower_tag == "link":
+            rel_val = attr_map.get("rel")
+            href_val = attr_map.get("href")
+            if not isinstance(rel_val, str) or not isinstance(href_val, str):
+                return
+            href = href_val.strip()
+            if not href:
+                return
+            rel_tokens = {token.lower() for token in rel_val.split()}
+            if "stylesheet" in rel_tokens:
+                self.stylesheets.setdefault(href, mode)
+            if "modulepreload" in rel_tokens and has_crossorigin:
+                self.scripts.setdefault(href, mode)
+        else:
+            type_val = attr_map.get("type")
+            src_val = attr_map.get("src")
+            if (
+                isinstance(type_val, str)
+                and type_val.strip().lower() == "module"
+                and isinstance(src_val, str)
+                and has_crossorigin
+            ):
+                src = src_val.strip()
+                if src:
+                    self.scripts.setdefault(src, mode)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() == "template" and self._template_depth > 0:
+            self._template_depth -= 1
+
+
+def extract_asset_crossorigin_modes(html: str) -> tuple[dict[str, str | None], dict[str, str | None]]:
+    """Parse stylesheet and module script ``crossorigin`` modes from HTML.
+
+    Args:
+        html: Rendered HTML document string.
+
+    Returns:
+        Tuple of ``(stylesheets, scripts)`` mappings from asset URL to normalized
+        ``crossorigin`` mode (``"anonymous"``, ``"use-credentials"``, or ``None``).
+    """
+    if not html:
+        return {}, {}
+    parser = _AssetCrossoriginParser(html)
+    return parser.stylesheets, parser.scripts
 
 
 @lru_cache(maxsize=128)
@@ -705,7 +793,9 @@ def transform_asset_urls(
             extra_attrs = ""
             integrity = entry.get("integrity")
             if isinstance(integrity, str) and integrity and "integrity=" not in prefix and "integrity=" not in suffix:
-                extra_attrs += f' integrity="{_escape_attr(integrity)}" crossorigin="anonymous"'
+                extra_attrs += f' integrity="{_escape_attr(integrity)}"'
+                if not (_CROSSORIGIN_ATTR_PATTERN.search(prefix) or _CROSSORIGIN_ATTR_PATTERN.search(suffix)):
+                    extra_attrs += ' crossorigin="anonymous"'
             if nonce_attr and "nonce=" not in prefix and "nonce=" not in suffix:
                 extra_attrs += nonce_attr
             return companion + prefix + new_src + _inject_tag_attributes(suffix, extra_attrs)
@@ -729,7 +819,9 @@ def transform_asset_urls(
             extra_attrs = ""
             integrity = entry.get("integrity")
             if isinstance(integrity, str) and integrity and "integrity=" not in prefix and "integrity=" not in suffix:
-                extra_attrs += f' integrity="{_escape_attr(integrity)}" crossorigin="anonymous"'
+                extra_attrs += f' integrity="{_escape_attr(integrity)}"'
+                if not (_CROSSORIGIN_ATTR_PATTERN.search(prefix) or _CROSSORIGIN_ATTR_PATTERN.search(suffix)):
+                    extra_attrs += ' crossorigin="anonymous"'
             if nonce_attr and "nonce=" not in prefix and "nonce=" not in suffix:
                 extra_attrs += nonce_attr
             return prefix + new_href + _inject_tag_attributes(suffix, extra_attrs)

@@ -1,5 +1,5 @@
 /**
- * Generate strongly typed channel definitions from AsyncAPI 3.0 specification.
+ * Generate strongly typed channel definitions from AsyncAPI 3.x specifications.
  *
  * This module generates `channels.ts` which provides typed contracts for:
  * - WebSocket routes (@websocket, @websocket_listener)
@@ -12,6 +12,7 @@ import path from "node:path"
 import { writeIfChanged } from "./write-if-changed.js"
 
 interface AsyncAPIMessageDoc {
+  $ref?: string
   name?: string
   title?: string
   summary?: string
@@ -30,10 +31,17 @@ interface AsyncAPIChannelDoc {
   bindings?: Record<string, Record<string, unknown>>
 }
 
+interface AsyncAPIReplyDoc {
+  $ref?: string
+  channel?: { $ref?: string }
+  messages?: { $ref?: string }[]
+}
+
 interface AsyncAPIOperationDoc {
   action?: "send" | "receive"
   channel?: { $ref?: string }
   messages?: { $ref?: string }[]
+  reply?: AsyncAPIReplyDoc
 }
 
 interface AsyncAPIDoc {
@@ -47,6 +55,9 @@ interface AsyncAPIDoc {
   operations?: Record<string, AsyncAPIOperationDoc>
   components?: {
     schemas?: Record<string, any>
+    messages?: Record<string, AsyncAPIMessageDoc>
+    replies?: Record<string, AsyncAPIReplyDoc>
+    operationReplies?: Record<string, AsyncAPIReplyDoc>
   }
 }
 
@@ -161,63 +172,135 @@ function buildSchemaNameRegistry(schemas: Record<string, any>): Map<string, stri
   return registry
 }
 
-function jsonSchemaToTs(schema: any, indentLevel = 0, registry?: Map<string, string>): string {
-  if (!schema || typeof schema !== "object") return "unknown"
+function unescapeJsonPointerToken(token: string): string {
+  let decoded = token
+  try {
+    decoded = decodeURIComponent(token)
+  } catch {
+    decoded = token
+  }
+  return decoded.replace(/~1/g, "/").replace(/~0/g, "~")
+}
 
-  if (schema.$ref) {
-    const ref = String(schema.$ref)
+function isMultiFormatSchema(value: unknown): value is { schemaFormat: string; schema: unknown } {
+  return typeof value === "object" && value !== null && typeof (value as Record<string, unknown>).schemaFormat === "string" && "schema" in value
+}
+
+function isJsonSchemaFormat(schemaFormat: string): boolean {
+  const lower = schemaFormat.toLowerCase()
+  return lower.includes("json") || lower.includes("asyncapi") || lower.includes("openapi")
+}
+
+function unwrapSchema(schema: any): { unwrapped: any; opaque: boolean } {
+  let current = schema
+  const seen = new Set<unknown>()
+  while (isMultiFormatSchema(current) && !seen.has(current)) {
+    seen.add(current)
+    if (!isJsonSchemaFormat(current.schemaFormat)) {
+      return { unwrapped: undefined, opaque: true }
+    }
+    current = current.schema
+  }
+  return { unwrapped: current, opaque: false }
+}
+
+function sortUnionMembers(members: Iterable<string>): string[] {
+  const unique = new Set<string>(members)
+  const hasNull = unique.delete("null")
+  const sorted = [...unique].toSorted()
+  if (hasNull) {
+    sorted.push("null")
+  }
+  return sorted
+}
+
+function jsonSchemaToTs(schema: any, indentLevel = 0, registry?: Map<string, string>): string {
+  const { unwrapped: current, opaque } = unwrapSchema(schema)
+  if (opaque) return "unknown"
+  if (current === true) return "unknown"
+  if (current === false) return "never"
+  if (!current || typeof current !== "object") return "unknown"
+
+  if (current.$ref) {
+    const ref = String(current.$ref)
     const rawName = ref.replace(/^#\/(components\/schemas|\$defs|definitions)\//, "")
-    const resolved = registry?.get(rawName)
+    const resolved = registry?.get(rawName) ?? registry?.get(unescapeJsonPointerToken(rawName))
     if (!resolved) {
       throw new Error(`Unresolved AsyncAPI $ref: ${ref}`)
     }
     return resolved
   }
 
-  if (schema.enum && Array.isArray(schema.enum)) {
-    return schema.enum.map((v: any) => JSON.stringify(v)).join(" | ") || "never"
+  if ("const" in current) {
+    return JSON.stringify(current.const) ?? "unknown"
   }
 
-  if (schema.anyOf && Array.isArray(schema.anyOf)) {
-    return schema.anyOf
+  if (current.enum && Array.isArray(current.enum)) {
+    return current.enum.map((v: any) => JSON.stringify(v)).join(" | ") || "never"
+  }
+
+  if (current.anyOf && Array.isArray(current.anyOf)) {
+    return current.anyOf
       .map((s: any) => `(${jsonSchemaToTs(s, indentLevel, registry)})`)
       .toSorted()
       .join(" | ")
   }
 
-  if (schema.oneOf && Array.isArray(schema.oneOf)) {
-    return schema.oneOf
+  if (current.oneOf && Array.isArray(current.oneOf)) {
+    return current.oneOf
       .map((s: any) => `(${jsonSchemaToTs(s, indentLevel, registry)})`)
       .toSorted()
       .join(" | ")
   }
 
-  if (schema.allOf && Array.isArray(schema.allOf)) {
-    return schema.allOf
+  if (current.allOf && Array.isArray(current.allOf)) {
+    return current.allOf
       .map((s: any) => `(${jsonSchemaToTs(s, indentLevel, registry)})`)
       .toSorted()
       .join(" & ")
   }
 
-  const type = schema.type
+  const type = current.type
+  if (Array.isArray(type)) {
+    if (type.length === 0) return "never"
+    const rendered = type.map((memberType: unknown) => jsonSchemaToTs({ ...current, type: memberType }, indentLevel, registry))
+    return sortUnionMembers(rendered).join(" | ")
+  }
+
   if (type === "string") return "string"
   if (type === "number" || type === "integer") return "number"
   if (type === "boolean") return "boolean"
   if (type === "null") return "null"
 
-  if (type === "array") {
-    const items = schema.items ? jsonSchemaToTs(schema.items, indentLevel, registry) : "unknown"
+  if (type === "array" || (!type && current.items !== undefined)) {
+    if (Array.isArray(current.items)) {
+      const tupleParts = current.items.map((item: any) => jsonSchemaToTs(item, indentLevel, registry))
+      const isFixedLength = current.additionalItems === false || (typeof current.maxItems === "number" && current.maxItems <= current.items.length)
+      if (!isFixedLength) {
+        if (current.additionalItems === undefined || current.additionalItems === true) {
+          tupleParts.push("...unknown[]")
+        } else {
+          const restTs = jsonSchemaToTs(current.additionalItems, indentLevel, registry)
+          tupleParts.push(`...(${restTs})[]`)
+        }
+      }
+      return `[${tupleParts.join(", ")}]`
+    }
+    const items = current.items !== undefined ? jsonSchemaToTs(current.items, indentLevel, registry) : "unknown"
     return `(${items})[]`
   }
 
-  if (type === "object" || schema.properties) {
-    const props = schema.properties || {}
-    const required = Array.isArray(schema.required) ? new Set(schema.required) : new Set()
+  if (type === "object" || current.properties) {
+    const props = current.properties || {}
+    const required = Array.isArray(current.required) ? new Set(current.required) : new Set()
     const propKeys = Object.keys(props).toSorted()
 
     if (propKeys.length === 0) {
-      if (schema.additionalProperties && typeof schema.additionalProperties === "object") {
-        return `Record<string, ${jsonSchemaToTs(schema.additionalProperties, indentLevel, registry)}>`
+      if (current.additionalProperties === false) {
+        return "Record<string, never>"
+      }
+      if (current.additionalProperties && typeof current.additionalProperties === "object") {
+        return `Record<string, ${jsonSchemaToTs(current.additionalProperties, indentLevel, registry)}>`
       }
       return "Record<string, unknown>"
     }
@@ -240,9 +323,16 @@ function renderComponentSchemas(schemas: Record<string, any>, registry: Map<stri
   const keys = Object.keys(schemas).toSorted()
 
   for (const name of keys) {
-    const schema = schemas[name]
+    const rawSchema = schemas[name]
+    const { unwrapped: schema, opaque } = unwrapSchema(rawSchema)
     const identifier = registry.get(name) ?? toTypeIdentifier(name)
-    if (schema.type === "object" && schema.properties && Object.keys(schema.properties).length > 0) {
+    const isPlainObject =
+      !opaque &&
+      schema !== null &&
+      typeof schema === "object" &&
+      (schema.type === "object" || (Array.isArray(schema.type) && schema.type.length === 1 && schema.type[0] === "object"))
+
+    if (isPlainObject && schema.properties && Object.keys(schema.properties).length > 0) {
       const required = Array.isArray(schema.required) ? new Set(schema.required) : new Set()
       const propLines = Object.keys(schema.properties)
         .toSorted()
@@ -253,21 +343,81 @@ function renderComponentSchemas(schemas: Record<string, any>, registry: Map<stri
         })
       lines.push(`export interface ${identifier} {\n${propLines.join("\n")}\n}`, "")
     } else {
-      lines.push(`export type ${identifier} = ${jsonSchemaToTs(schema, 0, registry)};`, "")
+      lines.push(`export type ${identifier} = ${jsonSchemaToTs(rawSchema, 0, registry)};`, "")
     }
   }
 
   return lines
 }
 
+function parseChannelRef(ref: string | undefined): string | null {
+  if (!ref || !ref.startsWith("#/channels/")) {
+    return null
+  }
+  return unescapeJsonPointerToken(ref.slice("#/channels/".length))
+}
+
+function parseChannelMessageRef(ref: string | undefined): { channelKey: string; messageKey: string } | null {
+  if (!ref || !ref.startsWith("#/channels/")) {
+    return null
+  }
+  const remainder = ref.slice("#/channels/".length)
+  const splitIdx = remainder.lastIndexOf("/messages/")
+  if (splitIdx === -1) {
+    return null
+  }
+  const rawChannel = remainder.slice(0, splitIdx)
+  const rawMessage = remainder.slice(splitIdx + "/messages/".length)
+  return {
+    channelKey: unescapeJsonPointerToken(rawChannel),
+    messageKey: unescapeJsonPointerToken(rawMessage),
+  }
+}
+
+function resolveReplyObject(reply: AsyncAPIReplyDoc | undefined, doc: AsyncAPIDoc): AsyncAPIReplyDoc | undefined {
+  if (!reply || typeof reply !== "object") {
+    return undefined
+  }
+  if (!reply.$ref) {
+    return reply
+  }
+  const ref = String(reply.$ref)
+  const match = ref.match(/^#\/components\/(operationReplies|replies)\/(.+)$/)
+  if (!match) {
+    return undefined
+  }
+  const section = match[1] === "operationReplies" ? doc.components?.operationReplies : doc.components?.replies
+  if (!section) {
+    return undefined
+  }
+  return section[match[2]] ?? section[unescapeJsonPointerToken(match[2])]
+}
+
+function resolveMessageObject(msg: AsyncAPIMessageDoc | undefined, doc: AsyncAPIDoc): AsyncAPIMessageDoc | undefined {
+  if (!msg || typeof msg !== "object") {
+    return undefined
+  }
+  if (!msg.$ref) {
+    return msg
+  }
+  const ref = String(msg.$ref)
+  const match = ref.match(/^#\/components\/messages\/(.+)$/)
+  if (!match || !doc.components?.messages) {
+    return undefined
+  }
+  return doc.components.messages[match[1]] ?? doc.components.messages[unescapeJsonPointerToken(match[1])]
+}
+
 /**
  * Resolve client-perspective send and receive message keys for a channel.
  *
- * Operations in AsyncAPI 3.0 use application-relative action semantics:
- * - `action: "receive"` means inbound to the server, which is client `send`.
- * - `action: "send"` means outbound from the server, which is client `receive`.
+ * Operations in AsyncAPI 3.x use application-relative action semantics:
+ * - `action: "receive"` means inbound to the server, which is client `send`;
+ *   its `reply` messages travel back to the client (`receive`).
+ * - `action: "send"` means outbound from the server, which is client `receive`;
+ *   its `reply` messages travel back to the server (`send`).
  *
- * Fallback behavior when no operation in `doc.operations` references this channel:
+ * Fallback behavior when no operation or reply in `doc.operations` references this channel:
  * - If `channel.messages` has exactly one entry:
  *   - If the channel has `bindings.http` (SSE, unidirectional server-to-client),
  *     that single key is assigned to `clientReceiveKeys`, while `clientSendKeys` remains empty.
@@ -277,29 +427,46 @@ function renderComponentSchemas(schemas: Record<string, any>, registry: Map<stri
  */
 function resolveChannelDirections(channelKey: string, doc: AsyncAPIDoc): { clientSendKeys: string[]; clientReceiveKeys: string[] } {
   const operations = Object.entries(doc.operations ?? {})
-  const targetChannelRef = `#/channels/${channelKey}`
-  const targetMessagePrefix = `#/channels/${channelKey}/messages/`
+  const sendKeySet = new Set<string>()
+  const receiveKeySet = new Set<string>()
+  let hasMatchedOp = false
 
-  const matchingOps = operations.filter(([, op]) => op.channel?.$ref === targetChannelRef)
-
-  if (matchingOps.length > 0) {
-    const sendKeySet = new Set<string>()
-    const receiveKeySet = new Set<string>()
-
-    for (const [, op] of matchingOps) {
-      const messageRefs = op.messages ?? []
-      for (const m of messageRefs) {
-        if (m.$ref && m.$ref.startsWith(targetMessagePrefix)) {
-          const msgKey = m.$ref.slice(targetMessagePrefix.length)
+  for (const [, op] of operations) {
+    const opChannelKey = parseChannelRef(op.channel?.$ref)
+    if (opChannelKey === channelKey) {
+      hasMatchedOp = true
+      for (const m of op.messages ?? []) {
+        const parsed = parseChannelMessageRef(m.$ref)
+        if (parsed && parsed.channelKey === channelKey) {
           if (op.action === "receive") {
-            sendKeySet.add(msgKey)
+            sendKeySet.add(parsed.messageKey)
           } else if (op.action === "send") {
-            receiveKeySet.add(msgKey)
+            receiveKeySet.add(parsed.messageKey)
           }
         }
       }
     }
 
+    const reply = resolveReplyObject(op.reply, doc)
+    if (reply) {
+      const replyChannelKey = parseChannelRef(reply.channel?.$ref) ?? opChannelKey
+      if (replyChannelKey === channelKey) {
+        hasMatchedOp = true
+        for (const m of reply.messages ?? []) {
+          const parsed = parseChannelMessageRef(m.$ref)
+          if (parsed && parsed.channelKey === channelKey) {
+            if (op.action === "receive") {
+              receiveKeySet.add(parsed.messageKey)
+            } else if (op.action === "send") {
+              sendKeySet.add(parsed.messageKey)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  if (hasMatchedOp) {
     return {
       clientSendKeys: [...sendKeySet].toSorted(),
       clientReceiveKeys: [...receiveKeySet].toSorted(),
@@ -332,7 +499,7 @@ function resolveChannelDirections(channelKey: string, doc: AsyncAPIDoc): { clien
 export function generateChannelsTs(doc: AsyncAPIDoc): string {
   const sections: string[] = [
     "/**",
-    " * Generated Realtime Channels and Message Types from AsyncAPI 3.0.",
+    " * Generated Realtime Channels and Message Types from AsyncAPI 3.x.",
     " *",
     " * DO NOT EDIT DIRECTLY. This file is automatically generated by litestar-vite.",
     " */",
@@ -369,7 +536,8 @@ export function generateChannelsTs(doc: AsyncAPIDoc): string {
     const payloadUnion = (messageKeys: string[]): string => {
       const renderedTypes = new Set<string>()
       for (const msgKey of messageKeys) {
-        const payload = channel.messages?.[msgKey]?.payload
+        const msg = resolveMessageObject(channel.messages?.[msgKey], doc)
+        const payload = msg?.payload
         if (payload !== undefined && payload !== null) {
           renderedTypes.add(jsonSchemaToTs(payload, 2, registry))
         }

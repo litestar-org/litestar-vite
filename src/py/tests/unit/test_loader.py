@@ -190,6 +190,98 @@ def test_render_preload_headers_returns_empty_in_dev_mode() -> None:
     assert loader.render_preload_headers("src/main.ts") == []
 
 
+@pytest.mark.parametrize(
+    ("html_doc", "expected_css_header", "expected_js_header"),
+    [
+        (
+            '<html><head><link rel="stylesheet" crossorigin href="/static/assets/main-def67890.css"></head></html>',
+            "</static/assets/main-def67890.css>; rel=preload; as=style; crossorigin",
+            "</static/assets/main-abc12345.js>; rel=modulepreload; as=script; crossorigin",
+        ),
+        (
+            '<html><head><link rel="stylesheet" crossorigin="anonymous" href="/static/assets/main-def67890.css"></head></html>',
+            "</static/assets/main-def67890.css>; rel=preload; as=style; crossorigin",
+            "</static/assets/main-abc12345.js>; rel=modulepreload; as=script; crossorigin",
+        ),
+        (
+            (
+                '<html><head><link rel="stylesheet" crossorigin="use-credentials" href="/static/assets/main-def67890.css">'
+                '<script type="module" crossorigin="use-credentials" src="/static/assets/main-abc12345.js"></script></head></html>'
+            ),
+            "</static/assets/main-def67890.css>; rel=preload; as=style; crossorigin=use-credentials",
+            "</static/assets/main-abc12345.js>; rel=modulepreload; as=script; crossorigin=use-credentials",
+        ),
+        (
+            '<html><head><link rel="stylesheet" crossorigin href="./assets/main-def67890.css"></head></html>',
+            "</static/assets/main-def67890.css>; rel=preload; as=style; crossorigin",
+            "</static/assets/main-abc12345.js>; rel=modulepreload; as=script; crossorigin",
+        ),
+        (
+            '<html><head><link rel="stylesheet" crossorigin href="https://cdn.example.com/static/assets/main-def67890.css"></head></html>',
+            "</static/assets/main-def67890.css>; rel=preload; as=style; crossorigin",
+            "</static/assets/main-abc12345.js>; rel=modulepreload; as=script; crossorigin",
+        ),
+        (
+            '<html><head><link rel="stylesheet" href="/static/assets/main-def67890.css"></head></html>',
+            "</static/assets/main-def67890.css>; rel=preload; as=style",
+            "</static/assets/main-abc12345.js>; rel=modulepreload; as=script; crossorigin",
+        ),
+    ],
+)
+def test_render_preload_headers_matches_served_html_crossorigin(
+    html_doc: str, expected_css_header: str, expected_js_header: str
+) -> None:
+    """Verify render_preload_headers aligns stylesheet and script crossorigin mode with served HTML."""
+    config = ViteConfig(paths=PathConfig(asset_url="/static/"), runtime=RuntimeConfig(dev_mode=False))
+    loader = ViteAssetLoader(config)
+    manifest = {
+        "index.html": {
+            "file": "assets/main-abc12345.js",
+            "src": "index.html",
+            "isEntry": True,
+            "css": ["assets/main-def67890.css"],
+        }
+    }
+
+    links = loader.render_preload_headers("index.html", manifest=manifest, html=html_doc)
+    assert expected_js_header in links
+    assert expected_css_header in links
+
+
+def test_render_preload_headers_adds_crossorigin_for_html_entries_and_sri() -> None:
+    """Verify Vite HTML entries and SRI CSS manifests emit crossorigin even without an HTML string."""
+    config = ViteConfig(paths=PathConfig(asset_url="/static/"), runtime=RuntimeConfig(dev_mode=False))
+    loader = ViteAssetLoader(config)
+
+    html_manifest = {
+        "index.html": {
+            "file": "assets/index-abc.js",
+            "src": "index.html",
+            "isEntry": True,
+            "css": ["assets/index-def.css"],
+            "imports": ["_vendor.js"],
+        },
+        "_vendor.js": {"file": "assets/vendor-111.js", "css": ["assets/vendor-222.css"]},
+    }
+    html_links = loader.render_preload_headers("index.html", manifest=html_manifest)
+    assert "</static/assets/index-def.css>; rel=preload; as=style; crossorigin" in html_links
+    assert "</static/assets/vendor-222.css>; rel=preload; as=style; crossorigin" in html_links
+
+    sri_manifest = {
+        "src/main.ts": {
+            "file": "assets/main-abc.js",
+            "isEntry": True,
+            "css": ["assets/main-def.css"],
+            "integrity": "sha384-main",
+        },
+        "src/main.css": {"file": "assets/main-def.css", "integrity": "sha384-css"},
+        "src/theme.css": {"file": "assets/theme-999.css", "isEntry": True, "integrity": "sha384-theme"},
+    }
+    sri_links = loader.render_preload_headers(manifest=sri_manifest)
+    assert "</static/assets/main-def.css>; rel=preload; as=style; crossorigin" in sri_links
+    assert "</static/assets/theme-999.css>; rel=preload; as=style; crossorigin" in sri_links
+
+
 def _extract_routes_json_literal(markup: str) -> str:
     """Extract the assigned JSON literal from render_routes script markup."""
     match = re.search(r"window\.Litestar\.routes = (.*);\n\}\)\(\);", markup, re.DOTALL)

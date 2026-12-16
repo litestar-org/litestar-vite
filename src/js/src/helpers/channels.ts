@@ -87,6 +87,11 @@ export interface ChannelMetadataEntry {
   protocol: "websocket" | "sse" | "channels"
 }
 
+export interface TypedChannelsConfig<TChannels extends { [K in keyof TChannels]: RealtimeChannelShape } = ChannelMap> {
+  basePath?: string
+  metadata?: Partial<Record<keyof TChannels & string, ChannelMetadataEntry>>
+}
+
 export interface TypedChannelOptions<TChannel extends RealtimeChannelShape> extends EventStreamConfig<TChannel["receive"], TChannel["send"]> {
   params?: TChannel["params"]
   basePath?: string
@@ -94,36 +99,85 @@ export interface TypedChannelOptions<TChannel extends RealtimeChannelShape> exte
   transformUrl?: (url: URL) => string | URL
 }
 
+const ABSOLUTE_URL_SCHEME_RE = /^[a-zA-Z][a-zA-Z\d+\-.]*:\/\//
+
+function isChannelMetadataEntry(value: unknown): value is ChannelMetadataEntry {
+  if (typeof value !== "object" || value === null) {
+    return false
+  }
+  const candidate = value as Record<string, unknown>
+  return typeof candidate.address === "string" && (candidate.protocol === "websocket" || candidate.protocol === "sse" || candidate.protocol === "channels")
+}
+
+function normalizeTypedChannelsDefaults<TChannels extends { [K in keyof TChannels]: RealtimeChannelShape }>(
+  defaults?: TypedChannelsConfig<TChannels> | Partial<Record<keyof TChannels & string, ChannelMetadataEntry>>,
+): TypedChannelsConfig<TChannels> {
+  if (!defaults || typeof defaults !== "object") {
+    return {}
+  }
+  const values = Object.values(defaults)
+  if (values.length > 0 && values.every((value) => isChannelMetadataEntry(value))) {
+    return {
+      metadata: defaults as Partial<Record<keyof TChannels & string, ChannelMetadataEntry>>,
+    }
+  }
+  return defaults as TypedChannelsConfig<TChannels>
+}
+
 function interpolateAddress(address: string, params?: Record<string, unknown>): string {
   if (!params || typeof params !== "object") {
     return address
   }
   return address.replace(/\{([^{}]+)\}/g, (_, key: string) => {
-    const val = params[key]
+    const paramName = key.split(":", 1)[0]
+    const val = params[key] ?? params[paramName]
     return val !== undefined ? encodeURIComponent(String(val)) : `{${key}}`
   })
+}
+
+function resolveChannelEndpoint(rawPath: string, basePath?: string): string {
+  if (ABSOLUTE_URL_SCHEME_RE.test(rawPath)) {
+    return rawPath
+  }
+  if (basePath && ABSOLUTE_URL_SCHEME_RE.test(basePath)) {
+    const base = new URL(basePath)
+    const basePathname = base.pathname.replace(/\/+$/, "")
+    const normalizedPath = rawPath.startsWith("/") ? rawPath : `/${rawPath}`
+    const pathname = basePathname && normalizedPath !== basePathname && !normalizedPath.startsWith(`${basePathname}/`) ? `${basePathname}${normalizedPath}` : normalizedPath
+    return `${base.origin}${pathname}`
+  }
+  if (rawPath.startsWith("/")) {
+    return rawPath
+  }
+  return `${(basePath ?? "/").replace(/\/$/, "")}/${rawPath}`
 }
 
 /**
  * Create a typed channel factory bound to a generated ChannelMap.
  *
- * @param defaults - Default connection options such as basePath and optional CHANNEL_METADATA.
+ * Accepts either a `{ basePath?, metadata? }` config object or a generated
+ * `CHANNEL_METADATA` map directly.
+ *
+ * @param defaults - Default connection options or generated `CHANNEL_METADATA`.
  * @returns A client factory with a typed `stream` method supporting WebSocket, ChannelsPlugin, and SSE.
  */
-export function createTypedChannels<TChannels extends { [K in keyof TChannels]: RealtimeChannelShape } = ChannelMap>(defaults?: {
-  basePath?: string
-  metadata?: Partial<Record<keyof TChannels & string, ChannelMetadataEntry>>
-}): {
+export function createTypedChannels<TChannels extends { [K in keyof TChannels]: RealtimeChannelShape } = ChannelMap>(
+  defaults?: TypedChannelsConfig<TChannels> | Partial<Record<keyof TChannels & string, ChannelMetadataEntry>>,
+): {
   stream<K extends keyof TChannels & string>(channel: K, options: TypedChannelOptions<TChannels[K]>): EventStream<TChannels[K]["send"]>
 } {
+  const normalizedDefaults = normalizeTypedChannelsDefaults(defaults)
+
   return {
     stream<K extends keyof TChannels & string>(channel: K, options: TypedChannelOptions<TChannels[K]>): EventStream<TChannels[K]["send"]> {
-      const meta = defaults?.metadata?.[channel]
+      const meta = normalizedDefaults.metadata?.[channel]
       const resolvedProtocol = options.transport ?? (meta?.protocol === "sse" ? "sse" : "websocket")
-      const basePath = options.basePath ?? defaults?.basePath
+      const basePath = options.basePath ?? normalizedDefaults.basePath
       const targetAddress = options.address ?? meta?.address
+      const isRouteAddress = targetAddress !== undefined && (targetAddress.startsWith("/") || ABSOLUTE_URL_SCHEME_RE.test(targetAddress))
+      const isDirectPathKey = targetAddress === undefined && (channel.startsWith("/") || ABSOLUTE_URL_SCHEME_RE.test(channel))
 
-      if (resolvedProtocol === "sse" || (targetAddress !== undefined && meta?.protocol !== "channels")) {
+      if (resolvedProtocol === "sse" || isRouteAddress || isDirectPathKey || (targetAddress !== undefined && meta?.protocol !== "channels")) {
         const { params, transformUrl, basePath: _bp, address: _addr, ...streamOptions } = options
         const transport = resolvedProtocol === "sse" ? "sse" : "websocket"
         return createEventStream<TChannels[K]["receive"], TChannels[K]["send"]>({
@@ -131,7 +185,7 @@ export function createTypedChannels<TChannels extends { [K in keyof TChannels]: 
           transport,
           buildUrl: () => {
             const rawPath = interpolateAddress(targetAddress ?? String(channel), params as Record<string, unknown> | undefined)
-            const endpoint = rawPath.startsWith("/") ? rawPath : `${(basePath ?? "/").replace(/\/$/, "")}/${rawPath}`
+            const endpoint = resolveChannelEndpoint(rawPath, basePath)
             const url = new URL(resolveStreamUrl(endpoint, transport))
             return transformUrl?.(url) ?? url
           },
