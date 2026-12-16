@@ -30,7 +30,7 @@ from litestar.serialization import decode_json, encode_json, get_serializer
 
 from litestar_vite.codegen import generate_routes_json
 from litestar_vite.exceptions import AssetNotFoundError, HTMLEntryResolutionError, ManifestNotFoundError
-from litestar_vite.html_transform import escape_json_for_html
+from litestar_vite.html_transform import escape_json_for_html, extract_asset_crossorigin_modes
 from litestar_vite.utils import read_bridge_config
 
 if TYPE_CHECKING:
@@ -793,9 +793,10 @@ class ViteAssetLoader:
 
         return entry_items, import_items, css_files
 
-    def _find_integrity_for_file(self, file_path: str) -> "str | None":
+    def _find_integrity_for_file(self, file_path: str, *, manifest: "dict[str, Any] | None" = None) -> "str | None":
         """Look up an SRI integrity hash in the manifest for a built file path."""
-        for raw_val in self._manifest.values():
+        active_manifest = self._manifest if manifest is None else manifest
+        for raw_val in active_manifest.values():
             if isinstance(raw_val, dict):
                 item = cast("dict[str, Any]", raw_val)
                 if item.get("file") == file_path:
@@ -1002,14 +1003,25 @@ class ViteAssetLoader:
         return f'<link rel="modulepreload" {crossorigin_str}{extra_suffix} href="{html.escape(href, quote=True)}" />'
 
     def render_preload_headers(
-        self, path: "str | list[str] | None" = None, *, manifest: "dict[str, Any] | None" = None
+        self,
+        path: "str | list[str] | None" = None,
+        *,
+        manifest: "dict[str, Any] | None" = None,
+        html: "str | None" = None,
     ) -> list[str]:
         """Generate RFC 8288 HTTP Link header values for preloading entry scripts, chunks, and stylesheets.
+
+        Matches each stylesheet's ``crossorigin`` parameter to the corresponding
+        ``<link rel="stylesheet">`` tag when ``html`` is provided, falling back to
+        manifest SRI ``integrity`` entries and ``.html`` manifest entries so browser
+        preload credentials modes stay aligned.
 
         Args:
             path: Optional manifest entry key or list of keys. When omitted, all manifest
                 entries marked with ``isEntry=True`` (or all non-chunk manifest keys) are used.
             manifest: Optional manifest dictionary override.
+            html: Optional rendered HTML document used to align ``crossorigin`` modes
+                with the served stylesheet and module tags.
 
         Returns:
             List of RFC 8288 ``Link`` header values (empty in development mode or when no manifest is loaded).
@@ -1018,63 +1030,162 @@ class ViteAssetLoader:
         if self._is_hot_dev or not active_manifest:
             return []
 
-        if path is not None:
-            raw_paths = [path] if isinstance(path, str) else list(path)
-            paths = [p.replace("\\", "/") for p in raw_paths if p.replace("\\", "/") in active_manifest]
-        else:
-            entry_keys = [
-                key
-                for key, raw_val in active_manifest.items()
-                if isinstance(raw_val, dict) and cast("dict[str, Any]", raw_val).get("isEntry") is True
-            ]
-            if not entry_keys:
-                entry_keys = [
-                    key
-                    for key, raw_val in active_manifest.items()
-                    if isinstance(raw_val, dict) and not key.startswith("_")
-                ]
-            paths = entry_keys
-
+        paths = self._resolve_preload_entry_paths(path, active_manifest)
         if not paths:
             return []
 
         entry_items, import_items, css_files = self._collect_manifest_graph(paths, manifest=active_manifest)
+        html_entry_paths = [
+            entry_key for entry_key in paths if self._is_html_manifest_entry(entry_key, active_manifest.get(entry_key))
+        ]
+        html_entry_css: set[str] = set()
+        if html_entry_paths:
+            _, _, html_css_files = self._collect_manifest_graph(html_entry_paths, manifest=active_manifest)
+            html_entry_css.update(html_css_files)
+
+        html_stylesheets, html_scripts = extract_asset_crossorigin_modes(html) if html is not None else ({}, {})
         asset_url_base = self._config.asset_url
         links: list[str] = []
         seen_links: set[str] = set()
+
+        def _append_link(value: str) -> None:
+            if value not in seen_links:
+                seen_links.add(value)
+                links.append(value)
 
         for entry in entry_items:
             file_path = entry.get("file", "")
             if not isinstance(file_path, str) or not file_path:
                 continue
             resolved_url = urljoin(asset_url_base, file_path)
-            link_val = (
-                f"<{resolved_url}>; rel=preload; as=style"
-                if file_path.endswith(".css")
-                else f"<{resolved_url}>; rel=modulepreload; as=script; crossorigin"
-            )
-            if link_val not in seen_links:
-                seen_links.add(link_val)
-                links.append(link_val)
+            if file_path.endswith(".css"):
+                integrity_val = entry.get("integrity")
+                entry_integrity = integrity_val if isinstance(integrity_val, str) and integrity_val else None
+                style_mode = self._resolve_style_crossorigin(
+                    resolved_url,
+                    file_path,
+                    asset_url_base,
+                    manifest=active_manifest,
+                    html_stylesheets=html_stylesheets,
+                    from_html_entry=file_path in html_entry_css,
+                    entry_integrity=entry_integrity,
+                )
+                _append_link(self._format_style_preload_header(resolved_url, style_mode))
+            else:
+                _, script_mode = self._lookup_html_crossorigin(resolved_url, asset_url_base, html_scripts)
+                _append_link(self._format_script_preload_header(resolved_url, script_mode))
 
         for imp_entry in import_items:
             imp_file = imp_entry.get("file", "")
             if not isinstance(imp_file, str) or not imp_file or imp_file.endswith(".css"):
                 continue
             resolved_imp = urljoin(asset_url_base, imp_file)
-            link_val = f"<{resolved_imp}>; rel=modulepreload; as=script; crossorigin"
-            if link_val not in seen_links:
-                seen_links.add(link_val)
-                links.append(link_val)
+            _, script_mode = self._lookup_html_crossorigin(resolved_imp, asset_url_base, html_scripts)
+            _append_link(self._format_script_preload_header(resolved_imp, script_mode))
 
         for css_path in css_files:
             resolved_css = urljoin(asset_url_base, css_path)
-            link_val = f"<{resolved_css}>; rel=preload; as=style"
-            if link_val not in seen_links:
-                seen_links.add(link_val)
-                links.append(link_val)
+            style_mode = self._resolve_style_crossorigin(
+                resolved_css,
+                css_path,
+                asset_url_base,
+                manifest=active_manifest,
+                html_stylesheets=html_stylesheets,
+                from_html_entry=css_path in html_entry_css,
+            )
+            _append_link(self._format_style_preload_header(resolved_css, style_mode))
 
         return links
+
+    @staticmethod
+    def _resolve_preload_entry_paths(path: "str | list[str] | None", active_manifest: dict[str, Any]) -> list[str]:
+        """Resolve normalized manifest entry keys for preload header generation."""
+        if path is not None:
+            raw_paths = [path] if isinstance(path, str) else list(path)
+            return [p.replace("\\", "/") for p in raw_paths if p.replace("\\", "/") in active_manifest]
+        entry_keys = [
+            key
+            for key, raw_val in active_manifest.items()
+            if isinstance(raw_val, dict) and cast("dict[str, Any]", raw_val).get("isEntry") is True
+        ]
+        if entry_keys:
+            return entry_keys
+        return [
+            key for key, raw_val in active_manifest.items() if isinstance(raw_val, dict) and not key.startswith("_")
+        ]
+
+    @staticmethod
+    def _is_html_manifest_entry(entry_key: str, raw_entry: Any) -> bool:
+        """Return True when a manifest key or its ``src`` denotes a Vite HTML entry."""
+        if entry_key.lower().endswith(".html"):
+            return True
+        if isinstance(raw_entry, dict):
+            src = cast("dict[str, Any]", raw_entry).get("src")
+            if isinstance(src, str) and src.lower().endswith(".html"):
+                return True
+        return False
+
+    @staticmethod
+    def _lookup_html_crossorigin(
+        resolved_url: str, asset_url_base: str, html_modes: dict[str, str | None]
+    ) -> tuple[bool, str | None]:
+        """Look up an asset URL's ``crossorigin`` mode from parsed HTML tags."""
+        if not html_modes:
+            return False, None
+        if resolved_url in html_modes:
+            return True, html_modes[resolved_url]
+        for href, mode in html_modes.items():
+            parsed_href = urlsplit(href)
+            if (
+                not parsed_href.scheme
+                and not parsed_href.netloc
+                and not href.startswith("/")
+                and urljoin(asset_url_base, href) == resolved_url
+            ):
+                return True, mode
+        resolved_path = urlsplit(resolved_url).path
+        for href, mode in html_modes.items():
+            parsed_href = urlsplit(href)
+            if (parsed_href.scheme or parsed_href.netloc) and parsed_href.path == resolved_path:
+                return True, mode
+        return False, None
+
+    def _resolve_style_crossorigin(
+        self,
+        resolved_url: str,
+        css_path: str,
+        asset_url_base: str,
+        *,
+        manifest: dict[str, Any],
+        html_stylesheets: dict[str, str | None],
+        from_html_entry: bool,
+        entry_integrity: str | None = None,
+    ) -> str | None:
+        """Resolve the RFC 8288 ``crossorigin`` mode for a stylesheet preload header."""
+        found, html_mode = self._lookup_html_crossorigin(resolved_url, asset_url_base, html_stylesheets)
+        if found:
+            return html_mode
+        if entry_integrity or self._find_integrity_for_file(css_path, manifest=manifest):
+            return "anonymous"
+        if from_html_entry:
+            return "anonymous"
+        return None
+
+    @staticmethod
+    def _format_style_preload_header(resolved_url: str, crossorigin_mode: str | None) -> str:
+        """Format an RFC 8288 stylesheet preload Link value."""
+        if crossorigin_mode == "use-credentials":
+            return f"<{resolved_url}>; rel=preload; as=style; crossorigin=use-credentials"
+        if crossorigin_mode == "anonymous":
+            return f"<{resolved_url}>; rel=preload; as=style; crossorigin"
+        return f"<{resolved_url}>; rel=preload; as=style"
+
+    @staticmethod
+    def _format_script_preload_header(resolved_url: str, crossorigin_mode: str | None) -> str:
+        """Format an RFC 8288 modulepreload Link value."""
+        if crossorigin_mode == "use-credentials":
+            return f"<{resolved_url}>; rel=modulepreload; as=script; crossorigin=use-credentials"
+        return f"<{resolved_url}>; rel=modulepreload; as=script; crossorigin"
 
 
 async def send_early_hints(scope: Any, send: Any, preload_headers: list[str]) -> None:

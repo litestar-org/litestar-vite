@@ -749,10 +749,12 @@ class InertiaResponse(Response[T]):
 
         if vite_plugin.config.wants_spa_config:
             body = self._render_spa(request, page_props, vite_plugin)
+            preload_headers = _resolve_inertia_preload_headers(vite_plugin)
         else:
             body = self._render_template(request, page_props, type_encoders, inertia_plugin)
-
-        preload_headers = _resolve_inertia_preload_headers(vite_plugin)
+            preload_headers = _resolve_inertia_preload_headers(
+                vite_plugin, html=body.decode(self.encoding, errors="replace")
+            )
         html_headers = dict(headers)
         if (
             preload_headers
@@ -1233,13 +1235,17 @@ def _dedupe_once_prop_entries(
     return list(filtered.values())
 
 
-def _resolve_inertia_preload_headers(vite_plugin: "VitePlugin") -> list[str]:
-    """Resolve RFC 8288 Link preload headers from ViteAssetLoader or AppHandler in production."""
+def _resolve_inertia_preload_headers(vite_plugin: "VitePlugin", *, html: "str | None" = None) -> list[str]:
+    """Resolve RFC 8288 Link preload headers from AppHandler or ViteAssetLoader in production."""
     if vite_plugin.config.is_dev_mode:
         return []
     if not (vite_plugin.config.link_preload_headers or vite_plugin.config.early_hints):
         return []
-    preload_headers = vite_plugin.asset_loader.render_preload_headers()
+    if vite_plugin.config.wants_spa_config and vite_plugin.spa_handler is not None:
+        preload_headers = vite_plugin.spa_handler.get_preload_headers()
+        if preload_headers:
+            return preload_headers
+    preload_headers = vite_plugin.asset_loader.render_preload_headers(html=html)
     if not preload_headers and vite_plugin.spa_handler is not None:
         preload_headers = vite_plugin.spa_handler.get_preload_headers()
     return preload_headers

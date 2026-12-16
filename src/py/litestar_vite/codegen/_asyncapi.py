@@ -111,6 +111,18 @@ def _unescape_json_pointer(segment: str) -> str:
     return unquote(segment).replace("~1", "/").replace("~0", "~")
 
 
+def _escape_json_pointer(segment: str) -> str:
+    """Escape a JSON Pointer token per RFC 6901.
+
+    Args:
+        segment: Raw JSON Pointer token.
+
+    Returns:
+        Escaped JSON Pointer token with ``~`` and ``/`` encoded.
+    """
+    return segment.replace("~", "~0").replace("/", "~1")
+
+
 def find_asyncapi_plugin(app: "Litestar") -> Any | None:
     """Find an AsyncAPI plugin registered on the Litestar application.
 
@@ -356,7 +368,7 @@ def _rewrite_message_refs(raw_messages: Any, old_to_new_keys: dict[str, str]) ->
                 if mapped_key is not None:
                     if len(parts) > 1:
                         msg_key = _unescape_json_pointer(parts[1])
-                        msg_dict["$ref"] = f"#/channels/{mapped_key}/messages/{msg_key}"
+                        msg_dict["$ref"] = f"#/channels/{mapped_key}/messages/{_escape_json_pointer(msg_key)}"
                     else:
                         msg_dict["$ref"] = f"#/channels/{mapped_key}"
             new_messages.append(msg_dict)
@@ -405,16 +417,58 @@ def _rewrite_operation_references(raw_operations: dict[str, Any], old_to_new_key
     return new_operations
 
 
+def _rewrite_channel_pointer_string(ref: str, old_to_new_keys: dict[str, str]) -> str:
+    """Rewrite any ``#/channels/...`` JSON Pointer string when its target channel key changed."""
+    if not ref.startswith("#/channels/"):
+        return ref
+    remainder = ref.removeprefix("#/channels/")
+    mapped_full = _resolve_mapped_channel_key(remainder, old_to_new_keys)
+    if mapped_full is not None:
+        return f"#/channels/{mapped_full}"
+    if "/messages/" in remainder:
+        ref_channel_key, msg_tail = remainder.rsplit("/messages/", 1)
+        mapped_key = _resolve_mapped_channel_key(ref_channel_key, old_to_new_keys)
+        if mapped_key is not None:
+            if "/" in msg_tail:
+                raw_msg_key, rest = msg_tail.split("/", 1)
+                escaped_msg_key = _escape_json_pointer(_unescape_json_pointer(raw_msg_key))
+                return f"#/channels/{mapped_key}/messages/{escaped_msg_key}/{rest}"
+            escaped_msg_key = _escape_json_pointer(_unescape_json_pointer(msg_tail))
+            return f"#/channels/{mapped_key}/messages/{escaped_msg_key}"
+    if "/" in remainder:
+        first_segment, rest = remainder.split("/", 1)
+        mapped_first = _resolve_mapped_channel_key(first_segment, old_to_new_keys)
+        if mapped_first is not None:
+            return f"#/channels/{mapped_first}/{rest}"
+    return ref
+
+
+def _rewrite_channel_pointers(value: Any, old_to_new_keys: dict[str, str]) -> Any:
+    """Recursively rewrite ``$ref`` strings pointing to renamed channels inside a document subtree."""
+    if isinstance(value, dict):
+        result: dict[str, Any] = {}
+        for key, item in cast("dict[str, Any]", value).items():
+            if key == "$ref" and isinstance(item, str):
+                result[key] = _rewrite_channel_pointer_string(item, old_to_new_keys)
+            else:
+                result[key] = _rewrite_channel_pointers(item, old_to_new_keys)
+        return result
+    if isinstance(value, list):
+        return [_rewrite_channel_pointers(item, old_to_new_keys) for item in cast("list[Any]", value)]
+    return value
+
+
 def normalize_asyncapi_document(document: dict[str, Any]) -> dict[str, Any]:
     """Normalize an AsyncAPI document into a consistent internal shape.
 
     Guarantees that:
 
-    1. The asyncapi version string is present ('3.0.0' or '3.1.0').
+    1. The asyncapi version string is present (defaults to '3.1.0' when absent).
     2. Channels are re-keyed into collision-safe litestar-vite format using
        _ChannelKeyAllocator with protocol-aware source selection.
     3. Every channel has an explicit bindings dictionary with protocol markers.
-    4. Operation channel and message $ref pointers match the allocated channel keys.
+    4. Operation, reply, channel message/payload, and component $ref pointers match
+       the allocated channel keys.
     5. Root document metadata, servers, and components are preserved intact.
 
     Args:
@@ -425,7 +479,7 @@ def normalize_asyncapi_document(document: dict[str, Any]) -> dict[str, Any]:
     """
     normalized: dict[str, Any] = dict(document)
     raw_version = document.get("asyncapi")
-    normalized["asyncapi"] = str(raw_version) if raw_version else "3.0.0"
+    normalized["asyncapi"] = str(raw_version) if raw_version else "3.1.0"
 
     raw_channels: dict[str, Any] = (
         cast("dict[str, Any]", document.get("channels")) if isinstance(document.get("channels"), dict) else {}
@@ -436,8 +490,10 @@ def normalize_asyncapi_document(document: dict[str, Any]) -> dict[str, Any]:
 
     allocator = _ChannelKeyAllocator()
     prepared_channels, old_to_new_keys = _prepare_channels(raw_channels, raw_operations, allocator)
-    normalized["channels"] = prepared_channels
+    normalized["channels"] = _rewrite_channel_pointers(prepared_channels, old_to_new_keys)
     normalized["operations"] = _rewrite_operation_references(raw_operations, old_to_new_keys)
+    if isinstance(document.get("components"), dict):
+        normalized["components"] = _rewrite_channel_pointers(document["components"], old_to_new_keys)
     return normalized
 
 

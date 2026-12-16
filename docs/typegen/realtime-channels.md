@@ -1,12 +1,12 @@
 # AsyncAPI Channels, WebSockets & Server-Sent Events
 
-When your Litestar application registers `litestar-asyncapi`'s `AsyncAPIPlugin` (for WebSockets, `ChannelsPlugin`, or Server-Sent Events), Litestar Vite extracts and normalizes the AsyncAPI 3.0 document into `src/generated/asyncapi.json` and generates a zero-dependency typed client in `src/generated/channels.ts`.
+When your Litestar application registers `litestar-asyncapi`'s `AsyncAPIPlugin` (for WebSockets, `ChannelsPlugin`, or Server-Sent Events), Litestar Vite extracts and normalizes the AsyncAPI 3.0/3.1 document into `src/generated/asyncapi.json` and generates a zero-dependency typed client in `src/generated/channels.ts`.
 
 ---
 
 ## AsyncAPI Ownership & Configuration
 
-`litestar-asyncapi` owns AsyncAPI 3.0 schema extraction across your Litestar routes, while `litestar_vite.codegen.normalize_asyncapi_document()` normalizes channel addresses, collision-safe channel keys, and JSON Schema message payloads:
+`litestar-asyncapi` owns AsyncAPI 3.0/3.1 schema extraction across your Litestar routes, while `litestar_vite.codegen.normalize_asyncapi_document()` normalizes channel addresses, collision-safe channel keys, and JSON Schema message payloads:
 
 ```python title="docs/examples/typegen/asyncapi_channels.py"
 --8<-- "docs/examples/typegen/asyncapi_channels.py"
@@ -125,9 +125,9 @@ def stream_order_events(order_id: str) -> ServerSentEvent:
 
 When `TypeGenConfig(generate_channels=True)` is active, `src/generated/channels.ts` exports:
 
-- `RealtimeChannels` — Mapping of every AsyncAPI channel key to `{ address, protocol, params, sendPayload, receivePayload }`.
-- `ChannelKey`, `ChannelAddress<K>`, `ChannelProtocol<K>`, `ChannelParams<K>`, `ChannelSendPayload<K>`, `ChannelReceivePayload<K>`.
-- `CHANNEL_METADATA` — Runtime descriptor passed to `createTypedChannels(CHANNEL_METADATA)`.
+- `RealtimeChannels` — Mapping of every AsyncAPI channel key to `{ address, protocol, params, send, receive }`.
+- `ChannelKey`, `ChannelAddress`, `ChannelProtocol<K>`, `ChannelParams<K>`, `ChannelSendPayload<K>`, `ChannelReceivePayload<K>`.
+- `CHANNEL_METADATA` — Runtime descriptor passed to `createTypedChannels(CHANNEL_METADATA)` (or `createTypedChannels({ metadata: CHANNEL_METADATA, basePath })`).
 
 ```typescript title="src/realtime.ts"
 import { createTypedChannels } from "litestar-vite-plugin/helpers";

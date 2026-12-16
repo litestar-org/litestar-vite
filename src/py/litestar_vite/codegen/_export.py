@@ -92,6 +92,26 @@ def _resolve_serializer(
     return partial(encode_json, serializer=get_serializer(encoders if isinstance(encoders, dict) else None))  # pyright: ignore[reportUnknownArgumentType]
 
 
+def _is_sse_return_field(field_def: Any, sse_type: type[Any]) -> bool:
+    """Return True when a parsed return FieldDefinition represents or contains ServerSentEvent."""
+    is_subclass = getattr(field_def, "is_subclass_of", None)
+    if callable(is_subclass) and is_subclass(sse_type):
+        return True
+    annotation = getattr(field_def, "annotation", None)
+    if isinstance(annotation, type) and issubclass(annotation, sse_type):
+        return True
+    inner_types = getattr(field_def, "inner_types", ())
+    return any(_is_sse_return_field(inner, sse_type) for inner in inner_types)
+
+
+def _is_sse_handler(handler: Any, sse_type: type[Any]) -> bool:
+    """Return True when an HTTP route handler declares SSE media type or a ServerSentEvent return type."""
+    media_type = getattr(handler, "media_type", None)
+    if isinstance(media_type, str) and media_type.lower() == "text/event-stream":
+        return True
+    return _is_sse_return_field(handler.parsed_return_field, sse_type)
+
+
 def _invalidate_missing_asyncapi_outputs(app: "Litestar", types_config: "TypeGenConfig") -> None:
     """Warn about missing schema providers and remove obsolete generated contracts."""
     stale_paths = [
@@ -114,8 +134,7 @@ def _invalidate_missing_asyncapi_outputs(app: "Litestar", types_config: "TypeGen
             has_realtime = True
         elif isinstance(route, HTTPRoute):
             for handler in route.route_handlers:
-                annotation = handler.parsed_return_field.annotation
-                if isinstance(annotation, type) and issubclass(annotation, ServerSentEvent):
+                if _is_sse_handler(handler, ServerSentEvent):
                     has_realtime = True
     if stale or has_realtime:
         warnings.warn(
@@ -411,7 +430,8 @@ def export_asyncapi(
 
     result.asyncapi_schema = schema_dict
 
-    schema_content = encode_deterministic_json(schema_dict, serializer=serializer)
+    resolved_serializer = _resolve_serializer(app, serializer)
+    schema_content = encode_deterministic_json(schema_dict, serializer=resolved_serializer)
 
     if write_if_changed(asyncapi_path, schema_content):
         result.exported_files.append(f"asyncapi: {fmt_path(asyncapi_path)}")

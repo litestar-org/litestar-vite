@@ -9,6 +9,7 @@ In production, it serves the built index.html with async caching.
 
 import logging
 import time
+from contextlib import suppress
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
@@ -265,6 +266,7 @@ class AppHandler:
         self._cached_html = html
         self._cached_bytes = html.encode("utf-8")
         self._cached_transformed_html = None
+        self._preload_headers = None
         self._update_shell_cache_expiry()
 
     def _load_index_html_sync(self) -> None:
@@ -286,6 +288,7 @@ class AppHandler:
         self._cached_html = html
         self._cached_bytes = html.encode("utf-8")
         self._cached_transformed_html = None
+        self._preload_headers = None
         self._update_shell_cache_expiry()
 
     def _raise_index_not_found(self) -> NoReturn:
@@ -379,9 +382,14 @@ class AppHandler:
             self._load_manifest_sync()
         if not self._manifest:
             return []
+        if self._cached_html is None and not self._initialized:
+            with suppress(ImproperlyConfiguredException):
+                self._load_index_html_sync()
         loader = ViteAssetLoader(self._config)
         entry_key = self._served_entry_key()
-        self._preload_headers = loader.render_preload_headers(entry_key, manifest=self._manifest)
+        self._preload_headers = loader.render_preload_headers(
+            entry_key, manifest=self._manifest, html=self._cached_html
+        )
         return self._preload_headers
 
     def _served_entry_key(self) -> "str | None":

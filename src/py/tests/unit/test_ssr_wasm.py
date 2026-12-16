@@ -538,10 +538,7 @@ _REAL_SYNC_RESOURCE_LIMIT_BUNDLE = """\
 globalThis.__litestar_ssr_dispatch__ = (line) => {
   const req = JSON.parse(line);
   if (req.method === "oom") {
-    const chunks = [];
-    for (let i = 0; i < 1000000; i++) {
-      chunks.push("x".repeat(4096));
-    }
+    return String(new Uint8Array(4 * 1024 * 1024).length);
   }
   if (req.method === "recurse") {
     const recurse = (n) => recurse(n + 1);
@@ -556,10 +553,7 @@ globalThis.__litestar_ssr_dispatch__ = async (line) => {
   const req = JSON.parse(line);
   await Promise.resolve();
   if (req.method === "oom") {
-    const chunks = [];
-    for (let i = 0; i < 1000000; i++) {
-      chunks.push("x".repeat(4096));
-    }
+    return String(new Uint8Array(4 * 1024 * 1024).length);
   }
   if (req.method === "recurse") {
     const recurse = (n) => recurse(n + 1);

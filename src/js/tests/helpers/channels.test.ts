@@ -312,4 +312,72 @@ describe("createTypedChannels", () => {
     expect(onSseEvent).toHaveBeenCalledWith({ tick: 1 })
     expect(sseStream.send(undefined as never)).toBe(false)
   })
+
+  it("accepts CHANNEL_METADATA directly, typed converters, full URLs, absolute basePath, and slash channels", () => {
+    interface ExtendedChannelMap extends ChannelMap {
+      ws__room: {
+        address: "/ws/chat/{room_id:str}"
+        protocol: "websocket"
+        params: { room_id: string }
+        send: { text: string }
+        receive: { text: string }
+      }
+      ws__broadcast: {
+        address: "/ws/broadcast"
+        protocol: "channels"
+        params: Record<string, never>
+        send: { text: string }
+        receive: { text: string }
+      }
+      ws__external: {
+        address: "wss://edge.example.com/live/{room_id}"
+        protocol: "websocket"
+        params: { room_id: string }
+        send: { text: string }
+        receive: { text: string }
+      }
+    }
+
+    const CHANNEL_METADATA = {
+      ws__room: { address: "/ws/chat/{room_id:str}", protocol: "websocket" },
+      ws__broadcast: { address: "/ws/broadcast", protocol: "channels" },
+      ws__external: { address: "wss://edge.example.com/live/{room_id}", protocol: "websocket" },
+    } as const
+
+    const directClient = createTypedChannels<ExtendedChannelMap>(CHANNEL_METADATA)
+    const roomStream = directClient.stream("ws__room", {
+      params: { room_id: "general room" },
+      onEvent: vi.fn(),
+      WebSocketCtor,
+    })
+    roomStream.connect()
+    expect(FakeWebSocket.instances[0]?.url).toBe("ws://localhost:3000/ws/chat/general%20room")
+
+    const broadcastStream = directClient.stream("ws__broadcast", {
+      onEvent: vi.fn(),
+      WebSocketCtor,
+    })
+    broadcastStream.connect()
+    expect(FakeWebSocket.instances[1]?.url).toBe("ws://localhost:3000/ws/broadcast")
+
+    const externalStream = directClient.stream("ws__external", {
+      params: { room_id: "42" },
+      onEvent: vi.fn(),
+      WebSocketCtor,
+    })
+    externalStream.connect()
+    expect(FakeWebSocket.instances[2]?.url).toBe("wss://edge.example.com/live/42")
+
+    const remoteBaseClient = createTypedChannels<ExtendedChannelMap>({
+      basePath: "https://realtime.example.com/edge",
+      metadata: CHANNEL_METADATA,
+    })
+    const remoteRoomStream = remoteBaseClient.stream("ws__room", {
+      params: { room_id: "ops" },
+      onEvent: vi.fn(),
+      WebSocketCtor,
+    })
+    remoteRoomStream.connect()
+    expect(FakeWebSocket.instances[3]?.url).toBe("wss://realtime.example.com/edge/ws/chat/ops")
+  })
 })

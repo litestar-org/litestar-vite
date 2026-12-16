@@ -5,7 +5,7 @@ import json
 import pytest
 
 from litestar_vite import html_transform
-from litestar_vite.html_transform import escape_json_for_html, transform_asset_urls
+from litestar_vite.html_transform import escape_json_for_html, extract_asset_crossorigin_modes, transform_asset_urls
 
 
 def test_transform_asset_urls_injects_recursive_css_and_modulepreload() -> None:
@@ -74,6 +74,67 @@ def test_transform_asset_urls_propagates_csp_nonce_and_sri_integrity() -> None:
     assert 'integrity="sha384-entryhash"' in result
     assert 'integrity="sha384-csshash"' in result
     assert result.count('nonce="req-&quot;nonce&quot;"') == 4
+
+
+def test_transform_asset_urls_does_not_duplicate_crossorigin_with_sri() -> None:
+    """Verify transform_asset_urls preserves existing crossorigin without duplicating it for SRI."""
+    manifest = {
+        "resources/main.tsx": {"file": "assets/main-abc123.js", "integrity": "sha384-entryhash"},
+        "resources/extra.css": {"file": "assets/extra-999.css", "integrity": "sha384-csshash"},
+    }
+    html = (
+        '<html><head><link rel="stylesheet" crossorigin href="/resources/extra.css"></head>'
+        '<body><script type="module" crossorigin="use-credentials" src="/resources/main.tsx"></script></body></html>'
+    )
+
+    result = transform_asset_urls(html, manifest, asset_url="/static/")
+
+    assert result.count("crossorigin") == 2
+    assert 'integrity="sha384-csshash"' in result
+    assert 'integrity="sha384-entryhash"' in result
+    assert 'crossorigin="use-credentials"' in result
+
+
+@pytest.mark.parametrize(
+    ("tag_html", "expected_mode"),
+    [
+        ('<link rel="stylesheet" href="/static/assets/main.css">', None),
+        ('<link rel="stylesheet" crossorigin href="/static/assets/main.css">', "anonymous"),
+        ('<link rel="stylesheet" crossorigin="" href="/static/assets/main.css" />', "anonymous"),
+        ('<link rel="stylesheet" crossorigin="anonymous" href="/static/assets/main.css">', "anonymous"),
+        ('<link rel="stylesheet" crossorigin="ANONYMOUS" href="/static/assets/main.css">', "anonymous"),
+        ('<link rel="stylesheet" crossorigin="use-credentials" href="/static/assets/main.css">', "use-credentials"),
+        ('<link rel="stylesheet" crossorigin="USE-CREDENTIALS" href="/static/assets/main.css">', "use-credentials"),
+        ('<link rel="stylesheet" crossorigin="invalid-value" href="/static/assets/main.css">', "anonymous"),
+        ('<link rel="alternate stylesheet" crossorigin href="/static/assets/main.css">', "anonymous"),
+    ],
+)
+def test_extract_asset_crossorigin_modes_stylesheets(tag_html: str, expected_mode: str | None) -> None:
+    """Verify stylesheet crossorigin extraction follows HTML CORS settings attribute rules."""
+    html = (
+        "<html><head>"
+        '<!-- <link rel="stylesheet" crossorigin="use-credentials" href="/static/assets/main.css"> -->'
+        '<template><link rel="stylesheet" crossorigin="use-credentials" href="/static/assets/main.css"></template>'
+        '<link rel="preload" as="style" crossorigin="use-credentials" href="/static/assets/main.css">'
+        f"{tag_html}"
+        "</head></html>"
+    )
+    stylesheets, _ = extract_asset_crossorigin_modes(html)
+    assert stylesheets == {"/static/assets/main.css": expected_mode}
+
+
+def test_extract_asset_crossorigin_modes_scripts_and_first_wins() -> None:
+    """Verify module script and modulepreload crossorigin extraction honors first-seen attributes."""
+    html = (
+        "<html><head>"
+        '<link rel="modulepreload" crossorigin="use-credentials" href="/static/assets/vendor.js">'
+        '<script type="module" crossorigin="use-credentials" src="/static/assets/main.js"></script>'
+        '<script type="module" crossorigin="anonymous" src="/static/assets/main.js"></script>'
+        '<script src="/static/assets/classic.js" crossorigin="use-credentials"></script>'
+        "</head></html>"
+    )
+    _, scripts = extract_asset_crossorigin_modes(html)
+    assert scripts == {"/static/assets/vendor.js": "use-credentials", "/static/assets/main.js": "use-credentials"}
 
 
 def test_escape_json_for_html_empty_and_exported() -> None:

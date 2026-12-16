@@ -2,22 +2,35 @@
 
 Notable changes to this project are documented in this file.
 
+## 0.36.2 - 2026-12-16
+
+### Fixed
+
+- Aligned stylesheet RFC 8288 `Link` preload headers and ASGI `103 Early Hints` with the `crossorigin` mode of served HTML stylesheet tags in `ViteAssetLoader.render_preload_headers()`, `AppHandler.get_preload_headers()`, and `_resolve_inertia_preload_headers()`. Stylesheet preload headers now inspect served HTML tags via `extract_asset_crossorigin_modes()` with manifest SRI `integrity` and `.html` entry fallbacks, prioritize `AppHandler` preload headers for `spa` and `hybrid` Inertia responses, invalidate cached preload headers when `index.html` reloads, and avoid duplicating `crossorigin` attributes in `transform_asset_urls()`. ([#444](https://github.com/litestar-org/litestar-vite/issues/444))
+- Extended `generateChannelsTs()` in `emit-channels-types.ts` to emit TypeScript types for JSON Schema Draft07 `type` arrays, `const`, positional tuple `items` (`maxItems` and `additionalItems`), `MultiFormatSchema` wrappers, boolean schemas (`true` / `false`), empty objects with `additionalProperties: false`, `operation.reply` directions (same-channel, cross-channel, and component replies), `#/components/messages/*` references, and RFC 6901 JSON-Pointer-escaped refs. ([#439](https://github.com/litestar-org/litestar-vite/issues/439))
+- Updated `normalize_asyncapi_document()` to default missing `asyncapi` versions to `"3.1.0"`, RFC 6901-escape rewritten message pointers, and rewrite `#/channels/*` pointers inside channel messages, payloads, and `components`; updated `_invalidate_missing_asyncapi_outputs()` to detect `media_type="text/event-stream"` routes and union/generic `ServerSentEvent` return annotations; and updated `export_asyncapi()` to apply `app.type_encoders` when `serializer` is omitted. ([#439](https://github.com/litestar-org/litestar-vite/issues/439))
+- Updated `createTypedChannels()` in `litestar-vite-plugin/helpers` to accept generated `CHANNEL_METADATA` directly or inside `{ basePath, metadata }`, strip Litestar path parameter converters (`{room_id:str}`), resolve full URLs and absolute `basePath` origins without losing the base host or prefix, and keep leading-slash route paths intact for `channels`-protocol addresses. ([#439](https://github.com/litestar-org/litestar-vite/issues/439))
+
+### Changed
+
+- Bumped `github/codeql-action/init` and `github/codeql-action/analyze` to `v4.39.6` in `.github/workflows/codeql.yml`, bumped `oxfmt` to `^0.82.0`, refreshed Python (`uv.lock`), JavaScript (`package-lock.json`), and pre-commit hook locks, and aligned `CURRENT_NPM_VERSION_RANGES` and all 21 `examples/*/package.json` manifests to updated Vite (`8.4.2`), Angular (`22.3.3`), Svelte (`5.60.2` / SvelteKit `3.5.2`), Vue (`3.5.47` / `vue-tsc` `3.4.1`), React types (`19.3.3`), and Astro (`7.4.14`) releases.
+
 ## 0.36.1 - 2026-12-11
 
 ### Fixed
 
-- Resolved workspace-hoisted `node_modules` and `.bin` executables across `_resolve_js_cli()`, `_get_local_binary_cmd()`, `_get_local_js_cli_cmd()`, `_prepare_and_build()`, and `ViteDoctor` (`_check_node_modules()`, `_check_dist_files()`, `_check_typegen_package_dependencies()`) using `find_workspace_search_dirs()` and `find_node_modules_dirs()`, stopping at the nearest workspace root (`package.json` `workspaces`, `pnpm-workspace.yaml`, or `deno.json` `workspace`) or VCS root while preserving `bun` and `deno` direct-JS runtime prefixing. ([#436](https://github.com/litestar-org/litestar-vite/issues/436))
+- Resolved workspace-hoisted `node_modules` and `.bin` executables across `_resolve_js_cli()`, `_get_local_binary_cmd()`, `_get_local_js_cli_cmd()`, `_prepare_and_build()`, and `ViteDoctor` (`_check_node_modules()`, `_check_dist_files()`, `_check_typegen_package_dependencies()`) using `find_workspace_search_dirs()` and `find_node_modules_dirs()`, stopping at the nearest workspace root (`package.json` `workspaces`, `pnpm-workspace.yaml`, or `deno.json` `workspace`) or VCS root while preserving `bun` and `deno` direct-JS runtime prefixing. ([#436](https://github.com/litestar-org/litestar-vite/issues/436), [#438](https://github.com/litestar-org/litestar-vite/pull/438))
 
 ## 0.36.0 - 2026-12-08
 
 ### Added
 
-- Added HTTP `QUERY` (RFC 10008) request-body forwarding in `ViteProxyMiddleware`, `SSRProxyMiddleware`, and `create_ssr_http_proxy_handler()`, and registered `HttpMethod.QUERY` on `create_ssr_http_proxy_handler()` when provided by the installed Litestar version. ([#434](https://github.com/litestar-org/litestar-vite/issues/434))
+- Added HTTP `QUERY` (RFC 10008) request-body forwarding in `ViteProxyMiddleware`, `SSRProxyMiddleware`, and `create_ssr_http_proxy_handler()`, and registered `HttpMethod.QUERY` on `create_ssr_http_proxy_handler()` when provided by the installed Litestar version. ([#434](https://github.com/litestar-org/litestar-vite/issues/434), [#435](https://github.com/litestar-org/litestar-vite/pull/435))
 
 ### Changed
 
-- **Breaking**: Migrated `InertiaMiddleware`, `ProxyHeadersMiddleware`, `ViteProxyMiddleware`, and `SSRProxyMiddleware` from deprecated `litestar.middleware.AbstractMiddleware` to `litestar.middleware.ASGIMiddleware`, replacing `DefineMiddleware` and bare class registration in `VitePlugin` and `InertiaPlugin` with middleware instances. Applications wiring these classes manually should pass configured instances directly (for example, `ProxyHeadersMiddleware(trusted_hosts="127.0.0.1")` or `InertiaMiddleware()`) instead of `DefineMiddleware(...)`. ([#434](https://github.com/litestar-org/litestar-vite/issues/434))
-- Raised the minimum `litestar` dependency floor to `litestar>=2.25.0` and updated documentation examples and tests to use explicit Litestar 2.25 parameter and body markers (`FromPath`, `FromQuery`, `JSONBody`, `MultipartBody`) and current plugin module imports (`litestar.plugins.jinja`, `litestar_htmx`). ([#434](https://github.com/litestar-org/litestar-vite/issues/434))
+- **Breaking**: Migrated `InertiaMiddleware`, `ProxyHeadersMiddleware`, `ViteProxyMiddleware`, and `SSRProxyMiddleware` from deprecated `litestar.middleware.AbstractMiddleware` to `litestar.middleware.ASGIMiddleware`, replacing `DefineMiddleware` and bare class registration in `VitePlugin` and `InertiaPlugin` with middleware instances. Applications wiring these classes manually should pass configured instances directly (for example, `ProxyHeadersMiddleware(trusted_hosts="127.0.0.1")` or `InertiaMiddleware()`) instead of `DefineMiddleware(...)`. ([#434](https://github.com/litestar-org/litestar-vite/issues/434), [#435](https://github.com/litestar-org/litestar-vite/pull/435))
+- Raised the minimum `litestar` dependency floor to `litestar>=2.25.0` and updated documentation examples and tests to use explicit Litestar 2.25 parameter and body markers (`FromPath`, `FromQuery`, `JSONBody`, `MultipartBody`) and current plugin module imports (`litestar.plugins.jinja`, `litestar_htmx`). ([#434](https://github.com/litestar-org/litestar-vite/issues/434), [#435](https://github.com/litestar-org/litestar-vite/pull/435))
 
 ## 0.35.1 - 2026-12-08
 
@@ -27,13 +40,13 @@ Notable changes to this project are documented in this file.
 - Cleared ambient `LITESTAR_VITE_TAURI` during web `assets build`, `assets serve`, and `assets deploy` invocations so explicit web runs do not inherit Tauri target settings. ([#432](https://github.com/litestar-org/litestar-vite/pull/432))
 - Validated route names and exported metadata before `set_environment()` writes `.litestar.json` in `litestar assets build`, matching `litestar assets generate-types`. ([#432](https://github.com/litestar-org/litestar-vite/pull/432))
 - Matched the configured OpenAPI schema mount prefix on a segment boundary in `extract_route_metadata()` so schema-visible user routes such as `/schemas` and `/schema-status` remain exported. ([#432](https://github.com/litestar-org/litestar-vite/pull/432))
-- Hardened `readTauriTarget()` against malformed JSON and empty `root`/`outDir` strings, ignored `ENOENT` in Tauri build lock cleanup so original build failures are preserved, reset `configuredWebDirectories` across reused plugin instances, and parsed `tauri.conf.json` with `litestar.serialization.decode_json` for strict RFC 8259 JSON compliance. ([#432](https://github.com/litestar-org/litestar-vite/pull/432))
+- Validated JSON and non-empty `root`/`outDir` strings in `readTauriTarget()`, ignored `ENOENT` in Tauri build lock cleanup so original build failures are preserved, reset `configuredWebDirectories` across reused plugin instances, and parsed `tauri.conf.json` with `litestar.serialization.decode_json` for RFC 8259 JSON compliance. ([#432](https://github.com/litestar-org/litestar-vite/pull/432))
 
 ### Changed
 
 - Re-exported `RouteNameCollisionError` from `litestar_vite.codegen` and documented it in the codegen API reference. ([#432](https://github.com/litestar-org/litestar-vite/pull/432))
 
-## 0.35.0 - 2026-12-06
+## 0.35.0 - 2026-12-07
 
 ### Added
 
@@ -44,11 +57,12 @@ Notable changes to this project are documented in this file.
 
 - Generated `routes.ts` compiles with `noUncheckedIndexedAccess`, including when no routes are exported. ([#424](https://github.com/litestar-org/litestar-vite/pull/424))
 - Bun SDK generation uses project-local Hey API tooling and prints the pinned install command when the tooling is missing. ([#425](https://github.com/litestar-org/litestar-vite/pull/425))
+- Raised `IPCWorkerCrashError` in `WasmIPCTransport._dispatch_sync()` when an async SSR `Promise` fails to settle so exhausted QuickJS contexts are torn down and rebuilt on the next request. ([#428](https://github.com/litestar-org/litestar-vite/pull/428), [#431](https://github.com/litestar-org/litestar-vite/issues/431))
 
 ### Changed
 
 - **Breaking**: Route generation rejects ambiguous route names and preserves existing artifacts. Give the conflicting handlers explicit, unique `name=` values before regenerating. ([#424](https://github.com/litestar-org/litestar-vite/pull/424))
-- Updated the Python and JavaScript dependency locks. The release target builds artifacts after bumping the package version.
+- Updated pinned GitHub Actions SHAs (`actions/setup-node`, `astral-sh/setup-uv`, `github/codeql-action`), bumped `oxfmt` to `^0.81.0`, aligned `CURRENT_NPM_VERSION_RANGES` and example manifests (Vite 8.4.1, Nuxt 4.7.1, Vue, Angular, `@types/node`, and PostCSS), refreshed the Python and JavaScript dependency locks, and updated the release target to build artifacts after bumping the package version. ([#412](https://github.com/litestar-org/litestar-vite/pull/412), [#428](https://github.com/litestar-org/litestar-vite/pull/428))
 
 ## 0.34.0 - 2026-11-19
 
@@ -79,14 +93,16 @@ Notable changes to this project are documented in this file.
 
 ### Fixed
 
-- Fixed AsyncAPI normalization in `normalize_asyncapi_document()` and `_rewrite_operation_references()` so `operation.reply.channel.$ref` and `operation.reply.messages[].$ref` rewrite to re-keyed channel keys alongside `operation.channel` and `operation.messages`, while keeping component-level `$ref` replies intact. ([#395](https://github.com/litestar-org/litestar-vite/issues/395))
+- Fixed AsyncAPI normalization in `normalize_asyncapi_document()` and `_rewrite_operation_references()` so `operation.reply.channel.$ref` and `operation.reply.messages[].$ref` rewrite to re-keyed channel keys alongside `operation.channel` and `operation.messages`, while keeping component-level `$ref` replies intact. ([#395](https://github.com/litestar-org/litestar-vite/issues/395), [#404](https://github.com/litestar-org/litestar-vite/pull/404))
 
 ### Changed
 
-- Updated `litestar-vite-plugin` optional peer dependency `@hey-api/openapi-ts` to `^0.99.0` with `typescript` pinned below `7.0.0` in Dependabot, updated `sveltekit` scaffolding templates to SvelteKit 3 / `@sveltejs/adapter-node` 6 (`#lib/*` imports and inline `sveltekit()` options in `vite.config.ts` without `svelte.config.js`), updated `astro` scaffolding templates to Astro 7 (`@tailwindcss/vite`), and aligned all example `package.json` manifests.
-- Updated `.github/workflows/e2e-examples.yml` to run on Node 24 for Astro 7 compatibility and refreshed Python, JavaScript, and pre-commit dependencies (`uv.lock`, `package-lock.json`, `.pre-commit-config.yaml`).
+- Updated `litestar-vite-plugin` optional peer dependency `@hey-api/openapi-ts` to `^0.99.0` with `typescript` pinned below `7.0.0` in Dependabot, updated `sveltekit` scaffolding templates to SvelteKit 3 / `@sveltejs/adapter-node` 6 (`#lib/*` imports and inline `sveltekit()` options in `vite.config.ts` without `svelte.config.js`), updated `astro` scaffolding templates to Astro 7 (`@tailwindcss/vite`), and aligned all example `package.json` manifests. ([#404](https://github.com/litestar-org/litestar-vite/pull/404))
+- Updated `.github/workflows/e2e-examples.yml` to run on Node 24 for Astro 7 compatibility and refreshed Python, JavaScript, and pre-commit dependencies (`uv.lock`, `package-lock.json`, `.pre-commit-config.yaml`). ([#404](https://github.com/litestar-org/litestar-vite/pull/404))
 
 ## 0.33.0 - 2026-11-03
+
+### Added
 
 - Added first-class Deno 2.x and Bun runtime support: `RuntimeConfig.executor` is detected from
   `bun.lock`/`bun.lockb`, `deno.lock`/`deno.json`/`deno.jsonc`, `pnpm-lock.yaml`,
@@ -119,8 +135,15 @@ Notable changes to this project are documented in this file.
 - Added WebSocket route metadata extraction (`WebSocketRoute` with `protocol="websocket"` and
   AsyncAPI `channel_key` alignment) and type-safe `wsRoute()` / `route.ws()` helpers in generated
   `routes.ts` and `litestar-vite-plugin/helpers`. ([#390](https://github.com/litestar-org/litestar-vite/pull/390))
-- Redesigned the documentation with modular framework and Inertia.js guides, interactive SVG architecture diagrams, runnable standalone examples, and automated Python/TypeScript/CLI reference generation. ([#390](https://github.com/litestar-org/litestar-vite/pull/390))
-- Fixed `process_session_props()` and `process_shared_prop_types()` in `litestar_vite.codegen` emitting raw Python built-in type names (`str`, `int`, `float`, `bool`, `dict`, `list`) into `page-props.ts` instead of mapping them through `python_type_to_typescript()`. ([#389](https://github.com/litestar-org/litestar-vite/issues/389))
+- Added Python 3.15 classifier and CI test matrix coverage (`allow-failure` input in `.github/workflows/test.yml`). ([#381](https://github.com/litestar-org/litestar-vite/pull/381))
+
+### Fixed
+
+- Fixed `process_session_props()` and `process_shared_prop_types()` in `litestar_vite.codegen` emitting raw Python built-in type names (`str`, `int`, `float`, `bool`, `dict`, `list`) into `page-props.ts` instead of mapping them through `python_type_to_typescript()`. ([#389](https://github.com/litestar-org/litestar-vite/issues/389), [#394](https://github.com/litestar-org/litestar-vite/pull/394))
+
+### Changed
+
+- Redesigned the documentation with modular framework and Inertia.js guides, interactive SVG architecture diagrams, runnable standalone examples, and automated Python/TypeScript/CLI reference generation. ([#390](https://github.com/litestar-org/litestar-vite/pull/390), [#394](https://github.com/litestar-org/litestar-vite/pull/394))
 - Updated `_configure_static_files()` documentation and static router handler tests to reflect handler-level `opt` scoping without stale `litestar-security` parent-layer exclusion comments. ([#356](https://github.com/litestar-org/litestar-vite/issues/356))
 
 ## 0.32.0 - 2026-09-28
