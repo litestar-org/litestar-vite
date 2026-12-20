@@ -17,13 +17,13 @@
   "devDependencies": {
     "@hey-api/openapi-ts": "0.99.0",
     "@tailwindcss/vite": "4.3.5",
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "@vitejs/plugin-vue": "6.1.1",
     "@vue/tsconfig": "0.9.1",
     "litestar-vite-plugin": "file:../..",
     "tailwindcss": "4.3.5",
     "typescript": "6.0.3",
-    "vite": "8.4.2",
-    "vue-tsc": "3.4.1"
+    "vite": "8.4.4",
+    "vue-tsc": "3.4.2"
   }
 }
