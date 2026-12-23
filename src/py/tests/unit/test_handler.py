@@ -3,7 +3,7 @@
 import json
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, Mock, patch
 
 import httpx2
@@ -18,6 +18,7 @@ from litestar.testing import AsyncTestClient
 from litestar_vite.config import PathConfig, RuntimeConfig, SPAConfig, ViteConfig
 from litestar_vite.handler import AppHandler
 from litestar_vite.handler import _app as app_module
+from litestar_vite.handler._routing import request_accepts_html
 from litestar_vite.plugin import is_litestar_route
 
 if TYPE_CHECKING:
@@ -1800,3 +1801,174 @@ def test_app_handler_post_vite_json_sync_proxy_token_header(
         assert captured[0].headers.get("x-litestar-proxy-token") == proxy_token
     else:
         assert "x-litestar-proxy-token" not in captured[0].headers
+
+
+@pytest.mark.parametrize(
+    ("raw_headers", "expected"),
+    [
+        pytest.param([], True, id="missing-header"),
+        pytest.param([(b"accept", b"")], True, id="empty-header"),
+        pytest.param([(b"accept", b"   ")], True, id="whitespace-header"),
+        pytest.param([(b"accept", b", ,")], True, id="commas-only"),
+        pytest.param([(b"accept", b"*/*")], True, id="wildcard"),
+        pytest.param([(b"accept", b"text/html")], True, id="exact-html"),
+        pytest.param([(b"accept", b"TEXT/HTML; Q=0.8")], True, id="uppercase-with-q"),
+        pytest.param([(b"accept", b"text/html; charset=utf-8")], True, id="html-with-charset"),
+        pytest.param([(b"accept", b"text/*")], True, id="text-wildcard"),
+        pytest.param(
+            [(b"accept", b"text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")],
+            True,
+            id="browser-default",
+        ),
+        pytest.param([(b"accept", b"application/json, text/plain, */*")], True, id="axios-default"),
+        pytest.param([(b"accept", b"application/json"), (b"accept", b"text/html")], True, id="multiple-headers-allow"),
+        pytest.param([(b"accept", b"text/html;q=0, text/html;q=0.5")], True, id="same-specificity-max-q"),
+        pytest.param([(b"accept", b"text/html;q=invalid")], True, id="invalid-q-falls-back"),
+        pytest.param([(b"accept", b"application/json")], False, id="json-only"),
+        pytest.param([(b"accept", b"application/vnd.api+json")], False, id="vnd-json"),
+        pytest.param([(b"accept", b"text/plain")], False, id="text-plain"),
+        pytest.param([(b"accept", b"text/event-stream")], False, id="sse"),
+        pytest.param([(b"accept", b"application/xhtml+xml")], False, id="xhtml-only"),
+        pytest.param([(b"accept", b"text/html;q=0")], False, id="html-q-zero"),
+        pytest.param([(b"accept", b"*/*;q=0")], False, id="wildcard-q-zero"),
+        pytest.param(
+            [(b"accept", b"application/json, text/html;q=0, */*;q=0.8")], False, id="html-q-zero-overrides-wildcard"
+        ),
+        pytest.param(
+            [(b"accept", b"application/json, text/*;q=0, */*;q=0.8")],
+            False,
+            id="text-wildcard-q-zero-overrides-wildcard",
+        ),
+        pytest.param(
+            [(b"accept", b"application/json"), (b"accept", b"text/plain")], False, id="multiple-headers-reject"
+        ),
+    ],
+)
+def test_request_accepts_html_negotiation(raw_headers: list[tuple[bytes, bytes]], expected: bool) -> None:
+    """RFC 9110 Accept parsing allows missing/HTML/wildcard headers and rejects non-HTML or q=0."""
+    scope: dict[str, Any] = {
+        "type": "http",
+        "method": "GET",
+        "path": "/unknown",
+        "raw_path": b"/unknown",
+        "query_string": b"",
+        "headers": raw_headers,
+        "http_version": "1.1",
+        "scheme": "http",
+        "server": ("testserver.local", 80),
+        "client": ("127.0.0.1", 12345),
+        "state": {},
+    }
+    request: Request[Any, Any, Any] = Request(scope=scope)  # type: ignore[arg-type]
+
+    assert request_accepts_html(request) is expected
+
+
+@pytest.mark.parametrize("dev_mode", [False, True])
+@pytest.mark.parametrize(
+    ("accept_header", "expected_status"),
+    [
+        pytest.param("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", 200, id="browser"),
+        pytest.param("*/*", 200, id="wildcard"),
+        pytest.param("text/*", 200, id="text-wildcard"),
+        pytest.param("application/json, text/plain, */*", 200, id="axios-wildcard"),
+        pytest.param("application/json", 404, id="json"),
+        pytest.param("text/event-stream", 404, id="sse"),
+        pytest.param("text/html;q=0, */*;q=0.8", 404, id="html-q-zero"),
+    ],
+)
+async def test_spa_handler_accept_header_and_single_charset(
+    temp_resource_dir: Path, monkeypatch: pytest.MonkeyPatch, dev_mode: bool, accept_header: str, expected_status: int
+) -> None:
+    """SPA handler respects Accept negotiation and emits a single charset parameter in Content-Type."""
+    monkeypatch.delenv("VITE_DEV_MODE", raising=False)
+    monkeypatch.delenv("VITE_HOT_RELOAD", raising=False)
+
+    config = ViteConfig(
+        mode="spa",
+        dev_mode=dev_mode,
+        paths=PathConfig(resource_dir=temp_resource_dir),
+        runtime=RuntimeConfig(dev_mode=dev_mode),
+    )
+    handler = AppHandler(config)
+
+    if dev_mode:
+        with patch.object(AppHandler, "_fetch_vite_url_sync", Mock(return_value="<html><body>Dev SPA</body></html>")):
+            await handler.initialize_async(vite_url="http://127.0.0.1:5173")
+            app = Litestar(route_handlers=[handler.create_route_handler()])
+            async with AsyncTestClient(app=app) as client:
+                response = await client.get("/unknown", headers={"Accept": accept_header})
+    else:
+        await handler.initialize_async()
+        app = Litestar(route_handlers=[handler.create_route_handler()])
+        async with AsyncTestClient(app=app) as client:
+            response = await client.get("/unknown", headers={"Accept": accept_header})
+
+    assert response.status_code == expected_status
+    if expected_status == 200:
+        assert response.headers["content-type"] == "text/html; charset=utf-8"
+        assert response.headers["vary"] == "Accept"
+    else:
+        assert response.headers["content-type"] == "application/json"
+        assert response.json() == {"status_code": 404, "detail": "Not Found"}
+
+
+async def test_spa_handler_prod_preload_and_early_hints_emit_single_charset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Production SPA with Link preload and Early Hints emits a single charset and preserves Vary."""
+    monkeypatch.delenv("VITE_DEV_MODE", raising=False)
+    monkeypatch.delenv("VITE_HOT_RELOAD", raising=False)
+
+    bundle_dir = tmp_path / "public"
+    manifest_dir = bundle_dir / ".vite"
+    manifest_dir.mkdir(parents=True)
+    (bundle_dir / "index.html").write_text("<html><head></head><body>SPA</body></html>")
+    (manifest_dir / "manifest.json").write_text(json.dumps({"index.html": {"file": "assets/app.js", "isEntry": True}}))
+
+    config = ViteConfig(
+        mode="spa",
+        dev_mode=False,
+        paths=PathConfig(root=tmp_path, bundle_dir=bundle_dir, resource_dir=tmp_path / "src"),
+        runtime=RuntimeConfig(dev_mode=False, link_preload_headers=True, early_hints=True),
+    )
+    handler = AppHandler(config)
+    await handler.initialize_async()
+    app = Litestar(route_handlers=[handler.create_route_handler()])
+
+    async with AsyncTestClient(app=app) as client:
+        response = await client.get("/")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "text/html; charset=utf-8"
+    assert response.headers["vary"] == "Accept"
+    assert "/static/assets/app.js" in response.headers["link"]
+
+
+async def test_spa_handler_cached_route_does_not_leak_html_to_json_accept(
+    temp_resource_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Route-cached production SPA responses stay isolated from non-HTML Accept requests."""
+    monkeypatch.delenv("VITE_DEV_MODE", raising=False)
+    monkeypatch.delenv("VITE_HOT_RELOAD", raising=False)
+
+    config = ViteConfig(
+        mode="spa",
+        paths=PathConfig(resource_dir=temp_resource_dir),
+        runtime=RuntimeConfig(dev_mode=False),
+        spa=SPAConfig(inject_csrf=False, cache_duration=60),
+    )
+    handler = AppHandler(config)
+    await handler.initialize_async()
+    app = Litestar(route_handlers=[handler.create_route_handler()])
+
+    async with AsyncTestClient(app=app) as client:
+        html_response = await client.get("/unknown", headers={"Accept": "text/html"})
+        json_response = await client.get("/unknown", headers={"Accept": "application/json"})
+
+    assert html_response.status_code == 200
+    assert html_response.headers["content-type"] == "text/html; charset=utf-8"
+    assert html_response.headers["vary"] == "Accept"
+    assert json_response.status_code == 404
+    assert json_response.headers["content-type"] == "application/json"
+    assert json_response.json() == {"status_code": 404, "detail": "Not Found"}

@@ -9,7 +9,7 @@ from unittest.mock import Mock
 
 import click
 import pytest
-from litestar import Litestar, get
+from litestar import Litestar, MediaType, get
 from litestar.config.csrf import CSRFConfig
 from litestar.connection import Request
 from litestar.serialization import decode_json
@@ -243,7 +243,7 @@ def test_log_helpers_non_tty_uses_logging(monkeypatch: pytest.MonkeyPatch, caplo
     assert "fail_msg" in caplog.text
 
 
-def test_route_prefix_cache_and_inertia_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_route_prefix_cache_and_static_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
     @get("/api/items")
     async def handler() -> dict[str, str]:
         return {"ok": "yes"}
@@ -258,16 +258,11 @@ def test_route_prefix_cache_and_inertia_not_found(monkeypatch: pytest.MonkeyPatc
 
     assert utils.is_litestar_route("/api/items", app) is True
 
-    sentinel = Mock()
-    monkeypatch.setattr("litestar_vite.inertia.exception_handler.exception_to_http_response", lambda *_: sentinel)
-
-    request = cast("Request[Any, Any, Any]", SimpleNamespace(headers={"x-inertia": "true"}))
-    response = utils.vite_not_found_handler(request, Mock())
-    assert response is sentinel
-
     request = cast("Request[Any, Any, Any]", SimpleNamespace(headers={}))
-    response = utils.vite_not_found_handler(request, Mock())
+    response = utils.static_not_found_handler(request, Mock())
     assert response.status_code == 404
+    assert response.content == b""
+    assert response.media_type == MediaType.TEXT
 
 
 @pytest.mark.parametrize(

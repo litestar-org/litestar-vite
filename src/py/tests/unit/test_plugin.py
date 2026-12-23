@@ -17,9 +17,10 @@ import pytest
 from litestar import Litestar, Request, get, post
 from litestar.config.app import AppConfig
 from litestar.datastructures import CacheControlHeader
-from litestar.exceptions import WebSocketDisconnect
+from litestar.exceptions import NotFoundException, WebSocketDisconnect
 from litestar.middleware import DefineMiddleware
 from litestar.params import FromPath
+from litestar.plugins.problem_details import ProblemDetailsConfig, ProblemDetailsPlugin
 from litestar.routes import HTTPRoute
 from litestar.template.config import TemplateConfig
 from litestar.testing import TestClient
@@ -2551,3 +2552,121 @@ async def test_vite_plugin_lifespan_warns_when_production_assets_missing(
     assert "litestar assets build" in warnings_text
     assert "VITE_DEV_MODE=1" in warnings_text
     assert str(bundle_dir) in warnings_text
+
+
+@pytest.mark.parametrize("plugin_order", ["problem_first", "vite_first"])
+def test_spa_preserves_problem_details_404_and_accept_negotiation(tmp_path: Path, plugin_order: str) -> None:
+    """SPA mode preserves ProblemDetailsPlugin 404s, respects Accept, and emits single charset."""
+    (tmp_path / "index.html").write_text("<html><body>SPA</body></html>", encoding="utf-8")
+    cfg = ViteConfig(
+        mode="spa",
+        dev_mode=False,
+        paths=PathConfig(root=tmp_path, bundle_dir=tmp_path),
+        runtime=RuntimeConfig(
+            extra_route_prefixes=("/api", "/health"), set_static_folders=False, set_environment=False
+        ),
+    )
+
+    @get("/api/items/{item_id:int}")
+    async def get_item(item_id: FromPath[int]) -> dict[str, int]:
+        raise NotFoundException(detail="Item not found")
+
+    problem_plugin = ProblemDetailsPlugin(ProblemDetailsConfig(enable_for_all_http_exceptions=True))
+    vite_plugin = VitePlugin(config=cfg)
+    plugins = [problem_plugin, vite_plugin] if plugin_order == "problem_first" else [vite_plugin, problem_plugin]
+    app = Litestar(route_handlers=[get_item], plugins=plugins)
+
+    with TestClient(app=app) as client:
+        missing_prefix = client.get("/api/nonexistent")
+        missing_health = client.get("/health/missing")
+        raised_not_found = client.get("/api/items/1")
+        json_accept = client.get("/unknown", headers={"Accept": "application/json"})
+        html_accept = client.get("/unknown", headers={"Accept": "text/html"})
+
+    assert missing_prefix.status_code == 404
+    assert missing_prefix.headers["content-type"] == "application/problem+json"
+    assert missing_prefix.json()["status"] == 404
+    assert missing_prefix.json()["title"] == "Not Found"
+
+    assert missing_health.status_code == 404
+    assert missing_health.headers["content-type"] == "application/problem+json"
+    assert missing_health.json()["status"] == 404
+
+    assert raised_not_found.status_code == 404
+    assert raised_not_found.headers["content-type"] == "application/problem+json"
+    assert raised_not_found.json()["title"] == "Item not found"
+
+    assert json_accept.status_code == 404
+    assert json_accept.headers["content-type"] == "application/problem+json"
+    assert json_accept.json()["status"] == 404
+
+    assert html_accept.status_code == 200
+    assert html_accept.headers["content-type"] == "text/html; charset=utf-8"
+    assert html_accept.headers["vary"] == "Accept"
+    assert html_accept.text == "<html><body>SPA</body></html>"
+
+
+def test_spa_preserves_default_litestar_json_404_and_static_text_404(tmp_path: Path) -> None:
+    """Default Litestar JSON 404s work for SPA/API misses while static misses use text/plain."""
+    bundle_dir = tmp_path / "dist"
+    bundle_dir.mkdir()
+    (bundle_dir / "index.html").write_text("<html><body>SPA</body></html>", encoding="utf-8")
+    (bundle_dir / "manifest.json").write_text("{}", encoding="utf-8")
+
+    cfg = ViteConfig(
+        mode="spa",
+        dev_mode=False,
+        paths=PathConfig(root=tmp_path, bundle_dir=bundle_dir, asset_url="/static/"),
+        runtime=RuntimeConfig(extra_route_prefixes=("/api",), set_static_folders=True, set_environment=False),
+    )
+
+    @get("/api/items/{item_id:int}")
+    async def get_item(item_id: FromPath[int]) -> dict[str, int]:
+        raise NotFoundException(detail="Item not found")
+
+    app = Litestar(route_handlers=[get_item], plugins=[VitePlugin(config=cfg)])
+
+    with TestClient(app=app) as client:
+        missing_prefix = client.get("/api/nonexistent")
+        raised_not_found = client.get("/api/items/1")
+        json_accept = client.get("/unknown", headers={"Accept": "application/json"})
+        static_missing = client.get("/static/missing.js")
+        static_manifest = client.get("/static/manifest.json")
+
+    assert missing_prefix.status_code == 404
+    assert missing_prefix.headers["content-type"] == "application/json"
+    assert missing_prefix.json() == {"status_code": 404, "detail": "Not Found"}
+
+    assert raised_not_found.status_code == 404
+    assert raised_not_found.headers["content-type"] == "application/json"
+    assert raised_not_found.json() == {"status_code": 404, "detail": "Item not found"}
+
+    assert json_accept.status_code == 404
+    assert json_accept.headers["content-type"] == "application/json"
+    assert json_accept.json() == {"status_code": 404, "detail": "Not Found"}
+
+    assert static_missing.status_code == 404
+    assert static_missing.headers["content-type"] == "text/plain; charset=utf-8"
+    assert static_missing.content == b""
+
+    assert static_manifest.status_code == 404
+    assert static_manifest.headers["content-type"] == "text/plain; charset=utf-8"
+    assert static_manifest.content == b""
+
+
+def test_template_mode_preserves_default_litestar_json_404(tmp_path: Path) -> None:
+    """Non-SPA apps retain Litestar's default JSON 404 for unmatched routes."""
+    cfg = ViteConfig(
+        mode="template",
+        dev_mode=False,
+        paths=PathConfig(root=tmp_path, bundle_dir=tmp_path),
+        runtime=RuntimeConfig(set_static_folders=False, set_environment=False),
+    )
+    app = Litestar(plugins=[VitePlugin(config=cfg)])
+
+    with TestClient(app=app) as client:
+        response = client.get("/nonexistent")
+
+    assert response.status_code == 404
+    assert response.headers["content-type"] == "application/json"
+    assert response.json() == {"status_code": 404, "detail": "Not Found"}

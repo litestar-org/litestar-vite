@@ -22,7 +22,6 @@ __all__ = (
     "set_app_environment",
     "set_environment",
     "static_not_found_handler",
-    "vite_not_found_handler",
     "write_runtime_config_file",
 )
 
@@ -40,6 +39,7 @@ from typing import TYPE_CHECKING, Any, cast, overload
 
 import click
 import httpx2
+from litestar import MediaType, Response
 from litestar.cli._utils import console  # pyright: ignore[reportPrivateImportUsage]
 from litestar.config.csrf import CSRFConfig
 
@@ -48,7 +48,7 @@ from litestar_vite.config import InertiaConfig, TypeGenConfig
 from litestar_vite.utils import read_bridge_config
 
 if TYPE_CHECKING:
-    from litestar import Litestar, Response
+    from litestar import Litestar
     from litestar.connection import Request
     from litestar.exceptions import NotFoundException
 
@@ -839,36 +839,10 @@ def is_litestar_route(path: str, app: "Litestar") -> bool:
     return any(path == prefix or path.startswith(f"{prefix}/") for prefix in excluded)
 
 
-def static_not_found_handler(
-    _request: "Request[Any, Any, Any]", _exc: "NotFoundException"
-) -> "Response[bytes]":  # pragma: no cover - trivial
-    """Return an empty 404 response for static files routing misses.
+def static_not_found_handler(_request: "Request[Any, Any, Any]", _exc: "NotFoundException") -> Response[bytes]:
+    """Return an empty plain-text 404 response for static files routing misses.
 
     Returns:
-        An empty 404 response.
+        An empty 404 response with a ``text/plain`` media type.
     """
-    from litestar import Response
-
-    return Response(status_code=404, content=b"")
-
-
-def vite_not_found_handler(request: "Request[Any, Any, Any]", exc: "NotFoundException") -> "Response[Any]":
-    """Return a consistent 404 response for missing static assets / routes.
-
-    Inertia requests are delegated to the Inertia exception handler to support
-    redirect_404 configuration.
-
-    Args:
-        request: Incoming request.
-        exc: NotFound exception raised by routing.
-
-    Returns:
-        Response instance for the 404.
-    """
-    from litestar import Response
-
-    from litestar_vite.inertia.exception_handler import exception_to_http_response
-
-    if request.headers.get("x-inertia", "").lower() == "true":
-        return exception_to_http_response(request, exc)
-    return Response(status_code=404, content=b"")
+    return Response(status_code=404, content=b"", media_type=MediaType.TEXT)
