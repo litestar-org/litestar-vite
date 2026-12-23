@@ -2,6 +2,14 @@
 
 Notable changes to this project are documented in this file.
 
+## 0.36.3 - 2026-12-23
+
+### Fixed
+
+- Removed the global `NotFoundException` override (`vite_not_found_handler`) from `VitePlugin.on_app_init()` so misses under `RuntimeConfig.extra_route_prefixes`, unmatched routes, and route-raised `NotFoundException` responses resolve through Litestar's default JSON 404 handler, `ProblemDetailsPlugin`, or `InertiaPlugin`. Set `MediaType.TEXT` on router-scoped `static_not_found_handler()` so empty static 404 responses emit `text/plain; charset=utf-8` instead of `application/json`. ([#449](https://github.com/litestar-org/litestar-vite/issues/449))
+- Updated `_resolve_spa_route()` in `litestar_vite.handler._routing` to check the request `Accept` header via `request_accepts_html()` (handling RFC 9110 specificity and `q=0` rejections while allowing missing or wildcard headers), emit `Vary: Accept`, and pass `spa_cache_key_builder` to cached production SPA routes in `AppHandler.create_route_handler()` so cached HTML is never returned to non-HTML clients. ([#449](https://github.com/litestar-org/litestar-vite/issues/449))
+- Switched `spa_handler_dev()` and `spa_handler_prod()` to pass `MediaType.HTML` instead of `"text/html; charset=utf-8"` so Litestar emits `Content-Type: text/html; charset=utf-8` once without a duplicate `charset` parameter. ([#449](https://github.com/litestar-org/litestar-vite/issues/449))
+
 ## 0.36.2 - 2026-12-16
 
 ### Fixed

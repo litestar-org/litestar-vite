@@ -1,22 +1,26 @@
 """SPA route handlers and routing helpers."""
 
+import math
 from contextlib import suppress
 from typing import TYPE_CHECKING, Any, cast
 
-from litestar import Response
+from litestar import MediaType, Response
+from litestar.config.response_cache import ResponseCacheConfig, default_cache_key_builder
 from litestar.exceptions import ImproperlyConfiguredException, NotFoundException
 
 from litestar_vite.loader import EarlyHintsASGIResponse
 from litestar_vite.plugin import is_litestar_route
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from litestar.connection import Request
     from litestar.response.base import ASGIResponse
 
     from litestar_vite.handler._app import AppHandler
 
 
-_HTML_MEDIA_TYPE = "text/html; charset=utf-8"
+_HTML_MEDIA_RANGE_SPECIFICITY: dict[str, int] = {"text/html": 2, "text/*": 1, "*/*": 0}
 
 
 class _PreloadHTMLResponse(Response[bytes]):
@@ -109,29 +113,72 @@ def get_spa_handler_from_request(
     raise ImproperlyConfiguredException(msg)
 
 
-def _resolve_spa_route(request: "Request[Any, Any, Any]") -> "AppHandler":
-    """Reject non-SPA paths and resolve the handler for an SPA request.
+def request_accepts_html(request: "Request[Any, Any, Any]") -> bool:
+    """Return whether the request ``Accept`` header permits an HTML SPA response.
 
-    Both the dev and production handlers apply identical routing guards; only the body
-    they produce differs.
+    Missing or empty ``Accept`` headers default to allowing HTML so browsers,
+    ``curl``, and test clients work without extra headers. When an explicit
+    ``Accept`` header is present, the most specific media range matching
+    ``text/html`` (``text/html`` > ``text/*`` > ``*/*``) determines acceptance
+    and must carry a quality value greater than zero.
 
     Args:
-        request: Incoming request.
+        request: Incoming Litestar request.
 
     Returns:
-        The SPA handler configured for this route.
-
-    Raises:
-        NotFoundException: If the path matches a static asset or a Litestar route.
+        True when the client accepts ``text/html`` or sent no ``Accept`` preference.
     """
-    path = request.url.path
-    opt = get_route_opt(request)
-    asset_prefix = get_route_asset_prefix(request, opt=opt)
-    if is_static_asset_path(path, asset_prefix):
-        raise NotFoundException(detail=f"Static asset path: {path}")
-    if path != "/" and is_litestar_route(path, request.app):
-        raise NotFoundException(detail=f"Not an SPA route: {path}")
-    return get_spa_handler_from_request(request, opt=opt)
+    accept_headers = request.headers.getall("accept", [])
+    raw_accept = ",".join(value for value in accept_headers if value.strip())
+    if not raw_accept:
+        return True
+
+    best_specificity = -1
+    best_quality = 0.0
+    has_media_range = False
+
+    for raw_range in raw_accept.split(","):
+        token = raw_range.strip()
+        if not token:
+            continue
+        has_media_range = True
+        parts = token.split(";")
+        specificity = _HTML_MEDIA_RANGE_SPECIFICITY.get(parts[0].strip().lower())
+        if specificity is None:
+            continue
+
+        quality = _parse_accept_quality(parts[1:])
+        if specificity > best_specificity:
+            best_specificity = specificity
+            best_quality = quality
+        elif specificity == best_specificity:
+            best_quality = max(best_quality, quality)
+
+    if not has_media_range:
+        return True
+    return best_specificity >= 0 and best_quality > 0.0
+
+
+def spa_cache_key_builder(request: "Request[Any, Any, Any]") -> str:
+    """Build a response cache key that separates HTML-accepting requests from non-HTML ones.
+
+    Delegates to the application's configured response cache key builder when
+    available, then appends a boolean suffix so cached SPA HTML is never served
+    to clients whose ``Accept`` header rejects ``text/html``.
+
+    Args:
+        request: Incoming Litestar request.
+
+    Returns:
+        Cache key string scoped by HTML acceptance.
+    """
+    cache_config = getattr(request.app, "response_cache_config", None)
+    key_builder: "Callable[[Request[Any, Any, Any]], str]" = (
+        cast("Callable[[Request[Any, Any, Any]], str]", cache_config.key_builder)  # pyright: ignore[reportUnknownMemberType]
+        if isinstance(cache_config, ResponseCacheConfig)
+        else default_cache_key_builder
+    )
+    return f"{key_builder(request)}:html={int(request_accepts_html(request))}"
 
 
 async def spa_handler_dev(request: "Request[Any, Any, Any]") -> Response[str]:
@@ -142,7 +189,7 @@ async def spa_handler_dev(request: "Request[Any, Any, Any]") -> Response[str]:
     """
     spa_handler = _resolve_spa_route(request)
     html = await spa_handler.get_html(request)
-    return Response(content=html, status_code=200, media_type=_HTML_MEDIA_TYPE)
+    return Response(content=html, status_code=200, media_type=MediaType.HTML, headers={"Vary": "Accept"})
 
 
 async def spa_handler_prod(request: "Request[Any, Any, Any]") -> Response[bytes]:
@@ -154,16 +201,64 @@ async def spa_handler_prod(request: "Request[Any, Any, Any]") -> Response[bytes]
     spa_handler = _resolve_spa_route(request)
     body = await spa_handler.get_bytes(request)
     preload_headers = spa_handler.get_preload_headers()
-    headers: dict[str, str] | None = None
+    headers: dict[str, str] = {"Vary": "Accept"}
     if preload_headers and spa_handler.config.link_preload_headers:
-        headers = {"Link": ", ".join(preload_headers)}
+        headers["Link"] = ", ".join(preload_headers)
     if preload_headers and spa_handler.config.early_hints:
         return _PreloadHTMLResponse(
             content=body,
             status_code=200,
-            media_type=_HTML_MEDIA_TYPE,
+            media_type=MediaType.HTML,
             headers=headers,
             preload_headers=preload_headers,
             early_hints=True,
         )
-    return Response(content=body, status_code=200, media_type=_HTML_MEDIA_TYPE, headers=headers)
+    return Response(content=body, status_code=200, media_type=MediaType.HTML, headers=headers)
+
+
+def _parse_accept_quality(params: list[str]) -> float:
+    """Parse the RFC 9110 ``q`` quality parameter from media-range parameters.
+
+    Returns:
+        Parsed quality value in ``[0.0, 1.0]``, or ``1.0`` when omitted or invalid.
+    """
+    for raw_param in params:
+        key, sep, value = raw_param.partition("=")
+        if not sep or key.strip().lower() != "q":
+            continue
+        try:
+            quality = float(value.strip())
+        except ValueError:
+            return 1.0
+        if math.isnan(quality):
+            return 1.0
+        return max(0.0, min(1.0, quality))
+    return 1.0
+
+
+def _resolve_spa_route(request: "Request[Any, Any, Any]") -> "AppHandler":
+    """Reject non-SPA requests and resolve the handler for an SPA request.
+
+    Both the dev and production handlers apply identical routing guards; only the body
+    they produce differs.
+
+    Args:
+        request: Incoming request.
+
+    Returns:
+        The SPA handler configured for this route.
+
+    Raises:
+        NotFoundException: If the path matches a static asset or a Litestar route,
+            or the request ``Accept`` header rejects HTML.
+    """
+    path = request.url.path
+    opt = get_route_opt(request)
+    asset_prefix = get_route_asset_prefix(request, opt=opt)
+    if is_static_asset_path(path, asset_prefix):
+        raise NotFoundException
+    if path != "/" and is_litestar_route(path, request.app):
+        raise NotFoundException
+    if not request_accepts_html(request):
+        raise NotFoundException
+    return get_spa_handler_from_request(request, opt=opt)

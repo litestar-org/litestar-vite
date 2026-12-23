@@ -23,7 +23,7 @@ from litestar.utils.empty import value_or_default
 from litestar.utils.scope.state import ScopeState
 
 from litestar_vite.config import InertiaConfig
-from litestar_vite.handler._routing import spa_handler_dev, spa_handler_prod
+from litestar_vite.handler._routing import spa_cache_key_builder, spa_handler_dev, spa_handler_prod
 from litestar_vite.html_transform import (
     escape_json_for_html,
     inject_head_script,
@@ -745,6 +745,12 @@ class AppHandler:
         cache_duration = self._spa_config.cache_duration if self._spa_config else 0
         if cache_duration > 0 and not self.inject_csrf:
             return get(
-                path=paths, name="vite_spa", opt=opt, include_in_schema=False, cache=cache_duration, guards=guards
+                path=paths,
+                name="vite_spa",
+                opt=opt,
+                include_in_schema=False,
+                cache=cache_duration,
+                cache_key_builder=spa_cache_key_builder,
+                guards=guards,
             )(spa_handler_prod)
         return get(path=paths, name="vite_spa", opt=opt, include_in_schema=False, guards=guards)(spa_handler_prod)

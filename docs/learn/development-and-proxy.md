@@ -54,7 +54,7 @@ config = ViteConfig(
 )
 ```
 
-With `extra_route_prefixes` configured, a request to `/api/nonexistent` returns a proper Litestar 404 Not Found JSON response instead of serving `index.html`.
+With `extra_route_prefixes` configured, a request to `/api/nonexistent` returns a Litestar 404 Not Found JSON response (or a `ProblemDetailsPlugin` response when configured) instead of serving `index.html`. SPA fallback also checks the request `Accept` header and returns a 404 when a client explicitly requests non-HTML media types such as `Accept: application/json`.
 
 ---
 

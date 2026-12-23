@@ -353,7 +353,9 @@ async def test_inertia_header_redirects_client_errors_without_route_component(
         pytest.param(
             PermissionDeniedException(detail="forbidden"), {"status_code": 403, "detail": "forbidden"}, id="forbidden"
         ),
-        pytest.param(NotFoundException(detail="missing item"), None, id="not-found"),
+        pytest.param(
+            NotFoundException(detail="missing item"), {"status_code": 404, "detail": "missing item"}, id="not-found"
+        ),
         pytest.param(_unavailable_error(), {"status_code": 503, "detail": "Internal Server Error"}, id="unavailable"),
     ],
 )
@@ -363,7 +365,7 @@ async def test_requests_without_inertia_header_keep_default_error_responses(
     template_config: TemplateConfig[Any],
     caplog: pytest.LogCaptureFixture,
     exc: HTTPException,
-    expected_body: "dict[str, Any] | None",
+    expected_body: "dict[str, Any]",
 ) -> None:
     """Requests without X-Inertia keep the default error responses with no flash or redirect."""
     inertia_plugin.config.redirect_unauthorized_to = "/login"
@@ -397,10 +399,7 @@ async def test_requests_without_inertia_header_keep_default_error_responses(
     assert "location" not in response.headers
     assert "_messages" not in session_data
     assert "_errors" not in session_data
-    if expected_body is None:
-        assert response.content == b""
-    else:
-        assert response.json() == expected_body
+    assert response.json() == expected_body
     if exc.status_code >= 500:
         assert "upstream secret" not in response.text
         assert "db.internal" not in response.text
@@ -410,11 +409,17 @@ async def test_requests_without_inertia_header_keep_default_error_responses(
         assert caplog.records == []
 
 
+@pytest.mark.parametrize("plugin_order", ["inertia_first", "vite_first"])
 @pytest.mark.parametrize(("method", "path"), [("GET", "/missing"), ("POST", "/only-get")])
 async def test_unmatched_routes_retain_redirect_404_with_inertia_header(
-    inertia_plugin: InertiaPlugin, vite_plugin: VitePlugin, template_config: TemplateConfig[Any], method: str, path: str
+    inertia_plugin: InertiaPlugin,
+    vite_plugin: VitePlugin,
+    template_config: TemplateConfig[Any],
+    plugin_order: str,
+    method: str,
+    path: str,
 ) -> None:
-    """Unmatched 404 and 405 requests with X-Inertia still follow redirect_404."""
+    """Unmatched 404 and 405 requests with X-Inertia still follow redirect_404 regardless of plugin order."""
     inertia_plugin.config.redirect_404 = "/"
 
     @get("/", component="Home")
@@ -425,10 +430,12 @@ async def test_unmatched_routes_retain_redirect_404_with_inertia_header(
     async def only_get() -> dict[str, str]:
         return {"page": "only-get"}
 
+    plugins = [inertia_plugin, vite_plugin] if plugin_order == "inertia_first" else [vite_plugin, inertia_plugin]
+
     with create_test_client(
         route_handlers=[home, only_get],
         debug=False,
-        plugins=[inertia_plugin, vite_plugin],
+        plugins=plugins,
         template_config=template_config,
         middleware=[ServerSideSessionConfig().middleware],
         stores={"sessions": MemoryStore()},

@@ -8,7 +8,7 @@ import importlib
 import os
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from litestar.exceptions import NotFoundException, SerializationException
@@ -48,7 +48,6 @@ from litestar_vite.plugin._utils import (
     set_app_environment,
     set_environment,
     static_not_found_handler,
-    vite_not_found_handler,
 )
 from litestar_vite.utils import read_hotfile_url
 
@@ -61,7 +60,7 @@ if TYPE_CHECKING:
     from litestar import Litestar
     from litestar.config.app import AppConfig
     from litestar.middleware import ASGIMiddleware
-    from litestar.types import ControllerRouterHandler, ExceptionHandlersMap
+    from litestar.types import ControllerRouterHandler
 
     from litestar_vite.config import InertiaSSRConfig, ViteConfig
     from litestar_vite.fragments import FragmentEngine
@@ -787,7 +786,6 @@ class VitePlugin(InitPlugin, CLIPlugin):
         This method wires up supporting configuration for dev/prod operation:
 
         - Adds types used by generated handlers to the signature namespace.
-        - Ensures a consistent NotFound handler for asset/proxy lookups.
         - Registers optional Inertia and Jinja integrations.
         - Configures static file routing when enabled.
         - Configures dev proxy middleware based on proxy_mode.
@@ -815,11 +813,6 @@ class VitePlugin(InitPlugin, CLIPlugin):
 
         if self._config.trusted_proxies is not None:
             app_config.middleware.insert(0, ProxyHeadersMiddleware(trusted_hosts=self._config.trusted_proxies))
-
-        handlers: ExceptionHandlersMap = cast("ExceptionHandlersMap", app_config.exception_handlers or {})  # pyright: ignore
-        if NotFoundException not in handlers:
-            handlers[NotFoundException] = vite_not_found_handler
-            app_config.exception_handlers = handlers  # pyright: ignore[reportUnknownMemberType]
 
         if self._config.inertia is not None:
             app_config = self._configure_inertia(app_config)
