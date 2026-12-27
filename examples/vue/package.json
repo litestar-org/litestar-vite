@@ -10,18 +10,18 @@
     "generate-types": "openapi-ts --config openapi-ts.config.ts"
   },
   "dependencies": {
-    "vue": "3.5.47"
+    "vue": "3.5.48"
   },
   "devDependencies": {
     "@hey-api/openapi-ts": "0.99.0",
     "@tailwindcss/vite": "4.3.5",
-    "@types/node": "26.6.11",
-    "@vitejs/plugin-vue": "6.1.1",
+    "@types/node": "26.6.12",
+    "@vitejs/plugin-vue": "6.1.2",
     "@vue/tsconfig": "0.9.1",
     "litestar-vite-plugin": "file:../..",
     "tailwindcss": "4.3.5",
     "typescript": "6.0.3",
-    "vite": "8.4.2",
-    "vue-tsc": "3.4.1"
+    "vite": "8.4.6",
+    "vue-tsc": "3.4.4"
   }
 }
