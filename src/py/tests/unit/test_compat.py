@@ -166,13 +166,13 @@ def test_to_asgi_response_v3_path_strips_app_and_merges_encoded_headers(monkeypa
         spy_to_asgi_response,
         "req",
         headers=original_headers,
-        encoded_headers=[(b"x-keep", b"encoded-override"), (b"x-latin", b"caf\xe9"), (b"x-latin", b"duplicate")],
+        encoded_headers=[(b"x-keep", b"encoded-override"), (b"x-latin", b"latin-\xe9"), (b"x-latin", b"duplicate")],
     )
     assert result.status_code == 200
     assert "app" not in captured["kwargs"]
     assert "encoded_headers" not in captured["kwargs"]
     assert original_headers == {"X-Keep": "caller"}
-    assert captured["kwargs"]["headers"] == {"X-Keep": "caller", "x-latin": "caf\xe9"}
+    assert captured["kwargs"]["headers"] == {"X-Keep": "caller", "x-latin": "latin-\xe9"}
 
 
 def test_to_asgi_response_v3_path_empty_encoded_headers_keeps_headers(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -241,9 +241,9 @@ def test_create_asgi_response_v3_header_shapes(
 ) -> None:
     monkeypatch.setattr(_compat, "HAS_ENCODED_HEADERS", False)
     response = create_asgi_response(
-        body=b"ok", headers=headers, encoded_headers=[(b"x-enc", b"caf\xe9")], status_code=200
+        body=b"ok", headers=headers, encoded_headers=[(b"x-enc", b"latin-\xe9")], status_code=200
     )
-    assert response.headers.get("x-enc") == "caf\xe9"
+    assert response.headers.get("x-enc") == "latin-\xe9"
     for name, value in expected_other:
         assert value in response.headers.getall(name)
 
