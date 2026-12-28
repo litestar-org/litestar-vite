@@ -1,8 +1,12 @@
 """Unit tests for the documentation code example verification gate."""
 
+import importlib.util
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -37,9 +41,36 @@ def test_gate_fails_on_known_bad_fixture(repo_root: Path) -> None:
     assert result.returncode != 0, f"Expected non-zero exit, got {result.returncode}.\nOutput:\n{combined_output}"
     assert "docs-example:" in combined_output
     assert "tools/docs_examples/fixtures/known_bad.rst" in combined_output
-    assert "onEvent" in combined_output
+    if _is_strict_env() or _has_local_tsc(repo_root):
+        assert "onEvent" in combined_output
     assert "websocket_listener" in combined_output
     assert "enabled" in combined_output
+
+
+@pytest.mark.parametrize(
+    ("strict_value", "expect_diagnostic"), [(None, False), ("0", False), ("1", True), ("true", True)]
+)
+def test_typescript_check_missing_compiler_behavior(
+    tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch, strict_value: str | None, expect_diagnostic: bool
+) -> None:
+    """Verify TypeScript verification skips cleanly without node_modules unless strict mode is enabled."""
+    gate_module = _load_gate_module(repo_root)
+    if strict_value is None:
+        monkeypatch.delenv("DOCS_EXAMPLES_STRICT", raising=False)
+    else:
+        monkeypatch.setenv("DOCS_EXAMPLES_STRICT", strict_value)
+
+    block = gate_module.CodeBlock(
+        rst_path=Path("docs/example.md"), first_body_line=10, lang="ts", code="const value: number = 1;\n"
+    )
+    diagnostics = gate_module.check_typescript_blocks([block], tmp_path / "work", tmp_path)
+
+    if expect_diagnostic:
+        assert len(diagnostics) == 1
+        assert "TypeScript compiler unavailable" in diagnostics[0].message
+        assert "npm ci" in diagnostics[0].message
+    else:
+        assert diagnostics == []
 
 
 def test_gate_passes_on_docs_tree(repo_root: Path) -> None:
@@ -100,3 +131,22 @@ def test_skip_marker_is_honored(tmp_path: Path, repo_root: Path) -> None:
     assert result.returncode == 0, (
         f"Expected gate to pass on skipped blocks, got {result.returncode}.\nOutput:\n{result.stdout}\n{result.stderr}"
     )
+
+
+def _has_local_tsc(repo_root: Path) -> bool:
+    return shutil.which("node") is not None and (repo_root / "node_modules" / "typescript" / "bin" / "tsc").is_file()
+
+
+def _is_strict_env() -> bool:
+    return os.getenv("DOCS_EXAMPLES_STRICT", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _load_gate_module(repo_root: Path) -> Any:
+    gate_script = repo_root / "tools" / "check_docs_examples.py"
+    spec = importlib.util.spec_from_file_location("_check_docs_examples", gate_script)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module

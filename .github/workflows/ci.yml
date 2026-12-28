@@ -40,6 +40,9 @@ jobs:
       - name: Compile generated routes with strict TypeScript
         run: uv run --no-sync pytest src/py/tests/unit/test_codegen.py -k "test_generate_routes_ts_is_valid_typescript or test_generated_tauri_routes_factory_is_per_origin_and_strictly_typed"
 
+      - name: Verify documentation code example gate with strict TypeScript
+        run: DOCS_EXAMPLES_STRICT=1 uv run --no-sync pytest src/py/tests/unit/test_docs_examples_gate.py
+
       - name: Install prek hooks
         run: uv run prek install
 
