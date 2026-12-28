@@ -1,7 +1,10 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
+import { registerPreloadErrorHandler } from "litestar-vite-plugin/helpers";
 import App from "./App";
 import "./App.css";
+
+registerPreloadErrorHandler();
 
 createRoot(document.getElementById("app")!).render(
   <StrictMode>

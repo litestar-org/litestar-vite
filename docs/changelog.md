@@ -2,6 +2,16 @@
 
 Notable changes to this project are documented in this file.
 
+## 0.37.0 - 2026-12-28
+
+### Added
+
+- Exported `registerPreloadErrorHandler()`, `clearPreloadErrorState()`, `getPreloadErrorChunkKey()`, and `DEFAULT_PRELOAD_ERROR_STORAGE_KEY` from `litestar-vite-plugin/helpers` to recover from Vite `vite:preloadError` stale-chunk failures after deployments with once-per-chunk `sessionStorage` reload guards, and wired `registerPreloadErrorHandler()` into the standalone SPA scaffolding templates (`react`, `react-router`, `react-tanstack`, `vue`, `svelte`, and `angular`). ([#455](https://github.com/litestar-org/litestar-vite/issues/455))
+
+### Changed
+
+- Refreshed Python (`uv.lock`), JavaScript (`package-lock.json`), and pre-commit (`ruff-pre-commit` `v0.17.8`) lockfiles, including updated `httpx2` (`2.18.2`), `zensical` (`0.1.8`), and `ruff` (`0.17.8`) releases.
+
 ## 0.36.3 - 2026-12-23
 
 ### Fixed

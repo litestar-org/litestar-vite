@@ -1,5 +1,8 @@
 import { createApp } from "vue";
+import { registerPreloadErrorHandler } from "litestar-vite-plugin/helpers";
 import "./style.css";
 import App from "./App.vue";
+
+registerPreloadErrorHandler();
 
 createApp(App).mount("#app");

@@ -1,8 +1,11 @@
 import { bootstrapApplication } from "@angular/platform-browser";
+import { registerPreloadErrorHandler } from "litestar-vite-plugin/helpers";
 
 import { AppComponent } from "./app/app.component";
 import { appConfig } from "./app/app.config";
 {% if use_tailwind %}import "./styles.css";{% endif %}
+
+registerPreloadErrorHandler();
 
 bootstrapApplication(AppComponent, appConfig).catch((err) =>
   console.error("Bootstrap failed:", err)
