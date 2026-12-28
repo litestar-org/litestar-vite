@@ -51,7 +51,7 @@ export interface PluginConfig {
   /**
    * The public directory where all compiled/bundled assets should be written.
    *
-   * @default 'public/dist'
+   * @default 'public'
    */
   bundleDir?: string
   /**
@@ -106,7 +106,7 @@ export interface PluginConfig {
   /**
    * Utilize TLS certificates.
    *
-   * @default null
+   * @default false
    */
   detectTls?: string | boolean | null
   /**

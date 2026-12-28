@@ -309,11 +309,11 @@ Configuration options for the Litestar integration.
 
 | Property | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `apiProxy?` | `string` | — | — |
-| `apiPrefix?` | `string` | — | — |
-| `types?` | <code>boolean &#124; "auto" &#124; TypesConfigShape</code> | — | — |
-| `verbose?` | `boolean` | — | — |
-| `executor?` | `IntegrationExecutor` | — | — |
+| `apiProxy?` | `string` | `'http://localhost:8000'` | Litestar backend URL that API requests are proxied to. |
+| `apiPrefix?` | `string` | `'/api'` | Path prefix treated as backend API routes. |
+| `types?` | <code>boolean &#124; "auto" &#124; TypesConfigShape</code> | `undefined (auto-detect from .litestar.json)` | Type generation. `true` enables with defaults, `false` disables, or pass an object to override individual fields. |
+| `verbose?` | `boolean` | `false` | Log integration activity. |
+| `executor?` | `IntegrationExecutor` | — | JavaScript runtime executor for package commands. Overrides the executor reported by Python in `.litestar.json`. |
 
 #### `litestarAstro`
 
@@ -353,11 +353,11 @@ Configuration options for the Litestar integration.
 
 | Property | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `apiProxy?` | `string` | — | — |
-| `apiPrefix?` | `string` | — | — |
-| `types?` | <code>boolean &#124; "auto" &#124; TypesConfigShape</code> | — | — |
-| `verbose?` | `boolean` | — | — |
-| `executor?` | `IntegrationExecutor` | — | — |
+| `apiProxy?` | `string` | `'http://localhost:8000'` | Litestar backend URL that API requests are proxied to. |
+| `apiPrefix?` | `string` | `'/api'` | Path prefix treated as backend API routes. |
+| `types?` | <code>boolean &#124; "auto" &#124; TypesConfigShape</code> | `undefined (auto-detect from .litestar.json)` | Type generation. `true` enables with defaults, `false` disables, or pass an object to override individual fields. |
+| `verbose?` | `boolean` | `false` | Log integration activity. |
+| `executor?` | `IntegrationExecutor` | — | JavaScript runtime executor for package commands. Overrides the executor reported by Python in `.litestar.json`. |
 
 #### `litestarSvelteKit`
 
@@ -437,11 +437,11 @@ Configuration options for the Litestar integration.
 
 | Property | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `apiProxy?` | `string` | — | — |
-| `apiPrefix?` | `string` | — | — |
-| `types?` | <code>boolean &#124; "auto" &#124; TypesConfigShape</code> | — | — |
-| `verbose?` | `boolean` | — | — |
-| `executor?` | `IntegrationExecutor` | — | — |
+| `apiProxy?` | `string` | `'http://localhost:8000'` | Litestar backend URL that API requests are proxied to. |
+| `apiPrefix?` | `string` | `'/api'` | Path prefix treated as backend API routes. |
+| `types?` | <code>boolean &#124; "auto" &#124; TypesConfigShape</code> | `undefined (auto-detect from .litestar.json)` | Type generation. `true` enables with defaults, `false` disables, or pass an object to override individual fields. |
+| `verbose?` | `boolean` | `false` | Log integration activity. |
+| `executor?` | `IntegrationExecutor` | — | JavaScript runtime executor for package commands. Overrides the executor reported by Python in `.litestar.json`. |
 
 #### `litestarModule`
 

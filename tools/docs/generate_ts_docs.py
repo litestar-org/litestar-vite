@@ -251,6 +251,40 @@ def _parse_interface_field_line(
     )
 
 
+def _update_nesting_depth(line: str, depth: int) -> int:
+    """Update bracket nesting depth across a single line outside strings and comments."""
+    idx = 0
+    length = len(line)
+    quote: str | None = None
+    current = depth
+    while idx < length:
+        ch = line[idx]
+        if quote is not None:
+            if ch == "\\" and idx + 1 < length:
+                idx += 2
+                continue
+            if ch == quote:
+                quote = None
+            idx += 1
+            continue
+        if line.startswith("//", idx):
+            break
+        if line.startswith("/*", idx):
+            end_comment = line.find("*/", idx + 2)
+            if end_comment == -1:
+                break
+            idx = end_comment + 2
+            continue
+        if ch in "'\"`":
+            quote = ch
+        elif ch in "{([":
+            current += 1
+        elif ch in "})]":
+            current = max(0, current - 1)
+        idx += 1
+    return current
+
+
 def _parse_interface_properties(body: str) -> tuple[InterfaceProperty, ...]:
     """Extract top-level fields from an interface body."""
     props: list[InterfaceProperty] = []
@@ -261,36 +295,45 @@ def _parse_interface_properties(body: str) -> tuple[InterfaceProperty, ...]:
     length = len(body)
 
     while idx < length:
-        if depth == 0 and body.startswith("/**", idx):
-            end_comment = body.find("*/", idx + 3)
-            if end_comment == -1:
-                break
-            pending_jsdoc, pending_default, _ = _clean_jsdoc(body[idx + 3 : end_comment])
-            idx = end_comment + 2
-            continue
-
-        ch = body[idx]
-        if ch in "{([":
-            depth += 1
-            idx += 1
-            continue
-        if ch in "})]":
-            depth = max(0, depth - 1)
-            idx += 1
-            continue
-
         if depth == 0:
-            line_end = body.find("\n", idx)
-            if line_end == -1:
-                line_end = length
-            prop, idx = _parse_interface_field_line(body, idx, line_end, pending_jsdoc, pending_default)
-            if prop is not None:
-                props.append(prop)
-                pending_jsdoc = ""
-                pending_default = None
+            while idx < length and body[idx].isspace():
+                idx += 1
+            if idx >= length:
+                break
+            if body.startswith("/**", idx) and not body.startswith("/**/", idx):
+                end_comment = body.find("*/", idx + 3)
+                if end_comment == -1:
+                    break
+                pending_jsdoc, pending_default, _ = _clean_jsdoc(body[idx + 3 : end_comment])
+                idx = end_comment + 2
+                continue
+            if body.startswith("/*", idx):
+                end_comment = body.find("*/", idx + 2)
+                idx = length if end_comment == -1 else end_comment + 2
+                continue
+
+        line_end = body.find("\n", idx)
+        if line_end == -1:
+            line_end = length
+        line = body[idx:line_end].strip()
+
+        if depth > 0:
+            depth = _update_nesting_depth(line, depth)
+            idx = line_end + 1
             continue
 
-        idx += 1
+        prop, next_idx = _parse_interface_field_line(body, idx, line_end, pending_jsdoc, pending_default)
+        if prop is not None:
+            props.append(prop)
+            pending_jsdoc = ""
+            pending_default = None
+            if next_idx == line_end + 1:
+                depth = _update_nesting_depth(line, depth)
+        elif line and not line.startswith("//"):
+            pending_jsdoc = ""
+            pending_default = None
+            depth = _update_nesting_depth(line, depth)
+        idx = next_idx
 
     return tuple(props)
 
@@ -631,8 +674,15 @@ def _escape_cell(value: str) -> str:
 def _format_code_cell(value: str) -> str:
     """Format a code value for a Markdown table cell without literal backslash escapes."""
     cleaned = " ".join(value.splitlines()).strip()
-    if "|" in cleaned:
-        escaped = cleaned.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("|", "&#124;")
+    if "|" in cleaned or "`" in cleaned:
+        escaped = (
+            cleaned
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("|", "&#124;")
+            .replace("`", "&#96;")
+        )
         return f"<code>{escaped}</code>"
     return f"`{cleaned}`"
 

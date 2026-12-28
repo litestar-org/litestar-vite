@@ -68,7 +68,7 @@ export interface TypesConfigShape {
   /**
    * Enable type generation.
    *
-   * @default false
+   * @default true
    */
   enabled?: boolean
   /** Directory for generated TypeScript output. Framework-specific default. */

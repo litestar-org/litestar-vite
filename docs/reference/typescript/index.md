@@ -39,24 +39,24 @@ export interface PluginConfig
 
 | Property | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `input` | <code>string &#124; string[]</code> | — | — |
-| `assetUrl?` | `string` | — | — |
-| `deployAssetUrl?` | `string` | — | — |
-| `bundleDir?` | `string` | — | — |
-| `staticDir?` | `string` | — | — |
-| `resourceDir?` | `string` | — | — |
-| `hotFile?` | `string` | — | — |
-| `ssr?` | <code>string &#124; string[]</code> | — | — |
-| `devSsr?` | `DevSsrOptions` | — | — |
-| `ssrOutDir?` | `string` | — | — |
-| `refresh?` | <code>boolean &#124; string &#124; string[] &#124; RefreshConfig &#124; RefreshConfig[]</code> | — | — |
-| `detectTls?` | <code>string &#124; boolean &#124; null</code> | — | — |
-| `autoDetectIndex?` | `boolean` | — | — |
-| `inertiaMode?` | `boolean` | — | — |
-| `transformOnServe?` | `(code: string, url: DevServerUrl) => string` | — | — |
-| `types?` | <code>boolean &#124; "auto" &#124; TypesConfig</code> | — | — |
-| `executor?` | <code>"node" &#124; "bun" &#124; "deno" &#124; "yarn" &#124; "pnpm"</code> | — | — |
-| `host?` | `string` | — | — |
+| `input` | <code>string &#124; string[]</code> | — | The path or paths of the entry points to compile. |
+| `assetUrl?` | `string` | `'/static/'` | The base path to use for all asset URLs. |
+| `deployAssetUrl?` | `string` | — | Optional asset URL to use only during production builds. |
+| `bundleDir?` | `string` | `'public'` | The public directory where all compiled/bundled assets should be written. |
+| `staticDir?` | `string` | <code>&#96;${resourceDir}/public&#96;</code> | Directory for static, unprocessed assets. |
+| `resourceDir?` | `string` | `'src'` | Litestar's public assets directory.  These are the assets that Vite will serve when developing. |
+| `hotFile?` | `string` | <code>&#96;${bundleDir}/hot&#96;</code> | The path to the "hot" file. |
+| `ssr?` | <code>string &#124; string[]</code> | — | The path of the SSR entry point. |
+| `devSsr?` | `DevSsrOptions` | — | Configure backend-only development SSR and opt in to fragment component directories. |
+| `ssrOutDir?` | `string` | <code>&#96;${resourceDir}/bootstrap/ssr&#96;</code> | The directory where the SSR bundle should be written. |
+| `refresh?` | <code>boolean &#124; string &#124; string[] &#124; RefreshConfig &#124; RefreshConfig[]</code> | `false` | Configuration for performing full page refresh on python (or other) file changes. |
+| `detectTls?` | <code>string &#124; boolean &#124; null</code> | `false` | Utilize TLS certificates. |
+| `autoDetectIndex?` | `boolean` | `true` | Automatically detect the index.html file. |
+| `inertiaMode?` | `boolean` | `false (auto-detected from .litestar.json)` | Enable Inertia mode. |
+| `transformOnServe?` | `(code: string, url: DevServerUrl) => string` | — | Transform the code while serving. |
+| `types?` | <code>boolean &#124; "auto" &#124; TypesConfig</code> | `undefined (auto-detect from .litestar.json)` | Enable and configure TypeScript type generation. |
+| `executor?` | <code>"node" &#124; "bun" &#124; "deno" &#124; "yarn" &#124; "pnpm"</code> | `undefined (uses LITESTAR_VITE_RUNTIME env or 'node')` | JavaScript runtime executor for package commands. Used when running tools like @hey-api/openapi-ts. |
+| `host?` | `string` | `undefined (uses VITE_HOST, .litestar.json host, or '127.0.0.1')` | Hostname or IP address for the Vite development server. |
 
 #### `RefreshConfig`
 
@@ -82,9 +82,9 @@ Resolved plugin configuration with all defaults applied. Note: `types` is resolv
 | `types` | <code>RequiredTypeGenConfig &#124; false</code> | — | — |
 | `executor?` | <code>"node" &#124; "bun" &#124; "deno" &#124; "yarn" &#124; "pnpm"</code> | — | — |
 | `host?` | `string` | — | — |
-| `deployAssetUrl?` | `string` | — | — |
-| `inertiaMode` | `boolean` | — | — |
-| `hasPythonConfig` | `boolean` | — | — |
+| `deployAssetUrl?` | `string` | — | Optional asset URL to use for production builds (overrides assetUrl during build) |
+| `inertiaMode` | `boolean` | — | Whether in Inertia mode (backend serves HTML, not Vite) |
+| `hasPythonConfig` | `boolean` | — | Whether .litestar.json was found (used for validation warnings) |
 
 #### `TypesConfig`
 
@@ -96,23 +96,23 @@ Configuration for TypeScript type generation.
 
 | Property | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `enabled?` | `boolean` | — | — |
-| `output?` | `string` | — | — |
-| `openapiPath?` | `string` | — | — |
-| `routesPath?` | `string` | — | — |
-| `pagePropsPath?` | `string` | — | — |
-| `schemasTsPath?` | `string` | — | — |
-| `asyncapiPath?` | `string` | — | — |
-| `channelsTsPath?` | `string` | — | — |
-| `generateZod?` | `boolean` | — | — |
-| `generateSdk?` | `boolean` | — | — |
-| `generateRoutes?` | `boolean` | — | — |
-| `generatePageProps?` | `boolean` | — | — |
-| `generateSchemas?` | `boolean` | — | — |
-| `generateChannels?` | `boolean` | — | — |
-| `globalRoute?` | `boolean` | — | — |
-| `failOnError?` | `boolean` | — | — |
-| `debounce?` | `number` | — | — |
+| `enabled?` | `boolean` | `true` | Enable type generation. |
+| `output?` | `string` | — | Directory for generated TypeScript output. Framework-specific default. |
+| `openapiPath?` | `string` | <code>&#96;${output}/openapi.json&#96;</code> | Path where the OpenAPI schema is exported by Litestar. The plugin watches this file and runs @hey-api/openapi-ts when it changes. |
+| `routesPath?` | `string` | <code>&#96;${output}/routes.json&#96;</code> | Path where route metadata is exported by Litestar. Watched for route helper generation. |
+| `pagePropsPath?` | `string` | <code>&#96;${output}/inertia-pages.json&#96;</code> | Path where Inertia page props metadata is exported by Litestar. |
+| `schemasTsPath?` | `string` | <code>&#96;${output}/schemas.ts&#96;</code> | Path for the generated `schemas.ts` helper file. |
+| `asyncapiPath?` | `string` | <code>&#96;${output}/asyncapi.json&#96;</code> | Path where the AsyncAPI schema is exported by Litestar. |
+| `channelsTsPath?` | `string` | <code>&#96;${output}/channels.ts&#96;</code> | Path for the generated `channels.ts` realtime helper file. |
+| `generateZod?` | `boolean` | `false` | Generate Zod schemas in addition to TypeScript types. |
+| `generateSdk?` | `boolean` | `true` | Generate a typed SDK client in addition to types. |
+| `generateRoutes?` | `boolean` | `true` | Generate typed `routes.ts` from routes.json metadata. Mirrors Python `TypeGenConfig.generate_routes`. |
+| `generatePageProps?` | `boolean` | `true` | Generate Inertia page props types from inertia-pages.json metadata. Mirrors Python `TypeGenConfig.generate_page_props`. |
+| `generateSchemas?` | `boolean` | `true` | Generate `schemas.ts` with ergonomic form/response type helpers, such as `FormInput<'api:login'>` and `FormResponse<'api:login', 201>`. |
+| `generateChannels?` | `boolean` | `true` | Generate `channels.ts` from `asyncapi.json` when present. |
+| `globalRoute?` | `boolean` | `false` | Register the generated `route()` function on `window`, similar to Laravel's Ziggy, so it can be used without an import. |
+| `failOnError?` | `boolean` | — | Fail Vite when type generation fails. Defaults to `true` during `vite build` and `false` during `vite serve`. |
+| `debounce?` | `number` | `300` | Debounce window in milliseconds for regeneration, so a burst of file writes triggers a single run. |
 
 #### `DevServerUrl`
 
@@ -149,11 +149,11 @@ export interface DevSsrOptions
 | Property | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `entrypoint?` | `string` | — | — |
-| `componentRoots?` | `string[]` | — | — |
-| `clientEntry?` | `string` | — | — |
+| `componentRoots?` | `string[]` | — | Directories containing renderable components, relative to the Vite root. |
+| `clientEntry?` | `string` | — | Browser entry module registering island components and framework adapters. |
 | `endpoint?` | `string` | — | — |
 | `hmr?` | `boolean` | — | — |
-| `proxyToken?` | `string` | — | — |
+| `proxyToken?` | `string` | — | Shared token overriding `.litestar.json` `proxyToken` for bridge authentication. |
 
 #### `SsrRenderRequest`
 

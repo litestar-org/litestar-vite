@@ -36,7 +36,7 @@ export interface LitestarIntegrationConfig {
    * Type generation. `true` enables with defaults, `false` disables, or pass an object
    * to override individual fields.
    *
-   * @default false
+   * @default undefined (auto-detect from .litestar.json)
    */
   types?: boolean | "auto" | TypesConfigShape
   /**

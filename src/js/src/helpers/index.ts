@@ -58,6 +58,7 @@ export { addDirective, registerHtmxExtension, setDebug as setHtmxDebug, swapJson
 // Vite stale-chunk preload error recovery
 export {
   clearPreloadErrorState,
+  DEFAULT_PRELOAD_ERROR_COOLDOWN_MS,
   DEFAULT_PRELOAD_ERROR_STORAGE_KEY,
   getPreloadErrorChunkKey,
   registerPreloadErrorHandler,
