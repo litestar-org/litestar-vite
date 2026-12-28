@@ -4,7 +4,12 @@ from pathlib import Path
 
 from litestar.serialization import decode_json
 from tools.docs.generate_cli_docs import render_cli_reference
-from tools.docs.generate_ts_docs import collect_subpath_docs, render_ts_reference_pages
+from tools.docs.generate_ts_docs import (
+    _format_code_cell,
+    _parse_interface_properties,
+    collect_subpath_docs,
+    render_ts_reference_pages,
+)
 
 from litestar_vite.cli import vite_group
 
@@ -58,6 +63,35 @@ def test_generate_ts_docs_covers_all_18_package_exports_and_symbols() -> None:
         on_disk = REPO_ROOT / rel_path
         assert on_disk.exists(), f"Expected generated TS reference page {rel_path}"
         assert on_disk.read_text(encoding="utf-8") == content
+
+
+def test_generate_ts_docs_parses_indented_property_jsdoc() -> None:
+    """Verify indented interface property JSDoc and @default tags populate without bleeding across methods."""
+    subpaths = {item.subpath: item for item in collect_subpath_docs(REPO_ROOT)}
+    helpers_symbols = {sym.name: sym for sym in subpaths["./helpers"].symbols}
+    preload_props = {prop.name: prop for prop in helpers_symbols["PreloadErrorHandlerOptions"].properties}
+    assert set(preload_props) == {"storageKey", "storage", "cooldownMs", "reload", "onReload", "onError"}
+    assert all(prop.description for prop in preload_props.values())
+    assert preload_props["storageKey"].default == '"litestar:vite-preload-error"'
+    assert preload_props["cooldownMs"].default == "30000"
+
+    parsed = _parse_interface_properties(
+        "\n  /**/\n  /**\n   * First field.\n   * @default 1\n   */\n  first?: number\n"
+        "  /** Method comment. */\n  reset(\n    url: string,\n    retries?: number,\n  ): void\n"
+        "  second: string\n"
+        "  /* Regular block comment. */\n  third?: boolean\n"
+        "  callback: (\n    value: string,\n  ) => void\n"
+        "  fourth: number\n"
+    )
+    by_name = {prop.name: prop for prop in parsed}
+    assert set(by_name) == {"first", "second", "third", "callback", "fourth"}
+    assert by_name["first"].description == "First field."
+    assert by_name["first"].default == "1"
+    assert by_name["second"].description == ""
+    assert by_name["third"].description == ""
+    assert by_name["fourth"].description == ""
+    assert _format_code_cell("`${output}/openapi.json`") == "<code>&#96;${output}/openapi.json&#96;</code>"
+    assert _format_code_cell("`${output}/x` (fallback)") == "<code>&#96;${output}/x&#96; (fallback)</code>"
 
 
 def test_contracts_reference_documents_bridge_and_ipc_schemas() -> None:
