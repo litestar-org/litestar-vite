@@ -68,9 +68,7 @@ const routeEntries = Object.entries(routeDefinitions)
       <summary class="cursor-pointer">Route definitions (from generated routes.ts)</summary>
       <div class="mt-2 grid grid-cols-1 gap-1 sm:grid-cols-2">
         {#each routeEntries as [name, def]}
-          <span class="font-mono text-slate-600">
-            {name} → {def.path}
-          </span>
+          <span class="font-mono text-slate-600">{name} → {def.path}</span>
         {/each}
       </div>
     </details>

@@ -30,9 +30,7 @@ let { summary, books }: { summary: Summary; books: Book[] } = $props()
     <p class="max-w-3xl text-slate-600">{summary.headline}</p>
     <nav class="flex gap-4">
       <Link href="/" class="rounded-full bg-slate-100 px-4 py-2 text-sm font-semibold text-slate-600 transition hover:bg-slate-200">Home</Link>
-      <span class="rounded-full bg-white px-4 py-2 text-sm font-semibold text-[#202235] shadow">
-        Books ({summary.total_books})
-      </span>
+      <span class="rounded-full bg-white px-4 py-2 text-sm font-semibold text-[#202235] shadow">Books ({summary.total_books})</span>
     </nav>
   </header>
 
