@@ -249,11 +249,14 @@ def infer_inertia_props_type(
     page_schema_dicts: dict[str, dict[str, Any]],
     *,
     fallback_type: str,
+    page_schema_refs: dict[str, Reference] | None = None,
 ) -> str | None:
     if schema_creator is not None:
         field_def, schema_result = resolve_page_props_field_definition(handler, schema_creator)
         if field_def is not None and isinstance(schema_result, Reference):
             page_schema_keys[component] = _get_normalized_schema_key(field_def)
+            if page_schema_refs is not None:
+                page_schema_refs[component] = schema_result
             return None
         if isinstance(schema_result, Schema):
             schema_dict = schema_result.to_schema()
@@ -274,6 +277,7 @@ def finalize_inertia_pages(
     openapi_support: OpenAPISupport,
     page_schema_keys: dict[str, tuple[str, ...]],
     page_schema_dicts: dict[str, dict[str, Any]],
+    page_schema_refs: dict[str, Reference] | None = None,
 ) -> None:
     context = openapi_support.context
     if context is None:
@@ -291,10 +295,13 @@ def finalize_inertia_pages(
 
     for page in pages:
         schema_key = page_schema_keys.get(page.component)
+        page_ref = page_schema_refs.get(page.component) if page_schema_refs is not None else None
 
         schema_name: str | None = None
         if page.schema_ref:
             schema_name = schema_name_from_ref(page.schema_ref)
+        elif page_ref is not None and page_ref.ref.startswith("#/components/schemas/"):
+            schema_name = schema_name_from_ref(page_ref.ref)
         elif schema_key:
             schema_name = name_map.get(schema_key)
 
@@ -317,6 +324,8 @@ def finalize_inertia_pages(
             page_schema_dict = page_schema_dicts.get(page.component)
             if isinstance(page_schema_dict, dict):
                 custom_types.update(collect_ref_names(page_schema_dict))
+            elif schema_name and schema_name in generated_components:
+                custom_types.update(collect_ref_names(generated_components[schema_name].to_schema()))
             elif schema_key:
                 registered = context.schema_registry._schema_key_map.get(  # pyright: ignore[reportPrivateUsage]
                     schema_key
@@ -359,6 +368,7 @@ def extract_inertia_pages(
         openapi_support = OpenAPISupport.from_app(app, openapi_schema)
 
     page_schema_keys: dict[str, tuple[str, ...]] = {}
+    page_schema_refs: dict[str, Reference] = {}
     page_schema_dicts: dict[str, dict[str, Any]] = {}
 
     for http_route, route_handler in iter_route_handlers(app):
@@ -400,6 +410,7 @@ def extract_inertia_pages(
                 page_schema_keys,
                 page_schema_dicts,
                 fallback_type=fallback_type,
+                page_schema_refs=page_schema_refs,
             )
             method = _pick_inertia_method(route_handler.http_methods)
             page.schema_ref = get_openapi_schema_ref(route_handler, openapi_schema, normalized_path, method=str(method))
@@ -429,6 +440,7 @@ def extract_inertia_pages(
             openapi_support=openapi_support,
             page_schema_keys=page_schema_keys,
             page_schema_dicts=page_schema_dicts,
+            page_schema_refs=page_schema_refs,
         )
 
     return pages
@@ -489,6 +501,7 @@ def process_session_props(
     openapi_support: OpenAPISupport,
     fallback_ts_type: str,
     shared_schema_dicts: dict[str, dict[str, Any]] | None = None,
+    shared_schema_refs: dict[str, Reference] | None = None,
 ) -> None:
     """Process session props and add them to shared_props.
 
@@ -508,6 +521,8 @@ def process_session_props(
                     schema_result = openapi_support.schema_creator.for_field_definition(field_def)
                     if isinstance(schema_result, Reference):
                         shared_schema_keys[key] = _get_normalized_schema_key(field_def)
+                        if shared_schema_refs is not None:
+                            shared_schema_refs[key] = schema_result
                         type_name = default_type_name
                     elif isinstance(prop_type_class, type) and get_origin(prop_type_class) is None:
                         type_name = default_type_name
@@ -535,6 +550,7 @@ def process_shared_prop_types(
     shared_schema_dicts: dict[str, dict[str, Any]],
     openapi_support: OpenAPISupport,
     fallback_ts_type: str,
+    shared_schema_refs: dict[str, Reference] | None = None,
 ) -> None:
     """Register declared ``share()`` prop annotations.
 
@@ -560,6 +576,8 @@ def process_shared_prop_types(
                 schema_result = openapi_support.schema_creator.for_field_definition(field_def)
                 if isinstance(schema_result, Reference):
                     shared_schema_keys[key] = _get_normalized_schema_key(field_def)
+                    if shared_schema_refs is not None:
+                        shared_schema_refs[key] = schema_result
                 elif not (isinstance(annotation, type) and get_origin(annotation) is None):
                     schema_dict = schema_result.to_schema()
                     shared_schema_dicts[key] = schema_dict
@@ -606,6 +624,7 @@ def build_inertia_shared_props(
     if openapi_support is None:
         openapi_support = OpenAPISupport.from_app(app, openapi_schema)
     shared_schema_keys: dict[str, tuple[str, ...]] = {}
+    shared_schema_refs: dict[str, Reference] = {}
 
     for key, value in inertia_config.extra_static_page_props.items():
         if not key:
@@ -619,6 +638,7 @@ def build_inertia_shared_props(
                 schema_result = openapi_support.schema_creator.for_field_definition(field_def)  # type: ignore[union-attr]
                 if isinstance(schema_result, Reference):
                     shared_schema_keys[key] = _get_normalized_schema_key(field_def)
+                    shared_schema_refs[key] = schema_result
             except (AttributeError, TypeError, ValueError):  # pragma: no cover - defensive
                 pass
 
@@ -630,6 +650,7 @@ def build_inertia_shared_props(
         openapi_support,
         fallback_ts_type,
         shared_schema_dicts,
+        shared_schema_refs,
     )
 
     if inertia_config.shared_page_prop_types:
@@ -640,6 +661,7 @@ def build_inertia_shared_props(
             shared_schema_dicts,
             openapi_support,
             fallback_ts_type,
+            shared_schema_refs,
         )
 
     if not (
@@ -655,7 +677,12 @@ def build_inertia_shared_props(
     merge_generated_components_into_openapi(openapi_schema, generated_components)
 
     for prop_name, schema_key in shared_schema_keys.items():
-        type_name = name_map.get(schema_key)
+        shared_ref = shared_schema_refs.get(prop_name)
+        type_name: str | None = None
+        if shared_ref is not None and shared_ref.ref.startswith("#/components/schemas/"):
+            type_name = schema_name_from_ref(shared_ref.ref)
+        else:
+            type_name = name_map.get(schema_key)
         if type_name:
             shared_props[prop_name]["type"] = type_name
 

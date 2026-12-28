@@ -133,11 +133,16 @@ def ts_type_from_openapi(schema_dict: dict[str, Any], components_schemas: dict[s
         case {"allOf": all_of} if isinstance(all_of, list) and all_of:
             schemas = cast("list[Any]", all_of)
             parts = [
-                wrap_union_for_intersection(ts_type_from_subschema(s, components_schemas=components_schemas))
+                part
                 for s in schemas
+                if (part := ts_type_from_subschema(s, components_schemas=components_schemas)) and part != "any"
             ]
-            parts = [p for p in parts if p and p != "any"]
-            result = " & ".join(parts) if parts else "any"
+            if not parts:
+                result = "any"
+            elif len(parts) == 1:
+                result = parts[0]
+            else:
+                result = " & ".join(wrap_union_for_intersection(p) for p in parts)
         case {"type": list()}:
             type_entries_list: list[Any] = schema_dict["type"]
             parts = [

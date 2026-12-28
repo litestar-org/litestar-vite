@@ -5,6 +5,7 @@ the codegen logic can remain stable and easier to reason about.
 """
 
 import contextlib
+import inspect
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
@@ -23,6 +24,8 @@ from litestar_vite._compat import create_dto_openapi_schema, resolve_return_dto
 
 if TYPE_CHECKING:
     from litestar import Litestar
+
+_OPENAPI_CONTEXT_TAKES_TYPE_PLUGINS: bool = "type_plugins" in inspect.signature(OpenAPIContext.__init__).parameters
 
 
 class _SchemaRegistryEntry(Protocol):
@@ -92,10 +95,10 @@ def try_create_openapi_context(
         openapi_config = OpenAPIConfig(title="Page props", version="1")
 
     with contextlib.suppress(AttributeError, TypeError, ValueError):
-        openapi_context = OpenAPIContext(
-            openapi_config=openapi_config,  # pyright: ignore[reportUnknownMemberType]
-            plugins=app.plugins.openapi,  # pyright: ignore[reportUnknownMemberType]
-        )
+        context_kwargs: dict[str, Any] = {"openapi_config": openapi_config, "plugins": app.plugins.openapi}
+        if _OPENAPI_CONTEXT_TAKES_TYPE_PLUGINS:
+            context_kwargs["type_plugins"] = getattr(app.plugins, "type", ())
+        openapi_context = OpenAPIContext(**context_kwargs)
         return openapi_context, SchemaCreator.from_openapi_context(openapi_context)
 
     return None, None
@@ -142,8 +145,9 @@ def merge_generated_components_into_openapi(
 def build_schema_name_map(schema_registry: Any) -> dict[tuple[str, ...], str]:
     """Build a mapping of schema registry keys to final component names.
 
-    Uses the same shortening and de-duplication logic as
-    ``SchemaRegistry.generate_components_schemas()``.
+    Supports both Litestar 2 (``_model_name_groups``) and Litestar 3 (#5237+),
+    where ``generate_components_schemas()`` updates each registered schema's
+    ``Reference.ref`` in place to ``#/components/schemas/<component_name>``.
 
     Args:
         schema_registry: Litestar schema registry.
@@ -152,32 +156,40 @@ def build_schema_name_map(schema_registry: Any) -> dict[tuple[str, ...], str]:
         Mapping of schema keys to component names.
     """
     name_map: dict[tuple[str, ...], str] = {}
-    try:
-        model_name_groups = schema_registry._model_name_groups
-    except AttributeError:
-        model_name_groups = {}
-    if not isinstance(model_name_groups, dict):
+    model_name_groups = getattr(schema_registry, "_model_name_groups", None)
+    if isinstance(model_name_groups, dict):
+        groups_dict = cast("dict[str, Any]", model_name_groups)
+        for name, group_any in groups_dict.items():
+            group = cast("list[Any]", group_any)
+            if len(group) == 1:
+                registered_schema: _SchemaRegistryEntry = group[0]
+                name_map[registered_schema.key] = name
+                continue
+
+            full_keys: list[tuple[str, ...]] = []
+            for registered_schema_any in group:
+                entry_key: _SchemaRegistryEntry = registered_schema_any
+                full_keys.append(entry_key.key)
+
+            shortened_keys: list[tuple[str, ...]] = list(schema_registry.remove_common_prefix(full_keys))
+            names = ["_".join(k) for k in shortened_keys]
+
+            for name_, registered_schema_any in zip(names, group, strict=False):
+                entry_name: _SchemaRegistryEntry = registered_schema_any
+                name_map[entry_name.key] = name_
         return name_map
 
-    groups_dict = cast("dict[str, Any]", model_name_groups)
-    for name, group_any in groups_dict.items():
-        group = cast("list[Any]", group_any)
-        if len(group) == 1:
-            registered_schema: _SchemaRegistryEntry = group[0]
-            name_map[registered_schema.key] = name
-            continue
-
-        full_keys: list[tuple[str, ...]] = []
-        for registered_schema_any in group:
-            entry_key: _SchemaRegistryEntry = registered_schema_any
-            full_keys.append(entry_key.key)
-
-        shortened_keys: list[tuple[str, ...]] = list(schema_registry.remove_common_prefix(full_keys))
-        names = ["_".join(k) for k in shortened_keys]
-
-        for name_, registered_schema_any in zip(names, group, strict=False):
-            entry_name: _SchemaRegistryEntry = registered_schema_any
-            name_map[entry_name.key] = name_
+    with contextlib.suppress(TypeError):
+        for registered_schema_any in schema_registry:
+            key = getattr(registered_schema_any, "key", None)
+            references = getattr(registered_schema_any, "references", ())
+            if not isinstance(key, tuple):
+                continue
+            for reference in references:
+                ref_value = getattr(reference, "ref", None)
+                if isinstance(ref_value, str) and ref_value.startswith("#/components/schemas/"):
+                    name_map[cast("tuple[str, ...]", key)] = schema_name_from_ref(ref_value)
+                    break
 
     return name_map
 
