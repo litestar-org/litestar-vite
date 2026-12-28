@@ -559,3 +559,29 @@ def test_example_vite_configs_omit_wildcard_host_and_cors(vite_config_path: Path
     assert 'host: "0.0.0.0"' not in content
     assert "host: '0.0.0.0'" not in content
     assert "cors: true" not in content
+
+
+@pytest.mark.parametrize(
+    ("framework_type", "entry_relpath"),
+    [
+        (FrameworkType.REACT, "src/main.tsx"),
+        (FrameworkType.REACT_ROUTER, "src/main.tsx"),
+        (FrameworkType.REACT_TANSTACK, "src/main.tsx"),
+        (FrameworkType.VUE, "src/main.ts"),
+        (FrameworkType.SVELTE, "src/main.ts"),
+        (FrameworkType.ANGULAR, "src/main.ts"),
+    ],
+)
+def test_scaffolding_spa_templates_register_preload_error_handler(
+    tmp_path: Path, framework_type: FrameworkType, entry_relpath: str
+) -> None:
+    """Standalone SPA templates register the vite:preloadError reload helper."""
+    framework = get_template(framework_type)
+    assert framework is not None
+    target = tmp_path / framework_type.value
+    generate_project(
+        target, TemplateContext(project_name="spa-app", framework=framework, resource_dir=framework.resource_dir)
+    )
+    entry_content = (target / entry_relpath).read_text(encoding="utf-8")
+    assert 'from "litestar-vite-plugin/helpers"' in entry_content
+    assert "registerPreloadErrorHandler()" in entry_content

@@ -1,8 +1,11 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { RouterProvider, createRouter } from "@tanstack/react-router";
+import { registerPreloadErrorHandler } from "litestar-vite-plugin/helpers";
 import { routeTree } from "./generated/routeTree.gen";
 import "./App.css";
+
+registerPreloadErrorHandler();
 
 // Create a new router instance
 const router = createRouter({ routeTree });

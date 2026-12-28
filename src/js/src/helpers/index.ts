@@ -55,6 +55,15 @@ export {
 } from "./channels.js"
 // HTMX utilities
 export { addDirective, registerHtmxExtension, setDebug as setHtmxDebug, swapJson, type HtmxExtensionOptions } from "./htmx.js"
+// Vite stale-chunk preload error recovery
+export {
+  clearPreloadErrorState,
+  DEFAULT_PRELOAD_ERROR_STORAGE_KEY,
+  getPreloadErrorChunkKey,
+  registerPreloadErrorHandler,
+  type PreloadErrorHandlerOptions,
+  type PreloadErrorStorage,
+} from "./preload.js"
 // Litestar Queues utilities
 export { createQueueEventStream, QUEUE_SSE_EVENTS, type QueueEventStreamOptions, type QueueStreamTarget, type QueueStreamValue } from "./queues.js"
 // Route matching utilities
