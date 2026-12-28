@@ -2,6 +2,18 @@
 
 Notable changes to this project are documented in this file.
 
+## 0.37.1 - 2026-12-28
+
+### Fixed
+
+- Updated `registerPreloadErrorHandler()` in `litestar-vite-plugin/helpers` to store a bounded, timestamped map of attempted chunk keys (64 active entries) with an overflow pause instead of a single `sessionStorage` string, stopping infinite reload loops when two or more distinct chunks persistently fail. Added `cooldownMs` (default 30 seconds, exported as `DEFAULT_PRELOAD_ERROR_COOLDOWN_MS`, or `Infinity` for full-session suppression) so URL-less errors such as Safari's dynamic import failure can recover on later deploys, guarded against repeated `onReload()` and `reload()` calls within the same page load, skipped events with `event.defaultPrevented`, moved `event.preventDefault()` after `onReload()` and `reload()` succeed, and migrated legacy single-string entries on read. ([#458](https://github.com/litestar-org/litestar-vite/pull/458))
+- Fixed `tools/docs/generate_ts_docs.py` to parse indented interface property JSDoc comments and `@default` tags, handle empty `/**/` comments and multi-line member nesting without leaking comments or parameters, and escape backticks inside generated `<code>` cells. Updated four stale `@default` tags (`PluginConfig.bundleDir`, `PluginConfig.detectTls`, `TypesConfigShape.enabled`, and `LitestarIntegrationConfig.types`) to match runtime defaults and regenerated the TypeScript API reference pages. ([#458](https://github.com/litestar-org/litestar-vite/pull/458))
+
+### Changed
+
+- Bumped `codecov/codecov-action` from `7.1.1` to `7.2.0` in `.github/workflows/ci.yml`. ([#452](https://github.com/litestar-org/litestar-vite/pull/452))
+- Bumped `oxfmt` to `^0.84.0` in `package.json` and `package-lock.json`, reformatted four Svelte example files for native Svelte formatting, and aligned `CURRENT_NPM_VERSION_RANGES` and all 21 `examples/*/package.json` manifests to updated Vite (`8.4.6`), Angular (`22.3.4`), Astro (`7.5.3`), Inertia (`3.12.0`), Svelte (`5.63.0` / SvelteKit `3.7.0`), Vue (`3.5.48` / `vue-tsc` `3.4.4`), React plugin (`6.4.0`), and TanStack Router (`1.172.1`) releases. ([#459](https://github.com/litestar-org/litestar-vite/pull/459))
+
 ## 0.37.0 - 2026-12-28
 
 ### Added
