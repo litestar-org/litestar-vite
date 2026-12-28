@@ -12,6 +12,7 @@ from litestar._openapi.parameters import create_parameters_for_handler  # pyrigh
 from litestar.handlers import HTTPRouteHandler, WebsocketRouteHandler
 from litestar.routes import HTTPRoute, WebSocketRoute
 
+from litestar_vite._compat import has_inherited_route_opt, resolve_include_in_schema
 from litestar_vite.codegen._asyncapi import ChannelKeyAllocator, extract_ws_server_url, resolve_asyncapi_document
 from litestar_vite.codegen._openapi import inline_schema_refs, openapi_components_schemas, try_create_openapi_context
 from litestar_vite.codegen._refs import extract_schema_ref_name, resolve_component_schema_name
@@ -203,19 +204,19 @@ def _is_channels_plugin_ws_handler(route_handler: WebsocketRouteHandler, app: Li
 
 def route_is_schema_visible(handler: HTTPRouteHandler | WebsocketRouteHandler) -> bool:
     """Check the schema visibility used by frontend route discovery."""
-    if isinstance(handler, HTTPRouteHandler) and handler.resolve_include_in_schema() is False:
+    if isinstance(handler, HTTPRouteHandler) and resolve_include_in_schema(handler) is False:
         return False
     return (handler.opt or {}).get("include_in_schema") is not False
 
 
-def route_codegen_enabled(handler: HTTPRouteHandler | WebsocketRouteHandler) -> bool:
+def route_codegen_enabled(handler: HTTPRouteHandler | WebsocketRouteHandler, *, app: Litestar | None = None) -> bool:
     """Allow schema-hidden routes only with an explicit registration-local marker."""
     if route_is_schema_visible(handler):
         return True
     marker = (handler.opt or {}).get(_ROUTE_CODEGEN_OPT)
     if not isinstance(marker, str) or not marker or marker != handler.name:
         return False
-    return not any(_ROUTE_CODEGEN_OPT in (layer.opt or {}) for layer in handler.ownership_layers[:-1])
+    return not has_inherited_route_opt(handler, _ROUTE_CODEGEN_OPT, app=app)
 
 
 def iter_route_handlers(
@@ -235,14 +236,16 @@ def iter_route_handlers(
     handlers: list[tuple[HTTPRoute | WebSocketRoute, HTTPRouteHandler | WebsocketRouteHandler]] = []
     for route in app.routes:
         if isinstance(route, HTTPRoute):
-            handlers.extend((route, handler) for handler in route.route_handlers if route_codegen_enabled(handler))
+            handlers.extend(
+                (route, handler) for handler in route.route_handlers if route_codegen_enabled(handler, app=app)
+            )
         elif isinstance(route, WebSocketRoute):
             ws_handler = route.route_handler
             if _is_channels_plugin_ws_handler(ws_handler, app):
                 continue
             if _resolve_handler_name(ws_handler) in _INTERNAL_WS_HANDLER_NAMES:
                 continue
-            if route_codegen_enabled(ws_handler):
+            if route_codegen_enabled(ws_handler, app=app):
                 handlers.append((route, ws_handler))
     handlers.sort(key=lambda x: (str(x[0].path), _resolve_handler_name(x[1])))
     yield from handlers

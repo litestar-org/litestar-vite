@@ -1,8 +1,12 @@
+import inspect
 import shutil
 from collections.abc import Generator
 from pathlib import Path
+from typing import Any
 
 import pytest
+from litestar import Litestar
+from litestar.exceptions import WebSocketDisconnect
 from litestar.plugins.jinja import JinjaTemplateEngine
 from litestar.template.config import TemplateConfig
 from pytest import TempPathFactory
@@ -10,6 +14,38 @@ from pytest import TempPathFactory
 from litestar_vite.config import PathConfig, RuntimeConfig, ViteConfig
 
 here = Path(__file__).parent
+
+LITESTAR_ACCEPTS_LOGGING_CONFIG: bool = "logging_config" in inspect.signature(Litestar.__init__).parameters
+
+
+def optional_logging_config_kwargs() -> dict[str, Any]:
+    """Return ``logging_config=None`` kwargs when supported by the installed Litestar.
+
+    Returns:
+        Keyword arguments dict suitable for unpacking into ``Litestar(...)``.
+    """
+    return {"logging_config": None} if LITESTAR_ACCEPTS_LOGGING_CONFIG else {}
+
+
+def unwrap_websocket_disconnect(exc: BaseException) -> WebSocketDisconnect | None:
+    """Return a nested ``WebSocketDisconnect`` from direct or grouped exceptions.
+
+    Args:
+        exc: Caught exception or exception group.
+
+    Returns:
+        The first ``WebSocketDisconnect`` found, or ``None``.
+    """
+    if isinstance(exc, WebSocketDisconnect):
+        return exc
+    nested = getattr(exc, "exceptions", None)
+    if isinstance(nested, tuple):
+        for child in nested:
+            if isinstance(child, BaseException):
+                match = unwrap_websocket_disconnect(child)
+                if match is not None:
+                    return match
+    return None
 
 
 # Environment variables that may affect test behavior - clear before each test

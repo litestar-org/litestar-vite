@@ -446,7 +446,9 @@ def iter_route_handlers(app: "Litestar") -> "list[tuple[HTTPRoute, HTTPRouteHand
     handlers: list[tuple[HTTPRoute, HTTPRouteHandler]] = []
     for route in app.routes:
         if isinstance(route, HTTPRoute):
-            handlers.extend((route, handler) for handler in route.route_handlers if route_codegen_enabled(handler))
+            handlers.extend(
+                (route, handler) for handler in route.route_handlers if route_codegen_enabled(handler, app=app)
+            )
     return sorted(handlers, key=lambda x: (str(x[0].path), x[1].handler_name or x[1].name or ""))
 
 

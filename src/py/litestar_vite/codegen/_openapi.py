@@ -19,9 +19,10 @@ from litestar.response.base import ASGIResponse
 from litestar.types.builtin_types import NoneType
 from litestar.typing import FieldDefinition
 
+from litestar_vite._compat import create_dto_openapi_schema, resolve_return_dto
+
 if TYPE_CHECKING:
     from litestar import Litestar
-    from litestar.dto import AbstractDTO
 
 
 class _SchemaRegistryEntry(Protocol):
@@ -271,14 +272,10 @@ def resolve_page_props_field_definition(
     if field_definition.is_subclass_of((NoneType, ASGIResponse)):
         return None, None
 
-    resolve_return_dto: Any = None
-    with contextlib.suppress(AttributeError):
-        resolve_return_dto = cast("Any", handler).resolve_return_dto
-    dto = resolve_return_dto() if callable(resolve_return_dto) else None
+    dto = resolve_return_dto(handler)
     if dto is not None:
-        dto_t = cast("type[AbstractDTO[Any]]", dto)
-        result = dto_t.create_openapi_schema(
-            field_definition=field_definition, handler_id=handler.handler_id, schema_creator=schema_creator
+        result = create_dto_openapi_schema(
+            dto, field_definition=field_definition, route_handler=handler, schema_creator=schema_creator
         )
         return field_definition, result
 

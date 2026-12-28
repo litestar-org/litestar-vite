@@ -120,7 +120,8 @@ async def test_early_hints_sent_when_enabled_and_supported_by_scope(tmp_path: Pa
         "extensions": {"http.response.early_hint": {}},
     }
 
-    await app(scope, receive, send)  # type: ignore[arg-type]
+    async with app.lifespan():
+        await app(scope, receive, send)  # type: ignore[arg-type]
 
     early_hints = [m for m in sent_messages if m.get("type") == "http.response.early_hint"]
     assert len(early_hints) == 1
@@ -179,7 +180,8 @@ async def test_early_hints_skipped_when_scope_lacks_extension(tmp_path: Path) ->
         "extensions": {"http.response.informational": {}},
     }
 
-    await app(scope, receive, send)  # type: ignore[arg-type]
+    async with app.lifespan():
+        await app(scope, receive, send)  # type: ignore[arg-type]
 
     assert not [
         m for m in sent_messages if m.get("type") in {"http.response.early_hint", "http.response.informational"}
@@ -245,7 +247,8 @@ async def test_spa_built_index_html_css_preload_matches_crossorigin_and_early_hi
         "extensions": {"http.response.early_hint": {}},
     }
 
-    await app(scope, receive, send)  # type: ignore[arg-type]
+    async with app.lifespan():
+        await app(scope, receive, send)  # type: ignore[arg-type]
 
     early_hints = [m for m in sent_messages if m.get("type") == "http.response.early_hint"]
     assert len(early_hints) == 1

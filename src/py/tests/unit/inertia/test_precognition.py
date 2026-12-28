@@ -4,8 +4,10 @@ from dataclasses import dataclass
 from typing import Any, cast
 from unittest.mock import MagicMock
 
+import msgspec
 import pytest
 from litestar import Request, post
+from litestar.enums import ParamType
 from litestar.exceptions import ValidationException
 from litestar.middleware.session.server_side import ServerSideSessionConfig
 from litestar.params import JSONBody
@@ -133,6 +135,142 @@ def test_normalize_validation_errors_missing_key() -> None:
 
     # Should use _root as fallback
     assert "_root" in result["errors"]
+
+
+@pytest.mark.parametrize(
+    ("raw_error", "expected_field"),
+    [
+        ({"key": "items[0].email", "message": "Expected str", "source": "body"}, "items.0.email"),
+        ({"key": "matrix[0][1].score", "message": "Expected int", "source": "body"}, "matrix.0.1.score"),
+        ({"key": "[0].email", "message": "Invalid email", "source": "body"}, "0.email"),
+        ({"key": "email", "message": "Email required", "source": "body"}, "email"),
+        ({"key": "ids[2]", "message": "Expected int", "source": ParamType.QUERY}, "query.ids.2"),
+        ({"key": "items..[0]..email.", "message": "Malformed path", "source": "body"}, "items.0.email"),
+        ({"key": "", "message": "Root error", "source": "body"}, "_root"),
+        ({"key": ".", "message": "Dot-only key", "source": "body"}, "_root"),
+    ],
+)
+def test_normalize_validation_errors_extra_and_key_normalization(
+    raw_error: dict[str, Any], expected_field: str
+) -> None:
+    """Test exc.extra extraction, bracket-to-dot normalization, and Enum source unwrapping."""
+    exc = ValidationException(detail="Validation failed for POST /submit", extra=[raw_error])
+
+    result = normalize_validation_errors(exc)
+
+    assert result["message"] == "The given data was invalid."
+    assert result["errors"] == {expected_field: [raw_error["message"]]}
+
+
+def test_normalize_validation_errors_empty_extra_falls_back_to_detail() -> None:
+    """Test empty exc.extra falls back to string detail under _root."""
+    exc = ValidationException(detail="Validation failed", extra=[])
+
+    result = normalize_validation_errors(exc)
+
+    assert result["errors"] == {"_root": ["Validation failed"]}
+
+
+def test_normalize_validation_errors_string_detail_ignores_validate_only() -> None:
+    """Test string detail always populates _root even when validate_only is provided."""
+    exc = ValidationException(detail="Malformed JSON body")
+
+    result = normalize_validation_errors(exc, validate_only={"email"})
+
+    assert result["errors"] == {"_root": ["Malformed JSON body"]}
+
+
+@pytest.mark.parametrize("validate_only", [{"items.0.email"}, {"items[0].email"}])
+def test_normalize_validation_errors_validate_only_array_notation(validate_only: set[str]) -> None:
+    """Test validate_only matches both dot and bracket array-index notation."""
+    exc = ValidationException(
+        detail="Validation failed for POST /submit",
+        extra=[
+            {"key": "items[0].email", "message": "Expected str", "source": "body"},
+            {"key": "items[1].email", "message": "Sibling error", "source": "body"},
+            {"key": "name", "message": "Name is required", "source": "body"},
+        ],
+    )
+
+    result = normalize_validation_errors(exc, validate_only=validate_only)
+
+    assert result["errors"] == {"items.0.email": ["Expected str"]}
+
+
+def test_normalize_validation_errors_validate_only_enum_source_prefix() -> None:
+    """Test validate_only normalizes source-prefixed bracket keys with Enum sources."""
+    exc = ValidationException(
+        detail="Validation failed for POST /submit",
+        extra=[
+            {"key": "ids[2]", "message": "Expected int", "source": ParamType.QUERY},
+            {"key": "ids[3]", "message": "Other query error", "source": ParamType.QUERY},
+        ],
+    )
+
+    result = normalize_validation_errors(exc, validate_only={"query.ids[2]"})
+
+    assert result["errors"] == {"query.ids.2": ["Expected int"]}
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected_extra"),
+    [
+        (
+            ValidationException(
+                detail="Validation failed for POST /submit",
+                extra=[{"key": "items[0].email", "message": "Expected str", "source": "body"}],
+            ),
+            [{"key": "items[0].email", "message": "Expected str", "source": "body"}],
+        ),
+        (ValidationException(detail="Validation failed"), "Validation failed"),
+    ],
+)
+def test_exception_handler_non_precognition_extra_payload(exc: ValidationException, expected_extra: Any) -> None:
+    """Test non-Precognition fallback preserves exc.extra before falling back to exc.detail."""
+    handler = create_precognition_exception_handler()
+    mock_request = MagicMock(spec=Request)
+    mock_request.headers = {}
+
+    response = handler(mock_request, exc)
+
+    assert response.status_code == HTTP_422_UNPROCESSABLE_ENTITY
+    assert response.content["extra"] == expected_extra
+
+
+def test_precognition_end_to_end_msgspec_nested_array_validation(
+    vite_plugin: VitePlugin, template_config: TemplateConfig[JinjaTemplateEngine]
+) -> None:
+    """Test real msgspec.Struct validation errors serialize with dot-notated array keys."""
+
+    class Item(msgspec.Struct):
+        email: str
+
+    class SubmitPayload(msgspec.Struct):
+        items: list[Item]
+
+    @post("/submit")
+    @precognition
+    async def submit(data: JSONBody[SubmitPayload]) -> dict[str, int]:
+        return {"count": len(data.items)}
+
+    with create_test_client(
+        route_handlers=[submit],
+        plugins=[InertiaPlugin(config=InertiaConfig(precognition=True)), vite_plugin],
+        template_config=template_config,
+        middleware=[ServerSideSessionConfig().middleware],
+        stores={"sessions": MemoryStore()},
+    ) as client:
+        response = client.post(
+            "/submit", headers={InertiaHeaders.PRECOGNITION.value: "true"}, json={"items": [{"email": 123}]}
+        )
+
+    assert response.status_code == HTTP_422_UNPROCESSABLE_ENTITY
+    assert response.headers.get(InertiaHeaders.PRECOGNITION.value) == "true"
+    body = response.json()
+    assert body["message"] == "The given data was invalid."
+    assert "items.0.email" in body["errors"]
+    assert isinstance(body["errors"]["items.0.email"], list)
+    assert body["errors"]["items.0.email"]
 
 
 # =====================================================

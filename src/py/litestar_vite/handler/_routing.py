@@ -8,6 +8,7 @@ from litestar import MediaType, Response
 from litestar.config.response_cache import ResponseCacheConfig, default_cache_key_builder
 from litestar.exceptions import ImproperlyConfiguredException, NotFoundException
 
+from litestar_vite._compat import resolve_to_asgi_request, to_asgi_response
 from litestar_vite.loader import EarlyHintsASGIResponse
 from litestar_vite.plugin import is_litestar_route
 
@@ -33,8 +34,13 @@ class _PreloadHTMLResponse(Response[bytes]):
         self._preload_headers = preload_headers
         self._early_hints = early_hints
 
-    def to_asgi_response(self, app: Any, request: "Request[Any, Any, Any]", **kwargs: Any) -> "ASGIResponse":
-        asgi_response = super().to_asgi_response(app, request, **kwargs)  # pyright: ignore[reportUnknownMemberType]
+    def to_asgi_response(self, app: Any = None, request: Any = None, **kwargs: Any) -> "ASGIResponse":
+        resolved_request = resolve_to_asgi_request(app, request)
+        asgi_response = to_asgi_response(
+            super().to_asgi_response,  # pyright: ignore[reportUnknownMemberType]
+            resolved_request,
+            **kwargs,
+        )
         if self._early_hints and self._preload_headers:
             return cast("ASGIResponse", EarlyHintsASGIResponse(asgi_response, self._preload_headers))
         return asgi_response

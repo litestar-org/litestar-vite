@@ -1162,7 +1162,7 @@ class ViteConfig:
     def create_plugin(self) -> "VitePlugin":
         """Create a VitePlugin instance from this configuration.
 
-        Conforms to Litestar's InitPluginProtocol for config-based plugin instantiation.
+        Conforms to Litestar's InitPlugin for config-based plugin instantiation.
 
         Returns:
             Configured VitePlugin instance.

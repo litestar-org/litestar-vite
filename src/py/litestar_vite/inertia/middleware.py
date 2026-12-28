@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 from litestar.enums import ScopeType
 from litestar.middleware import ASGIMiddleware
 
+from litestar_vite._compat import to_asgi_response
 from litestar_vite.inertia.request import InertiaRequest
 from litestar_vite.inertia.response import InertiaExternalRedirect
 from litestar_vite.plugin import VitePlugin
@@ -52,7 +53,7 @@ class InertiaMiddleware(ASGIMiddleware):
             request: InertiaRequest[Any, Any, Any] = InertiaRequest(scope=scope)
             redirect = redirect_on_asset_version_mismatch(request)
             if redirect is not None:
-                response = redirect.to_asgi_response(app=None, request=request)  # pyright: ignore[reportUnknownMemberType]
+                response = to_asgi_response(redirect, request)
                 await response(scope, receive, send)
             else:
                 await next_app(scope, receive, send)

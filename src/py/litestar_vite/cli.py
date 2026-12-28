@@ -9,11 +9,16 @@ from textwrap import dedent
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit, urlunsplit
 
-from click import Choice, Context, group, option
-from click import Path as ClickPath
-from litestar.cli._utils import LitestarCLIException, LitestarEnv, LitestarGroup, console  # pyright: ignore[reportPrivateImportUsage]
-from rich.panel import Panel
-from rich.prompt import Confirm, Prompt
+from litestar.exceptions import MissingDependencyException
+
+try:
+    from click import Choice, Context, group, option
+    from click import Path as ClickPath
+    from litestar.cli._utils import LitestarCLIException, LitestarEnv, LitestarGroup, console  # pyright: ignore[reportPrivateImportUsage]
+    from rich.panel import Panel
+    from rich.prompt import Confirm, Prompt
+except ImportError as exc:
+    raise MissingDependencyException(package="rich-click", extra="cli") from exc
 
 from litestar_vite.codegen import (
     RouteNameCollisionError,
@@ -539,10 +544,8 @@ def vite_doctor(
     app: "Litestar", check: bool, fix: bool, no_prompt: bool, verbose: bool, show_config: bool, runtime_checks: bool
 ) -> None:
     """Diagnose and fix Vite configuration issues."""
-    if verbose:
-        app.debug = True
-
     plugin = app.plugins.get(VitePlugin)
+    _apply_cli_log_level(plugin.config, verbose=verbose)
     doctor = ViteDoctor(plugin.config, verbose=verbose)
 
     success = doctor.run(fix=fix, no_prompt=no_prompt, show_config=show_config, runtime_checks=runtime_checks)
@@ -704,11 +707,10 @@ def vite_init(
     """Initialize a new Vite project with framework templates."""
     if callable(ctx.obj):
         ctx.obj = ctx.obj()
-    elif verbose:
-        ctx.obj.app.debug = True
     env: LitestarEnv = ctx.obj
     plugin = env.app.plugins.get(VitePlugin)
     config = plugin._config  # pyright: ignore[reportPrivateUsage]
+    _apply_cli_log_level(config, verbose=verbose)
 
     console.rule("Initializing [blue]Vite[/]", align="left")
 
@@ -784,9 +786,6 @@ def vite_init(
 @option("--quiet", type=bool, help="Suppress non-essential output.", default=False, is_flag=True)
 def vite_install(app: "Litestar", verbose: "bool", quiet: "bool") -> None:
     """Install frontend packages."""
-    if verbose:
-        app.debug = True
-
     plugin = app.plugins.get(VitePlugin)
 
     _apply_cli_log_level(plugin.config, verbose=verbose, quiet=quiet)
@@ -816,9 +815,6 @@ def vite_update(app: "Litestar", latest: "bool", verbose: "bool", quiet: "bool")
     Raises:
         SystemExit: If the update fails.
     """
-    if verbose:
-        app.debug = True
-
     plugin = app.plugins.get(VitePlugin)
 
     _apply_cli_log_level(plugin.config, verbose=verbose, quiet=quiet)
@@ -851,9 +847,6 @@ def vite_build(app: "Litestar", verbose: "bool", quiet: "bool", target: str = "w
     Raises:
         SystemExit: If the build fails.
     """
-    if verbose:
-        app.debug = True
-
     plugin = app.plugins.get(VitePlugin)
 
     _apply_cli_log_level(plugin.config, verbose=verbose, quiet=quiet)
@@ -899,11 +892,9 @@ def vite_deploy(
     include_sourcemaps: bool = False,
 ) -> None:
     """Build and deploy assets to CDN-backed storage."""
-    if verbose:
-        app.debug = True
-
     plugin = app.plugins.get(VitePlugin)
     config = plugin.config
+    _apply_cli_log_level(config, verbose=verbose)
 
     try:
         storage_options = _parse_storage_options(storage_option)
@@ -975,10 +966,6 @@ def vite_serve(app: "Litestar", verbose: "bool", quiet: "bool", production: "boo
 
     Use --production to force running the production server (serve_command).
     """
-    app_was_debug = bool(app.debug)
-    if verbose:
-        app.debug = True
-
     plugin = app.plugins.get(VitePlugin)
 
     _apply_cli_log_level(plugin.config, verbose=verbose, quiet=quiet)
@@ -997,7 +984,7 @@ def vite_serve(app: "Litestar", verbose: "bool", quiet: "bool", production: "boo
             raise SystemExit(1) from None
         return
 
-    if app_was_debug and not production and plugin.config.enabled is not False:
+    if app.debug and not production and plugin.config.enabled is not False:
         plugin.config.enable_debug_auto_dev_mode()
 
     if plugin.config.set_environment:
@@ -1099,11 +1086,9 @@ def export_routes(
     Raises:
         LitestarCLIException: If the output file cannot be written.
     """
-    if verbose:
-        app.debug = True
-
     plugin = app.plugins.get(VitePlugin)
     config = plugin.config
+    _apply_cli_log_level(config, verbose=verbose)
 
     only_list, exclude_list = _resolve_route_filters(only, exclude, config)
 
@@ -1426,11 +1411,9 @@ def generate_types(app: "Litestar", verbose: "bool") -> None:
     """
     from litestar_vite.plugin._utils import write_runtime_config_file
 
-    if verbose:
-        app.debug = True
-
     plugin = app.plugins.get(VitePlugin)
     config = plugin.config
+    _apply_cli_log_level(config, verbose=verbose)
 
     if not isinstance(config.types, TypeGenConfig):
         console.print("[yellow]Type generation is not enabled in ViteConfig[/]")

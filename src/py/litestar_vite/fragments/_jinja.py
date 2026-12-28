@@ -2,7 +2,7 @@
 
 import functools
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal
 
 import anyio
 import markupsafe
@@ -10,8 +10,10 @@ from litestar.handlers import HTTPRouteHandler
 from litestar.response import Template
 from litestar.response.base import ASGIResponse
 
+from litestar_vite._compat import get_response_type_handler, set_response_type_handler
+
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Callable
 
     from litestar import Litestar
     from litestar.types import ASGIApp, Receive, Scope, Send
@@ -121,10 +123,11 @@ def _wrap_template_converter(handler: HTTPRouteHandler) -> None:
 
     The response converter runs inside Litestar's dependency cleanup scope,
     after the handler and its after_request hook and before caching/compression.
-    A middleware or deferred ASGI render would run too late. Keep the private
-    converter mapping access here so this integration has one compatibility seam.
+    A middleware or deferred ASGI render would run too late. Response-type
+    converter access is routed through ``litestar_vite._compat`` so Litestar 2
+    and Litestar 3 share one compatibility seam.
     """
-    original = cast("Callable[..., Awaitable[ASGIApp]]", handler.get_response_handler(is_response_type_data=True))
+    original = get_response_type_handler(handler)
     if getattr(original, "_vite_fragment_template_wrapped", False):
         return
 
@@ -151,7 +154,7 @@ def _wrap_template_converter(handler: HTTPRouteHandler) -> None:
         return response
 
     convert._vite_fragment_template_wrapped = True  # type: ignore[attr-defined]
-    handler._response_handler_mapping["response_type_handler"] = convert  # pyright: ignore[reportPrivateUsage]
+    set_response_type_handler(handler, convert)
 
 
 def wrap_fragment_template_handlers(app: "Litestar") -> None:

@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from litestar_vite.scaffolding.templates import FrameworkTemplate
 
 from litestar_vite.__metadata__ import __version__ as litestar_vite_version
+from litestar_vite._compat import console
 from litestar_vite.exceptions import MissingDependencyError
 from litestar_vite.scaffolding.templates import CURRENT_NPM_VERSION_RANGES
 from litestar_vite.typing import JINJA_INSTALLED
@@ -240,8 +241,6 @@ def _collect_templates(
     Returns:
         List of rendered file descriptors.
     """
-    from litestar.cli._utils import console  # pyright: ignore[reportPrivateImportUsage]
-
     rendered_files: list[_RenderedTemplate] = []
     skip_paths = skip_paths or set()
     enable_ssr = bool(context_dict.get("enable_ssr"))
@@ -287,8 +286,6 @@ def _collect_templates(
 
 def _write_rendered_templates(rendered_files: list[_RenderedTemplate]) -> list[Path]:
     """Write rendered templates after all template rendering succeeds."""
-    from litestar.cli._utils import console  # pyright: ignore[reportPrivateImportUsage]
-
     generated_files: list[Path] = []
     for rendered in rendered_files:
         rendered.output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -310,8 +307,6 @@ def generate_project(output_dir: Path, context: TemplateContext, *, overwrite: b
     Returns:
         List of generated file paths.
     """
-    from litestar.cli._utils import console  # pyright: ignore[reportPrivateImportUsage]
-
     template_dir = get_template_dir()
     framework_dir = resolve_framework_template_dir(template_dir, context.framework.type.value)
     base_dir = template_dir / "base"

@@ -11,13 +11,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from litestar.cli._utils import console  # pyright: ignore[reportPrivateImportUsage]
+from litestar.exceptions import MissingDependencyException
 from litestar.serialization import decode_json, encode_json
-from rich.console import Group
-from rich.panel import Panel
-from rich.prompt import Confirm
-from rich.syntax import Syntax
-from rich.table import Table
+
+try:
+    from litestar.cli._utils import console  # pyright: ignore[reportPrivateImportUsage]
+    from rich.console import Group
+    from rich.panel import Panel
+    from rich.prompt import Confirm
+    from rich.syntax import Syntax
+    from rich.table import Table
+except ImportError as exc:
+    raise MissingDependencyException(package="rich-click", extra="cli") from exc
 
 from litestar_vite.config import ExternalDevServer, TypeGenConfig, detect_runtime_marker
 from litestar_vite.config._tauri import resolve_tauri_target  # pyright: ignore[reportPrivateUsage]

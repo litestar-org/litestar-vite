@@ -12,13 +12,15 @@ from litestar.handlers.http_handlers.base import HTTPRouteHandler
 from litestar.plugins import InitPlugin
 from litestar.response import Response
 
+from litestar_vite._compat import register_typed_provider, set_handler_fn
+from litestar_vite.config import InertiaConfig
+
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
 
     from litestar import Litestar, Request
     from litestar.config.app import AppConfig
 
-    from litestar_vite.config import InertiaConfig
     from litestar_vite.ipc import BaseIPCTransport, SSRCircuitBreaker
 
 
@@ -111,6 +113,10 @@ class InertiaPlugin(InitPlugin):
         """Return the active BaseIPCTransport instance."""
         return self._ipc_transport
 
+    def _provide_config(self) -> InertiaConfig:
+        """Return the configured `InertiaConfig` instance for typed dependency injection."""
+        return self.config
+
     def on_app_init(self, app_config: "AppConfig") -> "AppConfig":
         """Configure application for use with Vite.
 
@@ -131,6 +137,9 @@ class InertiaPlugin(InitPlugin):
         from litestar_vite.inertia.precognition import create_precognition_exception_handler
         from litestar_vite.inertia.request import InertiaRequest
         from litestar_vite.inertia.response import InertiaBack, InertiaResponse
+
+        app_config.signature_namespace["InertiaConfig"] = InertiaConfig
+        register_typed_provider(app_config, InertiaConfig, self._provide_config)
 
         if app_config.response_class is InertiaResponse:  # pyright: ignore[reportUnknownMemberType]
             return app_config
@@ -263,7 +272,7 @@ def _wrap_handler_fn(handler: "HTTPRouteHandler") -> None:
         return await _resolve_inertia_response_data(result, request)
 
     wrapped._inertia_wrapped = True  # type: ignore[attr-defined]  # pyright: ignore[reportFunctionMemberAccess]
-    handler._fn = wrapped  # pyright: ignore[reportPrivateUsage]
+    set_handler_fn(handler, wrapped)
     handler.has_sync_callable = False
 
 

@@ -2115,10 +2115,10 @@ def clear_history(connection: "ASGIConnection[Any, Any, Any, Any]") -> None:
 def is_pagination_container(value: "Any") -> bool:
     """Check if a value is a pagination container.
 
-    Detects common pagination types from Litestar and Advanced Alchemy:
-    - litestar.pagination.OffsetPagination (items, limit, offset, total)
-    - litestar.pagination.ClassicPagination (items, page_size, current_page, total_pages)
-    - advanced_alchemy.service.OffsetPagination
+    Detects common structural pagination containers:
+    - Offset-style containers (`items`, `limit`, `offset`, `total`), such as
+      `advanced_alchemy.service.OffsetPagination` or `ScrollPagination`
+    - Classic-style containers (`items`, `page_size`, `current_page`, `total_pages`)
 
     Also supports any object with an `items` attribute and pagination metadata.
 
@@ -2216,9 +2216,9 @@ def pagination_to_dict(value: "Any") -> dict[str, Any]:
 
     Example:
         ```python
-        from litestar.pagination import OffsetPagination
+        from litestar_vite.inertia.types import ScrollPagination
 
-        pagination = OffsetPagination(items=[1, 2, 3], limit=10, offset=0, total=50)
+        pagination = ScrollPagination(items=[1, 2, 3], limit=10, offset=0, total=50)
         result = pagination_to_dict(pagination)
         ```
 
