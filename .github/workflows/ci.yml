@@ -208,7 +208,7 @@ jobs:
         run: |
           trap 'rm -rf .venv-bare' EXIT
           uv venv .venv-bare --python 3.12
-          uv pip install --python .venv-bare/bin/python --prerelease=allow . "litestar @ git+https://github.com/litestar-org/litestar.git@main"
+          LITESTAR_VITE_SKIP_JS_BUILD=1 uv pip install --python .venv-bare/bin/python --prerelease=allow . "litestar @ git+https://github.com/litestar-org/litestar.git@main"
           .venv-bare/bin/python - <<'PY'
           import importlib
           import sys
