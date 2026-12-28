@@ -1,5 +1,5 @@
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from unittest.mock import patch
 
 import pytest
@@ -675,3 +675,24 @@ def test_doctor_ignores_unrelated_parent_node_modules_without_workspace_boundary
     assert "Node Modules Missing" in checks
     assert "Plugin Dist Missing" in checks
     assert "TypeGen Package Dependency" in checks
+
+
+@pytest.mark.parametrize("runtime_kwargs", [{"detect_nodeenv": True}, {"provisioning_mode": "nodeenv"}])
+def test_doctor_warns_on_deprecated_nodeenv(tmp_path: Path, runtime_kwargs: dict[str, Any]) -> None:
+    with pytest.warns(DeprecationWarning, match="nodeenv"):
+        config = ViteConfig(mode="spa", paths=PathConfig(root=tmp_path), runtime=RuntimeConfig(**runtime_kwargs))
+    doctor = ViteDoctor(config=config)
+    doctor._check_deprecated_nodeenv()
+
+    issues = [i for i in doctor.issues if i.check == "Deprecated nodeenv Provisioning"]
+    assert len(issues) == 1
+    assert issues[0].severity == "warning"
+    assert "litestar-vite[node]" in (issues[0].fix_hint or "")
+
+
+def test_doctor_skips_nodeenv_warning_for_wheel_provisioning(tmp_path: Path) -> None:
+    config = ViteConfig(mode="spa", paths=PathConfig(root=tmp_path), runtime=RuntimeConfig(provisioning_mode="wheel"))
+    doctor = ViteDoctor(config=config)
+    doctor._check_deprecated_nodeenv()
+
+    assert [i for i in doctor.issues if i.check == "Deprecated nodeenv Provisioning"] == []

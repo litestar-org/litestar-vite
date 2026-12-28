@@ -10,6 +10,7 @@ import platform
 import shutil
 import subprocess
 import sys
+import warnings
 from abc import ABC, abstractmethod
 from importlib.util import find_spec
 from pathlib import Path
@@ -477,10 +478,14 @@ class PnpmExecutor(CommandExecutor):
 
 
 class NodeenvExecutor(JSExecutor):
-    """Nodeenv executor.
+    """Deprecated Nodeenv executor.
 
-    This executor detects and uses nodeenv in a Python virtual environment.
-    It installs nodeenv if not present and uses the npm from within the virtualenv.
+    Deprecated:
+        ``NodeenvExecutor`` is deprecated and will be removed in a future release.
+        Install a PEP 425 runtime wheel extra (``litestar-vite[node]``,
+        ``litestar-vite[bun]``, or ``litestar-vite[deno]``) and use
+        ``NodeExecutor``, ``BunExecutor``, or ``DenoExecutor`` with
+        ``provisioning_mode="wheel"`` or ``"auto"`` instead.
     """
 
     bin_name = "nodeenv"
@@ -490,14 +495,24 @@ class NodeenvExecutor(JSExecutor):
     class _SupportsDetectNodeenv(Protocol):
         detect_nodeenv: bool
 
-    def __init__(self, config: Any = None, *, silent: bool = False) -> None:
+    def __init__(self, config: Any = None, *, silent: bool = False, _warn: bool = True) -> None:
         """Initialize NodeenvExecutor.
 
         Args:
-            config: Optional ViteConfig for detecting nodeenv. Can be the new
-                    ViteConfig or legacy config. Only used to check detect_nodeenv.
+            config: Optional ViteConfig for detecting nodeenv.
             silent: Whether to suppress npm output with --silent flag.
+            _warn: Internal flag controlling whether direct instantiation emits
+                a ``DeprecationWarning``.
         """
+        if _warn:
+            warnings.warn(
+                "NodeenvExecutor is deprecated and will be removed in a future release. "
+                "Install a PEP 425 runtime wheel extra (`litestar-vite[node]`, `litestar-vite[bun]`, or "
+                "`litestar-vite[deno]`) and use NodeExecutor, BunExecutor, or DenoExecutor with "
+                "provisioning_mode='wheel' or 'auto' instead.",
+                DeprecationWarning,
+                stacklevel=2,
+            )
         super().__init__(None, silent=silent)
         self.config = config
         self._detect_nodeenv = bool(config.detect_nodeenv) if isinstance(config, self._SupportsDetectNodeenv) else False

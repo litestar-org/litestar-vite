@@ -59,7 +59,6 @@ requires = ["hatchling"]
 [tool.hatch.build.targets.sdist]
 exclude = ["/.github", "/docs"]
 include = ["src/py/*","src/js/*","tools/*","package.json","package-lock.json"]
-force-include = { "src/py/litestar_vite/static/server-starting.html" = "src/py/litestar_vite/static/server-starting.html" }
 
 [tool.hatch.build.targets.sdist.hooks.custom]
 path = "tools/hatch_build.py"
@@ -67,7 +66,6 @@ path = "tools/hatch_build.py"
 [tool.hatch.build.targets.wheel]
 packages = ["src/py/litestar_vite"]
 include = ["src/py/litestar_vite/static/*.html"]
-force-include = { "src/py/litestar_vite/static/server-starting.html" = "litestar_vite/static/server-starting.html" }
 
 [tool.hatch.build.targets.wheel.hooks.custom]
 path = "tools/hatch_build.py"

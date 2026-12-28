@@ -42,7 +42,8 @@ def test_default_executor_node() -> None:
 
 
 def test_opt_in_nodeenv_executor() -> None:
-    config = ViteConfig(runtime=RuntimeConfig(detect_nodeenv=True))
+    with pytest.warns(DeprecationWarning, match="detect_nodeenv=True"):
+        config = ViteConfig(runtime=RuntimeConfig(detect_nodeenv=True))
     assert isinstance(config.executor, NodeenvExecutor)
 
 
