@@ -24,6 +24,6 @@ let { message }: { message?: string } = $props()
 
   <nav class="flex gap-4">
     <Link href="/books" class="rounded-full bg-[#202235] px-6 py-2 text-sm font-semibold text-white transition hover:bg-[#2d3348]">View Books</Link>
-    <a href="/legacy" use:inertia class="rounded-full bg-slate-100 px-6 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-200"> use:inertia action </a>
+    <a href="/legacy" use:inertia class="rounded-full bg-slate-100 px-6 py-2 text-sm font-semibold text-slate-700 transition hover:bg-slate-200">use:inertia action</a>
   </nav>
 </main>
