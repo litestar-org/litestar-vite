@@ -1,6 +1,6 @@
 import os
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Self, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx2
@@ -9,7 +9,6 @@ import pytest
 from litestar.exceptions import WebSocketDisconnect
 from litestar.middleware import ASGIMiddleware
 from litestar.types import Receive, Scope, Send
-from typing_extensions import Self
 
 from litestar_vite.plugin._proxy import (
     SSRProxyMiddleware,

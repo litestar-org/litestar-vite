@@ -391,11 +391,12 @@ def create_dto_openapi_schema(
 
 
 def register_typed_provider(app_config: "AppConfig", dep_type: type[Any], factory: Callable[[], Any]) -> bool:
-    """Register an app-scoped typed ``litestar.di.Provider`` on Litestar 3 when absent.
+    """Register a typed ``litestar.di.Provider`` in the outermost configured scope on Litestar 3.
 
     Handles ``None``, mapping (mutable or immutable), and sequence (list or tuple)
     forms of ``app_config.dependencies`` without overwriting pre-existing keys or
-    providers targeting ``dep_type``.
+    providers targeting ``dep_type``. Uses ``app_config.dependency_scopes[0]`` when
+    non-empty, falling back to ``"app"``.
 
     Args:
         app_config: Litestar ``AppConfig`` passed to ``on_app_init``.
@@ -409,17 +410,19 @@ def register_typed_provider(app_config: "AppConfig", dep_type: type[Any], factor
     if provider_cls is None:
         return False
 
+    dependency_scopes = getattr(app_config, "dependency_scopes", None)
+    scope: Any = dependency_scopes[0] if dependency_scopes else "app"
     deps: Any = app_config.dependencies
     registered = False
     if deps is None:
         cast("Any", app_config).dependencies = {
-            dep_type: provider_cls(factory, key=dep_type, scope="app", sync_to_thread=False)
+            dep_type: provider_cls(factory, key=dep_type, scope=scope, sync_to_thread=False)
         }
         registered = True
     elif isinstance(deps, Mapping):
         deps_map = cast("Mapping[Any, Any]", deps)
         if dep_type not in deps_map and not any(getattr(val, "key", None) == dep_type for val in deps_map.values()):
-            provider = provider_cls(factory, key=dep_type, scope="app", sync_to_thread=False)
+            provider = provider_cls(factory, key=dep_type, scope=scope, sync_to_thread=False)
             if isinstance(deps, MutableMapping):
                 cast("MutableMapping[Any, Any]", deps)[dep_type] = provider
             else:
@@ -428,7 +431,7 @@ def register_typed_provider(app_config: "AppConfig", dep_type: type[Any], factor
     elif isinstance(deps, Sequence) and not isinstance(deps, (str, bytes)):
         deps_seq = cast("Sequence[Any]", deps)
         if not any(getattr(val, "key", None) == dep_type for val in deps_seq):
-            provider = provider_cls(factory, key=dep_type, scope="app", sync_to_thread=False)
+            provider = provider_cls(factory, key=dep_type, scope=scope, sync_to_thread=False)
             if isinstance(deps, list):
                 cast("list[Any]", deps).append(provider)
             else:

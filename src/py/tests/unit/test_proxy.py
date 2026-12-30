@@ -1,9 +1,8 @@
-from typing import Any
+from typing import Any, Self
 from unittest.mock import AsyncMock
 
 import pytest
 from litestar.exceptions import WebSocketDisconnect
-from typing_extensions import Self
 
 from litestar_vite.plugin._proxy import _run_websocket_proxy
 

@@ -3,16 +3,16 @@
 import enum
 import time
 from types import TracebackType
+from typing import Self
 
 import anyio
-from typing_extensions import Self
 
 from litestar_vite.ipc._base import CircuitBreakerOpenError
 
 __all__ = ("CircuitState", "SSRCircuitBreaker")
 
 
-class CircuitState(str, enum.Enum):
+class CircuitState(enum.StrEnum):
     """Lifecycle states of the SSR circuit breaker."""
 
     CLOSED = "CLOSED"

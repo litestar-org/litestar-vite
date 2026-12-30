@@ -45,7 +45,7 @@ def _asyncapi_generator_supported() -> bool:
 
 _SKIP_ASYNCAPI_V3 = pytest.mark.skipif(
     not _asyncapi_generator_supported(),
-    reason="Blocked by upstream cofin/litestar-asyncapi#18 (RESERVED_KWARGS removed in Litestar 3).",
+    reason="Requires an unreleased litestar-asyncapi release containing cofin/litestar-asyncapi#30 for Litestar 3.",
 )
 
 

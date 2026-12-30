@@ -5,13 +5,11 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
-import litestar_granian.logging
 import pytest
 from click.testing import CliRunner
 from litestar.cli._utils import LitestarGroup  # pyright: ignore[reportPrivateImportUsage]
 from litestar.serialization import decode_json
 
-from tests.conftest import LITESTAR_ACCEPTS_LOGGING_CONFIG
 from tests.integration.cli.conftest import CreateAppFileFixture
 
 
@@ -24,11 +22,6 @@ def test_run_command_exports_effective_bind_for_vite(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Both Litestar run providers expose the same effective bind to Vite."""
-    if server == "granian" and not LITESTAR_ACCEPTS_LOGGING_CONFIG:
-        try:
-            litestar_granian.logging.build_logging_config(None)
-        except litestar_granian.logging._FormatterSetupError:
-            pytest.skip("Blocked by upstream cofin/litestar-granian#88 (_FormatterSetupError under Litestar 3).")
     for name in ("APP_URL", "LITESTAR_HOST", "LITESTAR_PORT", "PORT"):
         monkeypatch.delenv(name, raising=False)
     granian_import = "from litestar_granian import GranianPlugin" if server == "granian" else ""

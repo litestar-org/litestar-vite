@@ -504,6 +504,22 @@ def test_register_typed_provider_v3_containers(
     assert provider.sync_to_thread is False
 
 
+@pytest.mark.parametrize(
+    ("dependency_scopes", "expected_scope"),
+    [(None, "app"), ((), "app"), (("app", "request", "handler"), "app"), (("request", "handler"), "request")],
+)
+def test_register_typed_provider_uses_outermost_scope(
+    monkeypatch: pytest.MonkeyPatch, dependency_scopes: tuple[str, ...] | None, expected_scope: str
+) -> None:
+    monkeypatch.setattr(_compat, "HAS_V3_DI", True)
+    monkeypatch.setattr(litestar_di, "Provider", _FakeProvider, raising=False)
+    app_config = SimpleNamespace(dependencies={}, dependency_scopes=dependency_scopes)
+
+    assert register_typed_provider(cast("AppConfig", app_config), _DummyDep, _DummyDep) is True
+    provider = app_config.dependencies[_DummyDep]
+    assert provider.scope == expected_scope
+
+
 def test_register_typed_provider_skips_existing_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
     existing_provider = _FakeProvider(_DummyDep, key=_DummyDep, kind="type")
     monkeypatch.setattr(_compat, "HAS_V3_DI", True)

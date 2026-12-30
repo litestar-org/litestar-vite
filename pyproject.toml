@@ -5,7 +5,6 @@ classifiers = [
   "License :: OSI Approved :: MIT License",
   "Natural Language :: English",
   "Operating System :: OS Independent",
-  "Programming Language :: Python :: 3.10",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
   "Programming Language :: Python :: 3.13",
@@ -31,7 +30,7 @@ keywords = ["litestar", "vite"]
 license = { text = "MIT" }
 name = "litestar-vite"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 version = "0.37.1"
 
 [project.urls]
@@ -43,6 +42,7 @@ Issue = "https://github.com/litestar-org/litestar-vite/issues/"
 Source = "https://github.com/litestar-org/litestar-vite"
 
 [project.optional-dependencies]
+cli = ["litestar[cli]"]
 jinja = ["jinja2>=3.1.6"]
 nodeenv = ["nodeenv"]
 node = ["nodejs-wheel>=22.0.0"]
@@ -76,16 +76,16 @@ path = "tools/hatch_build.py"
 dev = [{ include-group = "build" }, { include-group = "linting" }, { include-group = "test" }]
 build = ["bump-my-version"]
 doc = [
-  "zensical>=0.0.71; python_version >= '3.11'",
-  "mkdocstrings-python>=2.0.1; python_version >= '3.11'",
-  "pymdown-extensions>=10.16; python_version >= '3.11'",
-  "ruff>=0.15.0; python_version >= '3.11'",
+  "zensical>=0.0.71",
+  "mkdocstrings-python>=2.0.1",
+  "pymdown-extensions>=10.16",
+  "ruff>=0.15.0",
 ]
 linting = ["prek>=0.4.3", "mypy>=1.5.1", "ruff>=0.0.287", "slotscheck", "pyright"]
 test = [
   "fsspec",
   "litestar[standard,cryptography,jwt,jinja]",
-  "litestar-granian[uvloop]>=0.16.0b2",
+  "litestar-granian[uvloop]>=0.18.0",
   "sniffio",
   "pytest>=7.4.1",
   "pytest-cov",
@@ -323,7 +323,7 @@ lint.ignore = [
 ]
 lint.select = ["ALL"]
 src = ["src/py/litestar_vite", "src/py/tests"]
-target-version = "py310"
+target-version = "py311"
 unsafe-fixes = true
 lint.extend-safe-fixes = ["TC"]
 
@@ -394,7 +394,7 @@ exclude = [
   "src/py/tests/docker_service_fixtures.py",
 ]
 include = ["src/py/litestar_vite"]
-pythonVersion = "3.10"
+pythonVersion = "3.11"
 strict = ["src/py/litestar_vite/**/*"]
 
 [tool.mypy]

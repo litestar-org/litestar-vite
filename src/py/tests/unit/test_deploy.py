@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -297,13 +297,8 @@ def test_collect_remote_files_handles_none_size_and_datetime_mtime(tmp_path: Pat
         remote_path="deploy",
     )
     mock_entries = [
-        {"name": "deploy/file1.js", "size": None, "mtime": datetime(2026, 1, 1, tzinfo=timezone.utc), "type": "file"},
-        {
-            "name": "deploy/file2.js",
-            "size": "100",
-            "LastModified": datetime(2026, 1, 2, tzinfo=timezone.utc),
-            "type": "file",
-        },
+        {"name": "deploy/file1.js", "size": None, "mtime": datetime(2026, 1, 1, tzinfo=UTC), "type": "file"},
+        {"name": "deploy/file2.js", "size": "100", "LastModified": datetime(2026, 1, 2, tzinfo=UTC), "type": "file"},
     ]
     with patch.object(deployer, "_iter_remote_entries", return_value=mock_entries):
         remote = deployer.collect_remote_files()

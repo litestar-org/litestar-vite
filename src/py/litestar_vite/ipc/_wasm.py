@@ -469,7 +469,7 @@ class WasmIPCTransport(BaseIPCTransport):
             dispatch = loop.run_in_executor(self._executor, self._dispatch_sync, request_line, effective_timeout)
             try:
                 raw_response = await asyncio.wait_for(dispatch, timeout=effective_timeout)
-            except asyncio.TimeoutError as exc:
+            except TimeoutError as exc:
                 self._teardown()
                 msg = f"WASM SSR request {req_id} timed out after {effective_timeout}s"
                 raise IPCTimeoutError(msg) from exc

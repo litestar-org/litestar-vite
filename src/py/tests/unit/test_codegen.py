@@ -3,7 +3,7 @@
 import json
 import shutil
 import subprocess
-from enum import Enum
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any
 from unittest.mock import patch
@@ -386,7 +386,7 @@ def test_generate_routes_ts_is_valid_typescript(tmp_path: Path, empty: bool) -> 
     if node is None or not tsc.is_file():
         pytest.skip("The generated TypeScript check requires Node.js and npm ci")
 
-    class Visibility(str, Enum):
+    class Visibility(StrEnum):
         BRIEF = "brief"
         FULL = "full"
 
@@ -1006,11 +1006,10 @@ def test_ts_type_from_openapi_all_of_single_and_multi_enum_ref(schema: dict[str,
 
 def test_generate_routes_ts_str_enum_query_params_emit_literal_unions() -> None:
     """StrEnum query params should emit literal unions, not mangled type names."""
-    from enum import Enum
 
     from litestar_vite.codegen import generate_routes_json
 
-    class Granularity(str, Enum):
+    class Granularity(StrEnum):
         HOUR = "hour"
         DAY = "day"
         MONTH = "month"
