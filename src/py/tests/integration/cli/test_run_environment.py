@@ -1,5 +1,6 @@
 """CLI integration for the backend bind exported to Vite sidecars."""
 
+import importlib
 import textwrap
 from pathlib import Path
 from typing import Any
@@ -57,7 +58,12 @@ def test_run_command_exports_effective_bind_for_vite(
         bridge_path = Path(os.environ["LITESTAR_VITE_CONFIG_PATH"])
         captured["bridge"] = decode_json(bridge_path.read_bytes())
 
-    patch_target = "litestar_granian.cli._GranianSupervisor.run" if server == "granian" else "uvicorn.run"
+    if server == "granian":
+        granian_cli = importlib.import_module("litestar_granian.cli")
+        supervisor = "GranianSupervisor" if hasattr(granian_cli, "GranianSupervisor") else "_GranianSupervisor"
+        patch_target = f"litestar_granian.cli.{supervisor}.run"
+    else:
+        patch_target = "uvicorn.run"
     with patch(patch_target, side_effect=capture_bind) as run_server:
         result = runner.invoke(
             root_command, ["--app", f"{app_file.stem}:app", "run", "--host", "0.0.0.0", "--port", "9123"]
