@@ -1,9 +1,11 @@
 """End-to-end integration test for AsyncAPI, WebSocket routes, SSE, and ChannelsPlugin export."""
 
+import importlib
 from collections.abc import AsyncGenerator
 from pathlib import Path
 
 import msgspec
+import pytest
 from litestar import Litestar, get
 from litestar.channels import ChannelsPlugin
 from litestar.channels.backends.memory import MemoryChannelsBackend
@@ -28,6 +30,22 @@ class ChatOutbound(msgspec.Struct):
     text: str
 
 
+def _asyncapi_generator_supported() -> bool:
+    """Return whether ``litestar_asyncapi.asyncapi.generator`` imports cleanly."""
+    try:
+        importlib.import_module("litestar_asyncapi.asyncapi.generator")
+    except ImportError:
+        return False
+    return True
+
+
+_SKIP_ASYNCAPI_V3 = pytest.mark.skipif(
+    not _asyncapi_generator_supported(),
+    reason="Requires an unreleased litestar-asyncapi release containing cofin/litestar-asyncapi#30 for Litestar 3.",
+)
+
+
+@_SKIP_ASYNCAPI_V3
 def test_asyncapi_and_websocket_routes_end_to_end(tmp_path: Path) -> None:
     """Full pipeline exports synchronized asyncapi.json, routes.json, and routes.ts for WS, SSE, and Channels."""
 

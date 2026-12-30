@@ -19,6 +19,7 @@ from litestar.utils.deprecation import LitestarDeprecationWarning
 
 from litestar_vite import typing as lv_typing
 from litestar_vite.config import InertiaConfig, ViteConfig
+from tests.conftest import optional_logging_config_kwargs
 
 
 class _RepositoryException(Exception):
@@ -174,7 +175,7 @@ def test_litestar_org_repository_exception_handlers_delegate_to_inertia_response
         create_test_client(
             [handler],
             debug=debug,
-            logging_config=None,
+            **optional_logging_config_kwargs(),
             middleware=[ServerSideSessionConfig().middleware],
             plugins=[VitePlugin(config=ViteConfig(mode="template", inertia=InertiaConfig()))],
             raise_server_exceptions=False,
@@ -220,7 +221,7 @@ def test_repository_500_without_route_component_masks_and_logs_once(
         create_test_client(
             [handler],
             debug=debug,
-            logging_config=None,
+            **optional_logging_config_kwargs(),
             middleware=[ServerSideSessionConfig().middleware],
             plugins=[VitePlugin(config=ViteConfig(mode="template", inertia=InertiaConfig()))],
             raise_server_exceptions=False,

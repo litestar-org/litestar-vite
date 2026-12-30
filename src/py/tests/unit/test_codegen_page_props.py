@@ -4,8 +4,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TypedDict
 
+import msgspec
 import pytest
 from litestar import Litestar, get
+from litestar.dto import DataclassDTO, DTOConfig, MsgspecDTO
 from litestar.params import FromPath
 from litestar.response.base import ASGIResponse
 
@@ -971,3 +973,56 @@ def test_generate_inertia_pages_json_applies_typegen_route_filters(
 
     assert sorted(page.component for page in pages) == sorted(expected_components)
     assert sorted(payload["pages"].keys()) == sorted(expected_components)
+
+
+@dataclass
+class _DtoDataclassUserRecord:
+    display_name: str
+    secret: str
+
+
+class _DtoMsgspecUserRecord(msgspec.Struct):
+    display_name: str
+    secret: str
+
+
+class _PublicDataclassUserDTO(DataclassDTO[_DtoDataclassUserRecord]):
+    config = DTOConfig(exclude={"secret"})
+
+
+class _PublicMsgspecUserDTO(MsgspecDTO[_DtoMsgspecUserRecord]):
+    config = DTOConfig(exclude={"secret"})
+
+
+@pytest.mark.parametrize(
+    ("record_type", "dto_type", "component_name"),
+    [
+        (_DtoDataclassUserRecord, _PublicDataclassUserDTO, "DataclassDtoUser"),
+        (_DtoMsgspecUserRecord, _PublicMsgspecUserDTO, "MsgspecDtoUser"),
+    ],
+)
+def test_extract_inertia_pages_supports_return_dto(
+    record_type: type[Any], dto_type: type[Any], component_name: str
+) -> None:
+    """extract_inertia_pages resolves return_dto schemas via the Litestar compatibility seam."""
+
+    def dto_page() -> Any:
+        return None
+
+    dto_page.__annotations__["return"] = record_type
+    handler = get(
+        f"/dto/{component_name}", opt={"component": component_name}, return_dto=dto_type, sync_to_thread=False
+    )(dto_page)
+    app = Litestar([handler])
+    openapi_schema = app.openapi_schema.to_schema()
+    pages = {page.component: page for page in extract_inertia_pages(app, openapi_schema=openapi_schema)}
+
+    page = pages[component_name]
+    assert page.schema_ref is not None
+    assert page.schema_ref.startswith("#/components/schemas/")
+    schema_name = page.schema_ref.removeprefix("#/components/schemas/")
+    assert page.props_type == schema_name
+    assert schema_name in openapi_schema["components"]["schemas"]
+    properties = openapi_schema["components"]["schemas"][schema_name]["properties"]
+    assert "display_name" in properties
+    assert "secret" not in properties

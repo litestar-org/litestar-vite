@@ -8,7 +8,7 @@ import importlib
 import os
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlsplit
 
 from litestar.exceptions import NotFoundException, SerializationException
@@ -16,7 +16,9 @@ from litestar.plugins import CLIPlugin, InitPlugin
 from litestar.serialization import decode_json
 from litestar.static_files import create_static_files_router  # pyright: ignore[reportUnknownVariableType]
 
-from litestar_vite.config import JINJA_INSTALLED, TRUE_VALUES, ExternalDevServer, TypeGenConfig
+from litestar_vite._compat import register_typed_provider
+from litestar_vite.config import JINJA_INSTALLED, TRUE_VALUES, ExternalDevServer, TypeGenConfig, ViteConfig
+from litestar_vite.fragments import FragmentEngine
 from litestar_vite.loader import ViteAssetLoader
 from litestar_vite.plugin._process import ViteProcess
 from litestar_vite.plugin._proxy import (
@@ -62,8 +64,7 @@ if TYPE_CHECKING:
     from litestar.middleware import ASGIMiddleware
     from litestar.types import ControllerRouterHandler
 
-    from litestar_vite.config import InertiaSSRConfig, ViteConfig
-    from litestar_vite.fragments import FragmentEngine
+    from litestar_vite.config import InertiaSSRConfig
     from litestar_vite.handler import AppHandler
     from litestar_vite.plugin._static import StaticFilesConfig
 
@@ -92,18 +93,20 @@ def _user_has_root_http_handler(route_handlers: "Iterable[ControllerRouterHandle
             ctrl_path_attr = getattr(item, "path", "")
             ctrl_path = ctrl_path_attr if isinstance(ctrl_path_attr, str) else ""
             new_prefix = prefix.rstrip("/") + "/" + ctrl_path.lstrip("/")
-            for _, member in inspect.getmembers(item):
-                if isinstance(member, HTTPRouteHandler) and any(_is_root_path(new_prefix, p) for p in member.paths):
-                    return True
-            return False
+            return any(
+                isinstance(member, HTTPRouteHandler) and any(_is_root_path(new_prefix, p) for p in member.paths)
+                for _, member in inspect.getmembers(item)
+            )
         if isinstance(item, Router):
-            full_root = (prefix.rstrip("/") or "/").rstrip("/") or "/"
-            for route in item.routes:
-                if isinstance(route, HTTPRoute):
-                    full_path = (prefix.rstrip("/") + "/" + route.path.lstrip("/")).rstrip("/") or "/"
-                    if full_path == full_root:
-                        return True
-            return False
+            if hasattr(item, "routes"):
+                full_root = (prefix.rstrip("/") or "/").rstrip("/") or "/"
+                return any(
+                    isinstance(route, HTTPRoute)
+                    and ((prefix.rstrip("/") + "/" + route.path.lstrip("/")).rstrip("/") or "/") == full_root
+                    for route in item.routes
+                )
+            router_prefix = prefix.rstrip("/") + "/" + item.path.lstrip("/")
+            return any(_walk(sub, router_prefix) for sub in getattr(item, "route_handlers", ()))
         return False
 
     return any(_walk(item) for item in route_handlers or [])
@@ -159,8 +162,6 @@ class VitePlugin(InitPlugin, CLIPlugin):
             asset_loader: Optional pre-initialized asset loader.
             static_files_config: Optional configuration for static file serving.
         """
-        from litestar_vite.config import ViteConfig
-
         if config is None:
             config = ViteConfig()
         self._config = config
@@ -263,8 +264,6 @@ class VitePlugin(InitPlugin, CLIPlugin):
     def fragment_engine(self) -> "FragmentEngine":
         """Return the active FragmentEngine instance, initializing if needed."""
         if self._fragment_engine is None:
-            from litestar_vite.fragments import FragmentEngine
-
             self._fragment_engine = FragmentEngine(
                 config=self._config, asset_loader=self.asset_loader, transport_factory=self.get_ipc_transport
             )
@@ -606,9 +605,9 @@ class VitePlugin(InitPlugin, CLIPlugin):
 
         Handler-level ``opt`` metadata (``_vite_static_handler`` and ``exclude_from_auth``
         when ``exclude_static_from_auth`` is enabled, merged with any user-supplied
-        ``StaticFilesConfig.opt``) is attached directly to the static route handlers because
-        ``create_static_files_router`` does not accept ``opt`` and handler-level attachment
-        scopes the metadata strictly to the static asset routes.
+        ``StaticFilesConfig.opt``) is intentionally excluded from
+        ``create_static_files_router`` and attached directly to the static route handlers
+        so parent ``Router`` layers never inherit ``exclude_from_auth`` (``#349``).
 
         Args:
             app_config: The Litestar application configuration.
@@ -664,9 +663,17 @@ class VitePlugin(InitPlugin, CLIPlugin):
             ),
         }
         router = create_static_files_router(**static_files_config)
-        for route in router.routes:
-            for handler in getattr(route, "route_handlers", []):
-                handler.opt.update(opt)
+        if hasattr(router, "routes"):
+            for route in router.routes:
+                for handler in getattr(route, "route_handlers", ()):
+                    handler.opt.update(opt)
+        else:
+            for handler in getattr(router, "route_handlers", ()):
+                handler_opt: Any = getattr(handler, "opt", None)
+                if isinstance(handler_opt, dict):
+                    cast("dict[str, Any]", handler_opt).update(opt)
+                elif hasattr(handler, "opt") and handler_opt is None:
+                    handler.opt = dict(opt)
         app_config.route_handlers.append(router)
 
     def _configure_dev_proxy(self, app_config: "AppConfig") -> None:
@@ -780,12 +787,48 @@ class VitePlugin(InitPlugin, CLIPlugin):
                 create_vite_hmr_handler(hotfile_path=hotfile_path, hmr_path=hmr_path, asset_url=self._config.asset_url)
             )
 
+    def _provide_config(self) -> ViteConfig:
+        """Return the active ``ViteConfig`` instance for dependency injection."""
+        return self._config
+
+    def _provide_asset_loader(self) -> ViteAssetLoader:
+        """Return the plugin-owned ``ViteAssetLoader`` instance for dependency injection."""
+        return self.asset_loader
+
+    def _provide_fragment_engine(self) -> FragmentEngine:
+        """Return the plugin-owned ``FragmentEngine`` instance for dependency injection."""
+        return self.fragment_engine
+
+    def _wants_fragment_provider(self, app_config: "AppConfig") -> bool:
+        """Return whether ``FragmentEngine`` should be registered for dependency injection."""
+        return (
+            self._fragment_engine is not None
+            or self._config.ssr_enabled
+            or self._config.is_dev_mode
+            or self._wants_jinja_callables(app_config)
+        )
+
+    def _configure_di_providers(self, app_config: "AppConfig") -> None:
+        """Register Litestar 3 app-scoped typed DI providers owned by this plugin.
+
+        Args:
+            app_config: The Litestar application configuration.
+        """
+        app_config.signature_namespace["ViteConfig"] = ViteConfig
+        app_config.signature_namespace["ViteAssetLoader"] = ViteAssetLoader
+        register_typed_provider(app_config, ViteConfig, self._provide_config)
+        register_typed_provider(app_config, ViteAssetLoader, self._provide_asset_loader)
+        if self._wants_fragment_provider(app_config):
+            app_config.signature_namespace["FragmentEngine"] = FragmentEngine
+            register_typed_provider(app_config, FragmentEngine, self._provide_fragment_engine)
+
     def on_app_init(self, app_config: "AppConfig") -> "AppConfig":
         """Configure the Litestar application for Vite.
 
         This method wires up supporting configuration for dev/prod operation:
 
         - Adds types used by generated handlers to the signature namespace.
+        - Registers Litestar 3 app-scoped typed DI providers when supported.
         - Registers optional Inertia and Jinja integrations.
         - Configures static file routing when enabled.
         - Configures dev proxy middleware based on proxy_mode.
@@ -810,6 +853,7 @@ class VitePlugin(InitPlugin, CLIPlugin):
 
         app_config.signature_namespace["Response"] = Response
         app_config.signature_namespace["Request"] = LitestarRequest
+        self._configure_di_providers(app_config)
 
         if self._config.trusted_proxies is not None:
             app_config.middleware.insert(0, ProxyHeadersMiddleware(trusted_hosts=self._config.trusted_proxies))

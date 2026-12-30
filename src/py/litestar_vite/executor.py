@@ -15,8 +15,7 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, ClassVar, Literal, Protocol, runtime_checkable
 
-from litestar.cli._utils import console
-
+from litestar_vite._compat import console
 from litestar_vite.config import InertiaConfig, InertiaSSRConfig, PathConfig, ViteConfig
 from litestar_vite.config._paths import resolve_ssr_bundle_path
 from litestar_vite.exceptions import ViteExecutableNotFoundError, ViteExecutionError

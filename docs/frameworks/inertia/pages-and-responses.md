@@ -112,11 +112,10 @@ def show_profile() -> UserProfileProps:
 
 ## Automatic Pagination Container Unwrapping
 
-When a route handler returns a Litestar `OffsetPagination[T]`, `ClassicPagination[T]`, or `advanced_alchemy` pagination container, `InertiaResponse` automatically extracts the items into the prop key specified by `key="..."` (default `"items"`) alongside pagination metadata (`total`, `limit`, `offset`, or `current_page`, `total_pages`):
+When a route handler returns a structural pagination container (for example, an `advanced_alchemy` pagination container or a custom `msgspec.Struct` or dataclass providing `items`, `limit`, `offset`, and `total`, or `items`, `page_size`, `current_page`, and `total_pages`), `InertiaResponse` automatically extracts the items into the prop key specified by `key="..."` (default `"items"`) alongside pagination metadata (`total`, `limit`, `offset`, or `current_page`, `total_pages`):
 
 ```python
 from litestar import get
-from litestar.pagination import OffsetPagination
 from msgspec import Struct
 
 
@@ -125,11 +124,18 @@ class PostSummary(Struct):
     title: str
 
 
+class PostPage(Struct):
+    items: list[PostSummary]
+    limit: int
+    offset: int
+    total: int
+
+
 @get("/posts", component="Posts/Index", key="posts", sync_to_thread=False)
-def list_posts(limit: int = 10, offset: int = 0) -> OffsetPagination[PostSummary]:
+def list_posts(limit: int = 10, offset: int = 0) -> PostPage:
     """Unwraps items into props['posts'] with pagination metadata."""
     items = [PostSummary(id=1, title="Hello Litestar")]
-    return OffsetPagination(items=items, limit=limit, offset=offset, total=1)
+    return PostPage(items=items, limit=limit, offset=offset, total=1)
 ```
 
 ---

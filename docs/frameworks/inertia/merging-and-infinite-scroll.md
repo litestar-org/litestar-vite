@@ -39,11 +39,10 @@ def list_notifications(page: int = 1) -> dict[str, object]:
 
 ## Automatic Infinite Scroll
 
-When your route handler returns a Litestar `OffsetPagination[T]`, `ClassicPagination[T]`, or `advanced_alchemy` pagination container, setting `infinite_scroll=True` in the route decorator automatically configures `mergeProps` and `scrollProps` (`pageName`, `currentPage`, `previousPage`, `nextPage`):
+When your route handler returns a structural pagination container (for example, an `advanced_alchemy` pagination container or a custom `msgspec.Struct` or dataclass providing `items`, `page_size`, `current_page`, and `total_pages`, or `items`, `limit`, `offset`, and `total`), setting `infinite_scroll=True` in the route decorator automatically configures `mergeProps` and `scrollProps` (`pageName`, `currentPage`, `previousPage`, `nextPage`):
 
 ```python
 from litestar import get
-from litestar.pagination import ClassicPagination
 from msgspec import Struct
 
 
@@ -52,11 +51,18 @@ class FeedPost(Struct):
     title: str
 
 
+class FeedPage(Struct):
+    items: list[FeedPost]
+    page_size: int
+    current_page: int
+    total_pages: int
+
+
 @get("/feed", component="Feed/Index", key="posts", infinite_scroll=True, sync_to_thread=False)
-def feed_index(page: int = 1, page_size: int = 20) -> ClassicPagination[FeedPost]:
+def feed_index(page: int = 1, page_size: int = 20) -> FeedPage:
     """Automatically configures mergeProps=['posts'] and scrollProps metadata."""
     posts = [FeedPost(id=page * 100 + i, title=f"Post {i}") for i in range(1, 4)]
-    return ClassicPagination(
+    return FeedPage(
         items=posts,
         page_size=page_size,
         current_page=page,
@@ -66,7 +72,7 @@ def feed_index(page: int = 1, page_size: int = 20) -> ClassicPagination[FeedPost
 
 ### Manual `scroll_props` Configuration
 
-If you build custom cursor or keyset pagination without `ClassicPagination` / `OffsetPagination`, attach [`scroll_props()`](../../reference/inertia.md#litestar_vite.inertia.scroll_props) explicitly:
+If you build custom cursor or keyset pagination without classic or offset pagination attributes, attach [`scroll_props()`](../../reference/inertia.md#litestar_vite.inertia.scroll_props) explicitly:
 
 ```python
 from litestar import get

@@ -1,6 +1,6 @@
 import os
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Self, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx2
@@ -9,12 +9,12 @@ import pytest
 from litestar.exceptions import WebSocketDisconnect
 from litestar.middleware import ASGIMiddleware
 from litestar.types import Receive, Scope, Send
-from typing_extensions import Self
 
 from litestar_vite.plugin._proxy import (
     SSRProxyMiddleware,
     ViteProxyMiddleware,
     _extract_proxy_response_headers,
+    _ProxyASGIResponse,
     _stream_request_body,
     build_hmr_target_url,
     build_proxy_url,
@@ -507,7 +507,8 @@ async def test_ssr_http_proxy_handler_streams_query_body(monkeypatch: pytest.Mon
     request.headers.items.return_value = [("content-type", "application/json")]
     request.stream = body_stream
 
-    asgi_response = await handler.fn(request)
+    response = await handler.fn(request)
+    asgi_response = response.to_asgi_response(request=request)
 
     events: list[dict[str, object]] = []
 
@@ -1024,3 +1025,91 @@ def test_hmr_target_getter_skips_invalid_sibling_and_falls_back(tmp_path: Path, 
     getter = create_hmr_target_getter(hotfile, [None])
 
     assert getter() == "http://localhost:5173"
+
+
+def test_ssr_http_proxy_handler_returns_503_when_target_missing() -> None:
+    """create_ssr_http_proxy_handler returns plain-text 503 when target is None."""
+    from litestar import Litestar
+    from litestar.testing import TestClient
+
+    app = Litestar(route_handlers=[create_ssr_http_proxy_handler(target=None)])
+
+    with TestClient(app=app) as client:
+        response = client.get("/dashboard")
+
+    assert response.status_code == 503
+    assert response.content == b"SSR server not running"
+    assert response.headers["content-type"].startswith("text/plain")
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"), [("GET", "/posts?page=2", None), ("POST", "/submit", b"hello=world")]
+)
+def test_ssr_http_proxy_handler_dispatches_active_target(
+    monkeypatch: pytest.MonkeyPatch, method: str, path: str, body: bytes | None
+) -> None:
+    """create_ssr_http_proxy_handler dispatches _ProxyASGIResponse through Litestar."""
+    from litestar import Litestar
+    from litestar.testing import TestClient
+
+    requests = _mock_proxy_client(monkeypatch)
+    app = Litestar(route_handlers=[create_ssr_http_proxy_handler(target="http://localhost:3000", http2=False)])
+
+    with TestClient(app=app) as client:
+        response = client.request(method, path, content=body)
+
+    assert response.status_code == 200
+    assert response.content == b"ok"
+    assert len(requests) == 1
+    assert requests[0].method == method
+    assert str(requests[0].url) == f"http://localhost:3000{path}"
+    assert requests[0].content == (body or b"")
+
+
+def test_proxy_asgi_response_is_slotted_and_accepts_v2_and_v3_signatures() -> None:
+    """_ProxyASGIResponse defines __slots__ with no __dict__ and ignores to_asgi_response args."""
+
+    async def inner_asgi(_scope: Scope, _receive: Receive, _send: Send) -> None:
+        return None
+
+    wrapper = _ProxyASGIResponse(inner_asgi)
+    request = MagicMock()
+
+    assert _ProxyASGIResponse.__slots__ == ("_asgi_app",)
+    assert not hasattr(wrapper, "__dict__")
+    assert wrapper.to_asgi_response(None, request) is inner_asgi
+    assert wrapper.to_asgi_response(request=request) is inner_asgi
+
+
+@pytest.mark.parametrize(
+    ("proxy_kind", "path", "expected"),
+    [
+        ("vite", "/static/backend.js", False),
+        ("vite", "/static/frontend.js", True),
+        ("ssr", "/api/items", False),
+        ("ssr", "/dashboard", True),
+    ],
+)
+def test_should_proxy_reads_litestar_app_without_deprecated_app_key(
+    tmp_path: Path, proxy_kind: str, path: str, expected: bool
+) -> None:
+    """Proxy middleware reads scope['litestar_app'] when deprecated scope['app'] is absent."""
+    from litestar import Litestar, get
+
+    @get("/static/backend.js", sync_to_thread=False)
+    def backend_asset() -> str:
+        return "backend"
+
+    @get("/api/items", sync_to_thread=False)
+    def api_items() -> dict[str, str]:
+        return {"status": "ok"}
+
+    app = Litestar(route_handlers=[backend_asset, api_items])
+    scope: dict[str, Any] = {"type": "http", "method": "GET", "path": path, "litestar_app": app}
+
+    if proxy_kind == "vite":
+        middleware = ViteProxyMiddleware(hotfile_path=tmp_path / "hot", asset_url="/static/")
+        assert middleware._should_proxy(path, cast("Scope", scope)) is expected  # pyright: ignore[reportPrivateUsage]
+    else:
+        ssr_middleware = SSRProxyMiddleware()
+        assert ssr_middleware._should_proxy(cast("Scope", scope)) is expected  # pyright: ignore[reportPrivateUsage]

@@ -12,7 +12,7 @@ import inspect
 import posixpath
 import re
 from dataclasses import dataclass, fields
-from enum import Enum
+from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 from urllib.parse import unquote
@@ -259,7 +259,7 @@ def build_static_after_request_hook(
     return _StaticAfterRequestHook(immutable_cache_headers=immutable_cache_headers, user_hook=user_hook)
 
 
-class StaticPlacement(str, Enum):
+class StaticPlacement(StrEnum):
     """Where static files are served from.
 
     Subclassing ``str`` is deliberate: consumers compare structurally against the

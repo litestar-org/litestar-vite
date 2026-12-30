@@ -23,6 +23,7 @@ from litestar_vite.inertia import InertiaHeaders, InertiaPlugin
 from litestar_vite.inertia.helpers import once, share
 from litestar_vite.inertia.response import InertiaBack, InertiaExternalRedirect, InertiaRedirect, InertiaResponse
 from litestar_vite.plugin import VitePlugin
+from tests.conftest import optional_logging_config_kwargs
 
 
 async def test_shared_prop_survives_exception_redirect(
@@ -144,7 +145,7 @@ async def test_inertia_error_without_route_component_avoids_null_component(
         create_test_client(
             route_handlers=[handler],
             debug=False,
-            logging_config=None,
+            **optional_logging_config_kwargs(),
             plugins=[inertia_plugin, vite_plugin],
             template_config=template_config,
             middleware=[ServerSideSessionConfig().middleware],
@@ -384,7 +385,7 @@ async def test_requests_without_inertia_header_keep_default_error_responses(
         create_test_client(
             route_handlers=[api_handler, session_handler],
             debug=False,
-            logging_config=None,
+            **optional_logging_config_kwargs(),
             plugins=[inertia_plugin, vite_plugin],
             template_config=template_config,
             middleware=[ServerSideSessionConfig().middleware],
@@ -476,7 +477,7 @@ async def test_component_route_5xx_http_exception_masking_and_logging(
         create_test_client(
             route_handlers=[page_handler],
             debug=debug,
-            logging_config=None,
+            **optional_logging_config_kwargs(),
             plugins=[inertia_plugin, vite_plugin],
             template_config=template_config,
             middleware=[ServerSideSessionConfig().middleware],
@@ -525,7 +526,7 @@ async def test_inertia_header_503_without_route_component_debug_toggle(
         create_test_client(
             route_handlers=[upstream_handler],
             debug=debug,
-            logging_config=None,
+            **optional_logging_config_kwargs(),
             plugins=[inertia_plugin, vite_plugin],
             template_config=template_config,
             middleware=[ServerSideSessionConfig().middleware],

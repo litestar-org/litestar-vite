@@ -5,14 +5,14 @@ This module defines the available framework templates and their configurations.
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import StrEnum
 
 
 def _str_list_factory() -> list[str]:
     return []
 
 
-class FrameworkType(str, Enum):
+class FrameworkType(StrEnum):
     """Supported frontend framework types."""
 
     REACT = "react"

@@ -14,8 +14,10 @@ from litestar.config.csrf import CSRFConfig
 from litestar.connection import Request
 from litestar.serialization import decode_json
 
+from litestar_vite import _compat, executor
 from litestar_vite.config import DeployConfig, PathConfig, RuntimeConfig, TypeGenConfig, ViteConfig
 from litestar_vite.plugin import _utils as utils
+from litestar_vite.scaffolding import generator
 from litestar_vite.utils import find_node_modules_dirs, find_workspace_search_dirs, read_hotfile_url
 
 
@@ -395,3 +397,55 @@ def test_find_node_modules_dirs_orders_nearest_first(tmp_path: Path) -> None:
     (ws_root / "package.json").write_text('{"workspaces": ["web"]}', encoding="utf-8")
 
     assert find_node_modules_dirs(web_dir) == (web_dir / "node_modules", ws_root / "node_modules")
+
+
+class _SlottedMinimalApp:
+    __slots__ = ("plugins", "routes")
+
+    def __init__(self, routes: tuple[Any, ...] = (), plugins: tuple[Any, ...] = ()) -> None:
+        self.routes = routes
+        self.plugins = plugins
+
+
+@pytest.mark.parametrize(
+    ("env", "argv", "expected"),
+    [
+        ({"LITESTAR_HOST": "127.0.0.5", "LITESTAR_PORT": "9090"}, ["litestar", "run"], ("127.0.0.5", "9090")),
+        ({}, ["litestar", "run", "--host", "0.0.0.0", "--port", "7123"], ("0.0.0.0", "7123")),
+        ({}, ["litestar", "run"], ("127.0.0.1", "8000")),
+    ],
+)
+def test_resolve_litestar_bind_without_click(
+    monkeypatch: pytest.MonkeyPatch, env: dict[str, str], argv: list[str], expected: tuple[str, str]
+) -> None:
+    monkeypatch.setattr(utils, "click", None)
+    monkeypatch.delenv("LITESTAR_HOST", raising=False)
+    monkeypatch.delenv("LITESTAR_PORT", raising=False)
+    monkeypatch.delenv("PORT", raising=False)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(sys, "argv", argv)
+
+    assert utils._infer_bind_from_click_context() == (None, None)
+    assert utils._resolve_litestar_bind() == expected
+
+
+def test_runtime_helpers_tolerate_slotted_minimal_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    config = ViteConfig(mode="spa", paths=PathConfig(root=tmp_path), runtime=RuntimeConfig(dev_mode=True))
+    app = cast("Litestar", _SlottedMinimalApp(routes=(SimpleNamespace(path="/api/items", route_handlers=()),)))
+    monkeypatch.delenv("LITESTAR_OPENAPI_PATH", raising=False)
+
+    utils.set_environment(config, app=app)
+    utils.set_app_environment(app)
+    prefixes = utils.build_litestar_route_prefixes(app)
+
+    bridge = decode_json((tmp_path / ".litestar.json").read_bytes())
+    assert bridge["csrfCookieName"] is None
+    assert bridge["csrfHeaderName"] is None
+    assert "LITESTAR_OPENAPI_PATH" not in os.environ
+    assert prefixes == ("/api/items",)
+
+
+@pytest.mark.parametrize("module", [utils, executor, generator])
+def test_runtime_modules_share_compat_console(module: Any) -> None:
+    assert module.console is _compat.console

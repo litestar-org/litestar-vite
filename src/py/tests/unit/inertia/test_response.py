@@ -19,7 +19,7 @@ from litestar.response import Response
 from litestar.status_codes import HTTP_200_OK, HTTP_201_CREATED, HTTP_202_ACCEPTED, HTTP_204_NO_CONTENT
 from litestar.stores.memory import MemoryStore
 from litestar.template.config import TemplateConfig
-from litestar.testing import create_test_client  # pyright: ignore[reportUnknownVariableType]
+from litestar.testing import RequestFactory, create_test_client  # pyright: ignore[reportUnknownVariableType]
 from litestar.utils.scope.state import ScopeState
 
 from litestar_vite.config import InertiaConfig, RuntimeConfig, ViteConfig
@@ -3760,3 +3760,117 @@ async def test_inertia_redirect_and_back_accept_safe_urls(
     else:
         assert response.status_code == 307
         assert response.headers.get("location") == safe_url
+
+
+@pytest.mark.parametrize("call_shape", ["v2_pos", "v2_kw", "v3_pos", "v3_kw"])
+@pytest.mark.parametrize("is_xhr", [True, False], ids=["json", "html"])
+def test_inertia_response_to_asgi_response_dual_signatures(
+    call_shape: str,
+    is_xhr: bool,
+    inertia_plugin: InertiaPlugin,
+    vite_plugin: VitePlugin,
+    template_config: TemplateConfig[JinjaTemplateEngine],
+) -> None:
+    """InertiaResponse.to_asgi_response accepts both Litestar 2 and Litestar 3 call shapes."""
+    from litestar.response.base import ASGIResponse
+
+    @get("/", component="Home")
+    async def handler() -> dict[str, str]:
+        return {"greeting": "hello"}
+
+    with create_test_client(
+        route_handlers=[handler],
+        template_config=template_config,
+        plugins=[inertia_plugin, vite_plugin],
+        middleware=[ServerSideSessionConfig().middleware],
+        stores={"sessions": MemoryStore()},
+    ) as client:
+        headers = {InertiaHeaders.ENABLED.value: "true"} if is_xhr else {}
+        root_handler = next(
+            handler_obj
+            for route in client.app.routes
+            if route.path == "/"
+            for handler_obj in getattr(route, "route_handlers", ())
+        )
+        request = RequestFactory(app=client.app).get("/", headers=headers, route_handler=root_handler)
+        response = InertiaResponse(content={"greeting": "hello"}, component="Home")
+        if call_shape == "v2_pos":
+            asgi_response = response.to_asgi_response(client.app, request)
+        elif call_shape == "v2_kw":
+            asgi_response = response.to_asgi_response(app=client.app, request=request)
+        elif call_shape == "v3_pos":
+            asgi_response = response.to_asgi_response(request)
+        else:
+            asgi_response = response.to_asgi_response(request=request)
+
+    assert isinstance(asgi_response, ASGIResponse)
+    assert asgi_response.status_code == 200
+    assert asgi_response.headers.get("vary") == InertiaHeaders.ENABLED.value
+    if is_xhr:
+        payload = json.loads(asgi_response.body)
+        assert payload["component"] == "Home"
+        assert payload["props"]["greeting"] == "hello"
+    else:
+        assert asgi_response.body.startswith(b"<!DOCTYPE html>")
+        assert b"data-page=" in asgi_response.body
+
+
+@pytest.mark.parametrize("call_shape", ["v2_pos", "v2_kw", "v3_pos", "v3_kw"])
+@pytest.mark.parametrize("is_fragment", [False, True], ids=["standard", "fragment"])
+def test_inertia_redirect_to_asgi_response_dual_signatures(call_shape: str, is_fragment: bool) -> None:
+    """InertiaRedirect.to_asgi_response supports both Litestar 2 and Litestar 3 call shapes."""
+    from litestar.response.base import ASGIResponse
+
+    target_url = "/dashboard?tab=1#details" if is_fragment else "/dashboard"
+    request = RequestFactory().get("/", headers={InertiaHeaders.ENABLED.value: "true"})
+    redirect = InertiaRedirect(request, redirect_to=target_url)
+
+    if call_shape == "v2_pos":
+        asgi_response = redirect.to_asgi_response(None, request)
+    elif call_shape == "v2_kw":
+        asgi_response = redirect.to_asgi_response(app=None, request=request)
+    elif call_shape == "v3_pos":
+        asgi_response = redirect.to_asgi_response(request)
+    else:
+        asgi_response = redirect.to_asgi_response(request=request)
+
+    assert isinstance(asgi_response, ASGIResponse)
+    if is_fragment:
+        assert asgi_response.status_code == 409
+        assert asgi_response.headers.get("x-inertia-redirect") == target_url
+        assert "location" not in asgi_response.headers
+    else:
+        assert asgi_response.status_code == 307
+        assert asgi_response.headers.get("location") == target_url
+
+
+def test_inertia_response_resolve_type_encoders_uses_compat_on_v3(monkeypatch: pytest.MonkeyPatch) -> None:
+    """InertiaResponse._resolve_type_encoders avoids deprecated resolve_type_encoders on Litestar 3."""
+    import warnings
+    from types import SimpleNamespace
+
+    from litestar_vite import _compat
+
+    monkeypatch.setattr(_compat, "HAS_OWNERSHIP_LAYERS", False)
+
+    def _deprecated_resolve() -> dict[type[Any], Any]:
+        warnings.warn("deprecated resolve_type_encoders", DeprecationWarning, stacklevel=1)
+        return {}
+
+    def route_encoder(val: Any) -> str:
+        return f"route:{val}"
+
+    def response_encoder(val: Any) -> str:
+        return f"resp:{val}"
+
+    fake_handler: Any = SimpleNamespace(type_encoders={int: route_encoder}, resolve_type_encoders=_deprecated_resolve)
+    request = RequestFactory().get("/", route_handler=fake_handler)
+    response: InertiaResponse[dict[str, Any]] = InertiaResponse(content={}, type_encoders={str: response_encoder})
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        encoders = response._resolve_type_encoders(request)
+
+    assert not caught
+    assert encoders[int] is route_encoder
+    assert encoders[str] is response_encoder

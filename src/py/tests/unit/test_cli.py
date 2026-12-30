@@ -470,10 +470,12 @@ def test_cli_vite_init_callable_ctx(tmp_path: Path) -> None:
         )
 
 
-def test_cli_vite_init_verbose_sets_debug(tmp_path: Path) -> None:
+@pytest.mark.parametrize("use_callable_ctx", [False, True])
+def test_cli_vite_init_verbose_sets_log_level(tmp_path: Path, use_callable_ctx: bool) -> None:
     app = _make_app(tmp_path)
     env = LitestarEnv(app_path="app:app", app=app, cwd=tmp_path)
-    ctx = SimpleNamespace(obj=env)
+    ctx_obj: LitestarEnv | Callable[[], LitestarEnv] = (lambda: env) if use_callable_ctx else env
+    ctx = SimpleNamespace(obj=ctx_obj)
 
     with patch("litestar_vite.cli.generate_project", return_value=[tmp_path / "file.txt"]):
         _unwrap_command(vite_init)(
@@ -497,7 +499,9 @@ def test_cli_vite_init_verbose_sets_debug(tmp_path: Path) -> None:
             no_install=True,
         )
 
-    assert env.app.debug is True
+    plugin = env.app.plugins.get(VitePlugin)
+    assert plugin.config.logging_config.level == "verbose"
+    assert env.app.debug is False
 
 
 def test_cli_vite_init_existing_files_aborts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -767,8 +771,115 @@ def test_cli_vite_serve_debug_auto_dev_mode(
     _unwrap_command(vite_serve)(app, verbose=verbose, quiet=False, production=False)
 
     assert config.is_dev_mode is expected_dev
+    if verbose:
+        assert config.logging_config.level == "verbose"
     expected_cmd = ["npm", "run", "dev"] if expected_dev else ["npm", "run", "serve"]
     assert executor.executes == [(expected_cmd, tmp_path)]
+
+
+@pytest.mark.parametrize(
+    "command_name",
+    ["doctor", "init", "install", "update", "build", "deploy", "serve", "export_routes", "generate_types"],
+)
+def test_cli_verbose_does_not_mutate_readonly_debug(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command_name: str
+) -> None:
+    class _ReadOnlyDebugApp(Litestar):
+        pass
+
+    (tmp_path / "src").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "public").mkdir(parents=True, exist_ok=True)
+    config = ViteConfig(
+        mode="spa",
+        dev_mode=False,
+        paths=PathConfig(root=tmp_path, resource_dir="src", bundle_dir="public", static_dir="public"),
+        runtime=RuntimeConfig(
+            dev_mode=False,
+            set_environment=False,
+            run_command=["npm", "run", "dev"],
+            serve_command=["npm", "run", "serve"],
+        ),
+        deploy=DeployConfig(enabled=True, storage_backend="s3://bucket/assets"),
+        types=TypeGenConfig(output=tmp_path / "src" / "generated"),
+    )
+    config._executor_instance = FakeExecutor()
+    monkeypatch.setattr(config, "reset_executor", lambda: None)
+    app = _ReadOnlyDebugApp(route_handlers=[], debug=False, plugins=[VitePlugin(config=config)])
+    monkeypatch.setattr(_ReadOnlyDebugApp, "debug", property(lambda self: False))
+
+    if command_name == "doctor":
+        with patch("litestar_vite.cli.ViteDoctor", return_value=Mock(run=Mock(return_value=True))):
+            _unwrap_command(vite_doctor)(
+                app, check=False, fix=False, no_prompt=True, verbose=True, show_config=False, runtime_checks=False
+            )
+    elif command_name == "init":
+        env = LitestarEnv(app_path="app:app", app=app, cwd=tmp_path)
+        ctx = SimpleNamespace(obj=env)
+        with patch("litestar_vite.cli.generate_project", return_value=[tmp_path / "file.txt"]):
+            _unwrap_command(vite_init)(
+                ctx,
+                template="react",
+                vite_port=None,
+                enable_ssr=None,
+                asset_url=None,
+                root_path=tmp_path,
+                frontend_dir=".",
+                bundle_path=None,
+                resource_path=None,
+                static_path=None,
+                tailwind=False,
+                enable_types=False,
+                generate_zod=False,
+                generate_client=False,
+                overwrite=True,
+                verbose=True,
+                no_prompt=True,
+                no_install=True,
+            )
+    elif command_name == "install":
+        _unwrap_command(vite_install)(app, verbose=True, quiet=False)
+    elif command_name == "update":
+        _unwrap_command(vite_update)(app, latest=False, verbose=True, quiet=False)
+    elif command_name == "build":
+        with patch("litestar_vite.cli._prepare_and_build"):
+            _unwrap_command(vite_build)(app, verbose=True, quiet=False)
+    elif command_name == "deploy":
+        with patch("litestar_vite.cli.ViteDeployer", FakeDeployer):
+            _unwrap_command(vite_deploy)(
+                app,
+                storage="s3://bucket/assets",
+                storage_option=(),
+                no_build=True,
+                dry_run=True,
+                no_delete=False,
+                verbose=True,
+            )
+    elif command_name == "serve":
+        _unwrap_command(vite_serve)(app, verbose=True, quiet=False, production=False)
+    elif command_name == "export_routes":
+        _unwrap_command(export_routes)(
+            app,
+            output=tmp_path / "routes.json",
+            only=None,
+            exclude=None,
+            include_components=False,
+            typescript=False,
+            verbose=True,
+        )
+    elif command_name == "generate_types":
+        with (
+            patch("litestar_vite.cli._export_and_report", return_value=True),
+            patch("litestar_vite.cli._run_extra_commands", return_value=True),
+            patch("litestar_vite.cli._invoke_typegen_cli"),
+            patch(
+                "litestar_vite.plugin._utils.write_runtime_config_file",
+                return_value=(str(tmp_path / ".litestar.json"), False),
+            ),
+        ):
+            _unwrap_command(generate_types)(app, verbose=True)
+
+    assert config.logging_config.level == "verbose"
+    assert app.debug is False
 
 
 @pytest.mark.parametrize(("host", "port"), [("localhost", 5173), ("192.168.1.50", 1420)])

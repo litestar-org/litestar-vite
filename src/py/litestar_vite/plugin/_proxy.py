@@ -12,6 +12,7 @@ from urllib.parse import unquote, urlsplit
 import anyio
 import httpx2
 import websockets
+from litestar import Response
 from litestar.enums import ScopeType
 from litestar.exceptions import WebSocketDisconnect
 from litestar.middleware import ASGIMiddleware
@@ -29,6 +30,7 @@ from litestar_vite.utils import read_hotfile_url
 if TYPE_CHECKING:
     from collections.abc import Callable
 
+    from litestar.response.base import ASGIResponse
     from litestar.types import ASGIApp, Receive, Scope, Send
     from websockets.typing import Subprotocol
 
@@ -709,7 +711,8 @@ class ViteProxyMiddleware(ASGIMiddleware):
         if not (matches_prefix or matches_suffix):
             return False
 
-        app = scope.get("app")  # pyright: ignore[reportUnknownMemberType]
+        scope_dict = cast("dict[str, Any]", scope)
+        app = scope_dict.get("litestar_app") or scope_dict.get("app")
         if not app:
             return True
 
@@ -1353,8 +1356,8 @@ class SSRProxyMiddleware(ASGIMiddleware):
         if ".." in decoded or "\\" in decoded:
             return False
 
-        app = scope.get("app")  # pyright: ignore[reportUnknownMemberType]
-        if app is None:  # pyright: ignore[reportUnnecessaryComparison]
+        app = scope_dict.get("litestar_app") or scope_dict.get("app")
+        if app is None:
             return True
 
         return not (is_litestar_route(path, app) or is_litestar_route(decoded, app))
@@ -1411,6 +1414,26 @@ class SSRProxyMiddleware(ASGIMiddleware):
         )
 
 
+class _ProxyASGIResponse(Response[None]):
+    """Slotted Response wrapper returning a raw proxy ASGI callable.
+
+    Avoids annotating ``create_ssr_http_proxy_handler`` with ``-> "ASGIApp"``,
+    which triggers Litestar 3's ``return_annotation is ASGIApp`` identity check,
+    while accepting both Litestar 2 and Litestar 3 ``to_asgi_response`` call
+    signatures.
+    """
+
+    __slots__ = ("_asgi_app",)
+
+    def __init__(self, asgi_app: "ASGIApp") -> None:
+        super().__init__(content=None)
+        self._asgi_app = asgi_app
+
+    def to_asgi_response(self, *args: Any, **kwargs: Any) -> "ASGIResponse":
+        del args, kwargs
+        return cast("ASGIResponse", self._asgi_app)
+
+
 def create_ssr_http_proxy_handler(
     target: "str | None" = None,
     hotfile_path: "Path | None" = None,
@@ -1440,7 +1463,7 @@ def create_ssr_http_proxy_handler(
     Returns:
         A Litestar HTTP route handler decorated with ``@route``.
     """
-    from litestar import HttpMethod, Request, Response, route
+    from litestar import HttpMethod, Request, route
 
     if paths is None:
         paths = ["/", "/{path:path}"]
@@ -1467,13 +1490,11 @@ def create_ssr_http_proxy_handler(
         include_in_schema=False,
         opt={"exclude_from_auth": True},
     )
-    async def http_proxy(request: "Request[Any, Any, Any]") -> "ASGIApp":
+    async def http_proxy(request: "Request[Any, Any, Any]") -> Response[Any]:
         """Proxy any HTTP request to the SSR framework dev server."""
         target_url = get_target_url()
         if target_url is None:
-            return cast(
-                "ASGIApp", Response(content=b"SSR server not running", status_code=503, media_type="text/plain")
-            )
+            return Response(content=b"SSR server not running", status_code=503, media_type="text/plain")
 
         req_path: str = request.url.path
         url = build_proxy_url(target_url, req_path, request.url.query or "")
@@ -1499,7 +1520,7 @@ def create_ssr_http_proxy_handler(
                 http2=http2,
             )
 
-        return asgi_proxy_app
+        return _ProxyASGIResponse(asgi_proxy_app)
 
     return http_proxy
 

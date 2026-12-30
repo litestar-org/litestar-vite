@@ -10,14 +10,16 @@ import time
 from collections.abc import Callable, Generator, Mapping
 from dataclasses import FrozenInstanceError, fields
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from litestar import Litestar, Request, get, post
+from litestar import Controller, Litestar, Request, Router, get, post
+from litestar import di as litestar_di
 from litestar.config.app import AppConfig
 from litestar.datastructures import CacheControlHeader
-from litestar.exceptions import NotFoundException, WebSocketDisconnect
+from litestar.exceptions import NotFoundException
 from litestar.middleware import DefineMiddleware
 from litestar.params import FromPath
 from litestar.plugins.problem_details import ProblemDetailsConfig, ProblemDetailsPlugin
@@ -25,7 +27,11 @@ from litestar.routes import HTTPRoute
 from litestar.template.config import TemplateConfig
 from litestar.testing import TestClient
 
-from litestar_vite.config import ExternalDevServer, PathConfig, RuntimeConfig, TypeGenConfig, ViteConfig
+from litestar_vite import _compat
+from litestar_vite._compat import HAS_V3_DI, has_inherited_route_opt
+from litestar_vite.config import ExternalDevServer, InertiaConfig, PathConfig, RuntimeConfig, TypeGenConfig, ViteConfig
+from litestar_vite.fragments import FragmentEngine
+from litestar_vite.loader import ViteAssetLoader
 from litestar_vite.plugin import (
     ProxyHeadersMiddleware,
     StaticFilesConfig,
@@ -34,6 +40,8 @@ from litestar_vite.plugin import (
     ViteProcess,
     ViteProxyMiddleware,
 )
+from litestar_vite.plugin._core import _user_has_root_http_handler
+from tests.conftest import optional_logging_config_kwargs, unwrap_websocket_disconnect
 
 pytestmark = pytest.mark.anyio
 
@@ -665,11 +673,17 @@ def test_vite_plugin_production_stale_hmr_websocket_closes_cleanly(tmp_path: Pat
     with TestClient(app=app) as client:
         assert client.get("/static/vite-hmr").status_code == 404
 
-        with pytest.raises(WebSocketDisconnect) as exc_info:
+        try:
             with client.websocket_connect("/static/vite-hmr") as websocket:
                 websocket.receive_text()
+        except BaseException as exc:
+            disconnect = unwrap_websocket_disconnect(exc)
+            if disconnect is None:
+                raise
+        else:
+            pytest.fail("Expected WebSocketDisconnect")
 
-    assert exc_info.value.code == 1001
+    assert disconnect.code == 1001
 
 
 def test_vite_plugin_app_init_no_proxy_when_proxy_mode_none(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2360,28 +2374,359 @@ async def test_vite_plugin_lifespan_parses_manifest_once_across_loader_and_handl
 
 def test_static_router_emits_opt_on_handlers_only(tmp_path: Path) -> None:
     """Static route opts (default + user) are scoped to the static route handlers rather than parent layers."""
+
+    @get("/api/ping", sync_to_thread=False)
+    def ping() -> dict[str, bool]:
+        return {"ok": True}
+
     plugin = _build_manifest_only_plugin(
         tmp_path,
         static_files_config=StaticFilesConfig(opt={"custom_opt_key": "custom_val"}),
         exclude_static_from_auth=True,
     )
 
-    app = Litestar(plugins=[plugin])
+    app = Litestar(route_handlers=[ping], plugins=[plugin])
     static_handlers = [
         h
         for route in app.routes
         if isinstance(route, HTTPRoute)
-        for h in getattr(route, "route_handlers", [])
+        for h in getattr(route, "route_handlers", ())
         if h.opt.get("_vite_static_handler")
     ]
     assert len(static_handlers) > 0
     for handler in static_handlers:
         assert handler.opt.get("exclude_from_auth") is True
         assert handler.opt.get("custom_opt_key") == "custom_val"
-        for layer in handler.ownership_layers[:-1]:
-            layer_opt = getattr(layer, "opt", None)
-            if isinstance(layer_opt, Mapping):
-                assert "exclude_from_auth" not in layer_opt
+        assert not has_inherited_route_opt(handler, "exclude_from_auth", app=app)
+        assert not has_inherited_route_opt(handler, "custom_opt_key", app=app)
+
+    assert "exclude_from_auth" not in (app.opt or {})
+    ping_handlers = [
+        h
+        for route in app.routes
+        if isinstance(route, HTTPRoute) and route.path == "/api/ping"
+        for h in getattr(route, "route_handlers", ())
+    ]
+    assert len(ping_handlers) > 0
+    for ping_handler in ping_handlers:
+        assert "exclude_from_auth" not in ping_handler.opt
+        assert "custom_opt_key" not in ping_handler.opt
+
+
+@pytest.mark.parametrize("shape", ["v2_routes", "v3_route_handlers_dict", "v3_route_handlers_none"])
+def test_static_router_attaches_opt_across_v2_and_v3_router_shapes(tmp_path: Path, shape: str) -> None:
+    """Static opt attaches directly to handlers for both Litestar 2 .routes and Litestar 3 .route_handlers shapes."""
+    plugin = _build_manifest_only_plugin(
+        tmp_path,
+        static_files_config=StaticFilesConfig(opt={"custom_opt_key": "custom_val"}),
+        exclude_static_from_auth=True,
+    )
+    app_config = AppConfig()
+    if shape == "v2_routes":
+        handler = SimpleNamespace(opt={"existing": 1})
+        router_double: Any = SimpleNamespace(routes=[SimpleNamespace(route_handlers=[handler])])
+    elif shape == "v3_route_handlers_dict":
+        handler = SimpleNamespace(opt={"existing": 1})
+        router_double = SimpleNamespace(route_handlers=[handler])
+    else:
+        handler = SimpleNamespace(opt=None)
+        router_double = SimpleNamespace(route_handlers=[handler])
+
+    with patch("litestar_vite.plugin._core.create_static_files_router", return_value=router_double) as create_router:
+        plugin._configure_static_files(app_config)
+
+    assert "opt" not in create_router.call_args.kwargs
+    assert isinstance(handler.opt, dict)
+    assert handler.opt["exclude_from_auth"] is True
+    assert handler.opt["custom_opt_key"] == "custom_val"
+    assert handler.opt["_vite_static_handler"] is True
+    if shape != "v3_route_handlers_none":
+        assert handler.opt["existing"] == 1
+    assert app_config.route_handlers == [router_double]
+
+
+class _V3RouterDouble(Router):
+    """Router double mimicking Litestar 3 by omitting ``routes`` and exposing ``route_handlers``."""
+
+    def __init__(self, path: str, route_handlers: list[Any]) -> None:
+        self.path = path
+        self.route_handlers = route_handlers
+
+    @property
+    def routes(self) -> Any:
+        msg = "routes removed in Litestar 3"
+        raise AttributeError(msg)
+
+    @routes.setter
+    def routes(self, value: Any) -> None:
+        msg = "routes removed in Litestar 3"
+        raise AttributeError(msg)
+
+
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("direct_root", True),
+        ("root_controller", True),
+        ("nested_router_root_controller", True),
+        ("nested_router_root_handler", True),
+        ("api_router_root_handler", False),
+        ("nested_api_router_root_handler", False),
+        ("v3_nested_router_root_controller", True),
+        ("v3_nested_router_root_handler", True),
+        ("v3_api_router_root_handler", False),
+        ("v3_nested_api_router_root_handler", False),
+    ],
+)
+def test_user_has_root_http_handler_detects_nested_routes(case: str, expected: bool) -> None:
+    """Root HTTP handler detection handles functions, controllers, and nested v2/v3 routers."""
+
+    @get("/", sync_to_thread=False)
+    def root_handler() -> str:
+        return "ok"
+
+    class RootController(Controller):
+        path = "/"
+
+        @get("/", sync_to_thread=False)
+        def index(self) -> str:
+            return "ok"
+
+    cases: dict[str, list[Any]] = {
+        "direct_root": [root_handler],
+        "root_controller": [RootController],
+        "nested_router_root_controller": [Router("/", route_handlers=[Router("/", route_handlers=[RootController])])],
+        "nested_router_root_handler": [Router("/", route_handlers=[Router("/", route_handlers=[root_handler])])],
+        "api_router_root_handler": [Router("/api", route_handlers=[root_handler])],
+        "nested_api_router_root_handler": [Router("/api", route_handlers=[Router("/", route_handlers=[root_handler])])],
+        "v3_nested_router_root_controller": [_V3RouterDouble("/", [_V3RouterDouble("/", [RootController])])],
+        "v3_nested_router_root_handler": [_V3RouterDouble("/", [_V3RouterDouble("/", [root_handler])])],
+        "v3_api_router_root_handler": [_V3RouterDouble("/api", [root_handler])],
+        "v3_nested_api_router_root_handler": [_V3RouterDouble("/api", [_V3RouterDouble("/", [root_handler])])],
+    }
+
+    assert _user_has_root_http_handler(cases[case]) is expected
+
+
+class _FakeProvider:
+    """Minimal Litestar 3 ``Provider`` stub recording registration metadata."""
+
+    def __init__(
+        self, dependency: Callable[..., Any], *, key: Any = None, scope: Any = None, sync_to_thread: Any = None
+    ) -> None:
+        self.dependency = dependency
+        self.key = key
+        self.scope = scope
+        self.sync_to_thread = sync_to_thread
+
+
+def test_vite_plugin_di_providers_leave_v2_dependencies_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Litestar 2 keeps app_config.dependencies unchanged and inert plugins register nothing."""
+    monkeypatch.setattr(_compat, "HAS_V3_DI", False)
+
+    plugin = _build_manifest_only_plugin(tmp_path)
+    sentinel_dep = object()
+    app_config_dict = AppConfig(dependencies={"existing": sentinel_dep})  # type: ignore[dict-item]
+    plugin.on_app_init(app_config_dict)
+    assert app_config_dict.dependencies == {"existing": sentinel_dep}
+
+    app_config_list = AppConfig()
+    list_deps: list[Any] = [sentinel_dep]
+    cast("Any", app_config_list).dependencies = list_deps
+    plugin.on_app_init(app_config_list)
+    assert app_config_list.dependencies == [sentinel_dep]
+
+    inert_plugin = VitePlugin(config=ViteConfig(enabled=False))
+    inert_config = AppConfig()
+    inert_plugin.on_app_init(inert_config)
+    assert inert_config.dependencies == {}
+    assert "ViteConfig" not in inert_config.signature_namespace
+    assert "ViteAssetLoader" not in inert_config.signature_namespace
+    assert "FragmentEngine" not in inert_config.signature_namespace
+
+
+@pytest.mark.parametrize(
+    ("mode", "dev_mode", "debug", "ssr_enabled", "preinit_fragment", "with_jinja", "expects_fragment"),
+    [
+        ("spa", False, False, False, False, False, False),
+        ("spa", True, False, False, False, False, True),
+        ("spa", None, True, False, False, False, True),
+        ("inertia", False, False, True, False, False, True),
+        ("spa", False, False, False, True, False, True),
+        ("template", False, False, False, False, True, True),
+    ],
+)
+def test_vite_plugin_configure_di_providers_registers_expected_types(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    dev_mode: bool | None,
+    debug: bool,
+    ssr_enabled: bool,
+    preinit_fragment: bool,
+    with_jinja: bool,
+    expects_fragment: bool,
+) -> None:
+    """When Litestar 3 DI is active, VitePlugin registers typed app-scoped providers and honors fragment gating."""
+    monkeypatch.setattr(_compat, "HAS_V3_DI", True)
+    monkeypatch.setattr(litestar_di, "Provider", _FakeProvider, raising=False)
+
+    bundle_dir = tmp_path / "dist"
+    bundle_dir.mkdir()
+    if not debug:
+        (bundle_dir / "manifest.json").write_text("{}", encoding="utf-8")
+
+    inertia_cfg = InertiaConfig(ssr=True) if ssr_enabled else None
+    runtime_kwargs: dict[str, Any] = {"set_static_folders": False, "set_environment": False}
+    if dev_mode is not None:
+        runtime_kwargs["dev_mode"] = dev_mode
+    config = ViteConfig(
+        mode=mode,  # type: ignore[arg-type]
+        paths=PathConfig(root=tmp_path, bundle_dir=bundle_dir),
+        runtime=RuntimeConfig(**runtime_kwargs),
+        inertia=inertia_cfg,
+    )
+    plugin = VitePlugin(config=config)
+    if preinit_fragment:
+        plugin._fragment_engine = FragmentEngine(config=config, asset_loader=plugin.asset_loader)
+
+    template_config: TemplateConfig[Any] | None = None
+    if with_jinja:
+        from litestar.plugins.jinja import JinjaTemplateEngine
+
+        template_config = TemplateConfig(directory=tmp_path, engine=JinjaTemplateEngine)
+
+    app_config = AppConfig(debug=debug, template_config=template_config)
+    plugin.on_app_init(app_config)
+
+    deps = cast("dict[Any, _FakeProvider]", app_config.dependencies)
+    assert set(deps) >= {ViteConfig, ViteAssetLoader}
+    assert deps[ViteConfig].key is ViteConfig
+    assert deps[ViteConfig].scope == "app"
+    assert deps[ViteConfig].sync_to_thread is False
+    assert deps[ViteConfig].dependency.__annotations__["return"] is ViteConfig
+    assert deps[ViteConfig].dependency() is plugin.config
+
+    assert deps[ViteAssetLoader].key is ViteAssetLoader
+    assert deps[ViteAssetLoader].scope == "app"
+    assert deps[ViteAssetLoader].sync_to_thread is False
+    assert deps[ViteAssetLoader].dependency.__annotations__["return"] is ViteAssetLoader
+    assert deps[ViteAssetLoader].dependency() is plugin.asset_loader
+
+    assert app_config.signature_namespace["ViteConfig"] is ViteConfig
+    assert app_config.signature_namespace["ViteAssetLoader"] is ViteAssetLoader
+
+    if expects_fragment:
+        assert FragmentEngine in deps
+        assert deps[FragmentEngine].key is FragmentEngine
+        assert deps[FragmentEngine].scope == "app"
+        assert deps[FragmentEngine].sync_to_thread is False
+        assert deps[FragmentEngine].dependency.__annotations__["return"] is FragmentEngine
+        assert deps[FragmentEngine].dependency() is plugin.fragment_engine
+        assert app_config.signature_namespace["FragmentEngine"] is FragmentEngine
+    else:
+        assert FragmentEngine not in deps
+        assert "FragmentEngine" not in app_config.signature_namespace
+
+
+def test_vite_plugin_configure_di_providers_preserves_user_overrides_and_inert(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """User DI overrides in dict or list form win over plugin defaults and inert plugins skip registration."""
+    monkeypatch.setattr(_compat, "HAS_V3_DI", True)
+    monkeypatch.setattr(litestar_di, "Provider", _FakeProvider, raising=False)
+
+    plugin = _build_manifest_only_plugin(tmp_path)
+    custom_cfg_provider = _FakeProvider(lambda: ViteConfig(), key=ViteConfig, scope="app", sync_to_thread=False)
+
+    dict_config = AppConfig()
+    cast("Any", dict_config).dependencies = {ViteConfig: custom_cfg_provider}
+    plugin.on_app_init(dict_config)
+    dict_deps = cast("dict[Any, _FakeProvider]", dict_config.dependencies)
+    assert dict_deps[ViteConfig] is custom_cfg_provider
+    assert ViteAssetLoader in dict_deps
+
+    list_config = AppConfig()
+    list_deps: list[Any] = [custom_cfg_provider]
+    cast("Any", list_config).dependencies = list_deps
+    plugin.on_app_init(list_config)
+    assert list_deps[0] is custom_cfg_provider
+    assert any(p.key is ViteAssetLoader for p in list_deps)
+
+    inert_plugin = VitePlugin(config=ViteConfig(enabled=False))
+    inert_config = AppConfig()
+    inert_plugin.on_app_init(inert_config)
+    assert inert_config.dependencies == {}
+
+
+@pytest.mark.skipif(not HAS_V3_DI, reason="Requires Litestar 3 typed DI")
+def test_vite_plugin_typed_di_resolution_on_litestar_v3(tmp_path: Path) -> None:
+    """On Litestar 3, TypeDependency resolves plugin singletons, honors overrides, and skips inert FragmentEngine."""
+    from litestar.di import Provider, TypeDependency
+
+    bundle_dir = tmp_path / "dist"
+    bundle_dir.mkdir()
+    (bundle_dir / "manifest.json").write_text("{}", encoding="utf-8")
+    (bundle_dir / "index.html").write_text("<html><body><div id='app'></div></body></html>", encoding="utf-8")
+
+    dev_plugin = VitePlugin(
+        config=ViteConfig(
+            mode="spa",
+            paths=PathConfig(root=tmp_path, bundle_dir=bundle_dir),
+            runtime=RuntimeConfig(dev_mode=True, set_static_folders=False, set_environment=False),
+        )
+    )
+
+    @get("/di", sync_to_thread=False)
+    def inspect_di(
+        cfg: TypeDependency[ViteConfig], loader: TypeDependency[ViteAssetLoader], engine: TypeDependency[FragmentEngine]
+    ) -> dict[str, bool]:
+        return {
+            "cfg": cfg is dev_plugin.config,
+            "loader": loader is dev_plugin.asset_loader,
+            "engine": engine is dev_plugin.fragment_engine,
+        }
+
+    app = Litestar(route_handlers=[inspect_di], plugins=[dev_plugin])
+    with TestClient(app=app) as client:
+        response = client.get("/di")
+    assert response.status_code == 200
+    assert response.json() == {"cfg": True, "loader": True, "engine": True}
+
+    override_cfg = ViteConfig(
+        mode="spa",
+        paths=PathConfig(root=tmp_path, bundle_dir=bundle_dir),
+        runtime=RuntimeConfig(dev_mode=False, set_static_folders=False, set_environment=False),
+    )
+    prod_plugin = VitePlugin(
+        config=ViteConfig(
+            mode="spa",
+            paths=PathConfig(root=tmp_path, bundle_dir=bundle_dir),
+            runtime=RuntimeConfig(dev_mode=False, set_static_folders=False, set_environment=False),
+        )
+    )
+
+    def provide_override() -> ViteConfig:
+        return override_cfg
+
+    @get("/override", sync_to_thread=False)
+    def inspect_override(cfg: TypeDependency[ViteConfig]) -> dict[str, bool]:
+        return {"is_override": cfg is override_cfg}
+
+    override_app = Litestar(
+        route_handlers=[inspect_override],
+        dependencies=cast("Any", [Provider(provide_override, key=ViteConfig, scope="app", sync_to_thread=False)]),
+        plugins=[prod_plugin],
+    )
+    with TestClient(app=override_app) as client:
+        response = client.get("/override")
+    assert response.status_code == 200
+    assert response.json() == {"is_override": True}
+    override_deps: Any = override_app.dependencies
+    override_values = override_deps.values() if isinstance(override_deps, Mapping) else override_deps
+    assert not any(getattr(provider, "key", None) is FragmentEngine for provider in override_values)
 
 
 def test_route_prefixes_include_asyncapi_docs_when_plugin_present() -> None:
@@ -2539,7 +2884,7 @@ async def test_vite_plugin_lifespan_warns_when_production_assets_missing(
         runtime=RuntimeConfig(dev_mode=False, set_environment=False, start_dev_server=False),
     )
     plugin = VitePlugin(config=config)
-    app = Litestar(plugins=[plugin], logging_config=None)
+    app = Litestar(plugins=[plugin], **optional_logging_config_kwargs())
 
     monkeypatch.setattr("litestar_vite.plugin._utils.console", Mock(is_terminal=False))
 

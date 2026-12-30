@@ -8,11 +8,12 @@ from litestar.exceptions import ImproperlyConfiguredException
 from litestar.response.base import ASGIResponse, Response
 from litestar.status_codes import HTTP_200_OK
 
+from litestar_vite._compat import create_asgi_response, resolve_to_asgi_request
+
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
 
     from litestar.background_tasks import BackgroundTask, BackgroundTasks
-    from litestar.connection import Request
     from litestar.types import ResponseCookies, ResponseHeaders
 
 __all__ = ("ComponentResponse",)
@@ -65,8 +66,8 @@ class ComponentResponse(Response[str]):
 
     def to_asgi_response(
         self,
-        app: Any,
-        request: "Request[Any, Any, Any]",
+        app: Any = None,
+        request: Any = None,
         *,
         background: "BackgroundTask | BackgroundTasks | None" = None,
         cookies: Any = None,
@@ -80,7 +81,7 @@ class ComponentResponse(Response[str]):
         """Construct the ASGI response that renders the component fragment.
 
         Args:
-            app: The Litestar application instance.
+            app: The Litestar application instance (or request on Litestar 3).
             request: The incoming request.
             background: Optional background tasks.
             cookies: Optional cookies.
@@ -96,11 +97,12 @@ class ComponentResponse(Response[str]):
         """
         from litestar_vite.plugin import VitePlugin
 
+        resolved_request = resolve_to_asgi_request(app, request)
         resolved_headers = self.headers if headers is None else {**headers, **self.headers}
         resolved_status = status_code if status_code is not None else self.status_code
 
         async def asgi_app(scope: Any, receive: Any, send: Any) -> None:
-            plugins: Any = getattr(request.app, "plugins", None)
+            plugins: Any = getattr(resolved_request.app, "plugins", None)
             vite_plugin: Any = None
             if plugins is not None:
                 with contextlib.suppress(KeyError, AttributeError):
@@ -132,7 +134,7 @@ class ComponentResponse(Response[str]):
                     raise ImproperlyConfiguredException(msg)
 
             body_bytes = rendered_html.encode(self.encoding)
-            inner_response = ASGIResponse(
+            inner_response = create_asgi_response(
                 body=body_bytes,
                 status_code=resolved_status,
                 headers=resolved_headers,

@@ -6,7 +6,7 @@ This guide covers local polyglot workspace setup, verification commands, and arc
 
 ## Prerequisites
 
-- **Python**: 3.10 or newer managed with [`uv`](https://docs.astral.sh/uv/)
+- **Python**: 3.11 or newer managed with [`uv`](https://docs.astral.sh/uv/)
 - **Node.js**: `20+` (or `22+` LTS) with `npm`
 - **Vite**: `7.0.0+` (enforced across all runtime and test suites)
 

@@ -454,10 +454,12 @@ def test_jinja_fragment_renders_before_dependency_cleanup(tmp_path: Path) -> Non
     """Template helpers and their fragment props still see live yielded dependencies."""
     from collections.abc import AsyncGenerator
 
-    from litestar.di import NamedDependency, Provide
+    from litestar.di import NamedDependency
     from litestar.plugins.jinja import JinjaTemplateEngine
     from litestar.response import Template
     from litestar.template.config import TemplateConfig
+
+    from tests.conftest import provide_dependency
 
     resource = {"open": False}
 
@@ -476,7 +478,7 @@ def test_jinja_fragment_renders_before_dependency_cleanup(tmp_path: Path) -> Non
     transport = _StubFragmentTransport()
     plugin.fragment_engine._transport = transport
 
-    @get("/", dependencies={"resource": Provide(provide_resource)})
+    @get("/", dependencies={"resource": provide_dependency("resource", provide_resource)})
     async def index(resource: NamedDependency[dict[str, bool]]) -> Template:
         return Template(
             template_str='{{ vite_fragment("Card.vue", name=read_resource(resource)) }}',
@@ -539,3 +541,193 @@ def test_component_response_preserves_htmx_headers(tmp_path: Path) -> None:
         assert resp.headers["hx-trigger"] == "itemSaved"
         assert resp.headers["hx-push-url"] == "/items"
         assert resp.headers["hx-reswap"] == "outerHTML"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("call_shape", ["v2_positional", "v3_positional", "v3_keyword"])
+@pytest.mark.parametrize("has_encoded_headers", [True, False])
+async def test_component_response_to_asgi_response_v2_and_v3_call_shapes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, call_shape: str, has_encoded_headers: bool
+) -> None:
+    """ComponentResponse accepts v2 and v3 call shapes and avoids encoded_headers on v3."""
+    from litestar.datastructures import Cookie
+    from litestar.response.base import ASGIResponse
+    from litestar.testing import RequestFactory
+
+    from litestar_vite import _compat
+
+    plugin = VitePlugin(ViteConfig(paths=PathConfig(root=tmp_path), runtime=RuntimeConfig(dev_mode=False)))
+    plugin.fragment_engine._transport = _StubFragmentTransport(response={"result": {"html": "<div>Dual</div>"}})
+    app = Litestar(route_handlers=[], plugins=[plugin])
+    request = RequestFactory(app=app).get("/frag")
+    real_asgi_response = ASGIResponse
+
+    def v3_only_asgi_response(*args: Any, **kwargs: Any) -> ASGIResponse:
+        if "encoded_headers" in kwargs:
+            msg = "unexpected keyword argument 'encoded_headers'"
+            raise TypeError(msg)
+        return real_asgi_response(*args, **kwargs)
+
+    real_has_encoded_headers = _compat.HAS_ENCODED_HEADERS
+    monkeypatch.setattr(_compat, "HAS_ENCODED_HEADERS", has_encoded_headers)
+    if not has_encoded_headers:
+        monkeypatch.setattr(_compat, "ASGIResponse", v3_only_asgi_response)
+    elif not real_has_encoded_headers:
+
+        def v2_compat_asgi_response(*args: Any, encoded_headers: Any = None, **kwargs: Any) -> ASGIResponse:
+            merged: list[tuple[str, str]] = []
+            existing = kwargs.pop("headers", None)
+            if isinstance(existing, dict):
+                merged.extend((str(k), str(v)) for k, v in existing.items())
+            elif existing is not None:
+                merged.extend((str(k), str(v)) for k, v in existing)
+            if encoded_headers:
+                merged.extend((k.decode("latin-1"), v.decode("latin-1")) for k, v in encoded_headers)
+            return real_asgi_response(*args, headers=merged, **kwargs)
+
+        monkeypatch.setattr(_compat, "ASGIResponse", v2_compat_asgi_response)
+
+    response = ComponentResponse(
+        component="components/Card.vue",
+        status_code=201,
+        headers={"X-Custom": "kept"},
+        cookies=[Cookie(key="c", value="1")],
+    )
+    encoded_headers = [(b"x-encoded", b"yes")]
+
+    if call_shape == "v2_positional":
+        asgi_response = response.to_asgi_response(app, request, encoded_headers=encoded_headers)
+    elif call_shape == "v3_positional":
+        asgi_response = response.to_asgi_response(request, encoded_headers=encoded_headers)
+    else:
+        asgi_response = response.to_asgi_response(request=request, encoded_headers=encoded_headers)
+
+    messages: list[dict[str, Any]] = []
+
+    async def send(message: Any) -> None:
+        messages.append(message)
+
+    await asgi_response(request.scope, request.receive, send)
+    start = next(message for message in messages if message["type"] == "http.response.start")
+    body = next(message for message in messages if message["type"] == "http.response.body")
+    header_pairs = {(name.lower(), value) for name, value in start["headers"]}
+    assert start["status"] == 201
+    assert (b"x-custom", b"kept") in header_pairs
+    assert (b"x-encoded", b"yes") in header_pairs
+    assert any(name.lower() == b"set-cookie" and b"c=1" in value for name, value in start["headers"])
+    assert body["body"] == b"<div>Dual</div>"
+
+    with pytest.raises(TypeError, match="requires a request argument"):
+        response.to_asgi_response()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("call_shape", ["v2_positional", "v3_positional", "v3_keyword"])
+@pytest.mark.parametrize("has_v3_response", [False, True])
+@pytest.mark.parametrize("early_hints", [True, False])
+async def test_preload_html_response_to_asgi_response_v2_and_v3_call_shapes(
+    monkeypatch: pytest.MonkeyPatch, call_shape: str, has_v3_response: bool, early_hints: bool
+) -> None:
+    """_PreloadHTMLResponse handles v2 and v3 call shapes and preserves Early Hints wrapping."""
+    from litestar.response import Response
+    from litestar.response.base import ASGIResponse
+    from litestar.testing import RequestFactory
+
+    from litestar_vite import _compat
+    from litestar_vite.handler._routing import _PreloadHTMLResponse
+    from litestar_vite.loader import EarlyHintsASGIResponse
+
+    app = Litestar(route_handlers=[])
+    request = RequestFactory(app=app).get("/")
+    real_has_v3_response = _compat.HAS_V3_RESPONSE
+    monkeypatch.setattr(_compat, "HAS_V3_RESPONSE", has_v3_response)
+
+    if has_v3_response:
+
+        def v3_super_to_asgi_response(self: Response[bytes], request: Any, **kwargs: Any) -> ASGIResponse:
+            if "encoded_headers" in kwargs:
+                msg = "unexpected keyword argument 'encoded_headers'"
+                raise TypeError(msg)
+            assert request is not None
+            return ASGIResponse(body=self.content, status_code=self.status_code, headers=kwargs.get("headers"))
+
+        monkeypatch.setattr(Response, "to_asgi_response", v3_super_to_asgi_response)
+    elif real_has_v3_response:
+
+        def v2_super_to_asgi_response(
+            self: Response[bytes], app: Any, request: Any, encoded_headers: Any = None, **kwargs: Any
+        ) -> ASGIResponse:
+            assert app is None
+            assert request is not None
+            merged: list[tuple[str, str]] = []
+            existing = kwargs.get("headers")
+            if isinstance(existing, dict):
+                merged.extend((str(k), str(v)) for k, v in existing.items())
+            elif existing is not None:
+                merged.extend((str(k), str(v)) for k, v in existing)
+            if encoded_headers:
+                merged.extend((k.decode("latin-1"), v.decode("latin-1")) for k, v in encoded_headers)
+            return ASGIResponse(body=self.content, status_code=self.status_code, headers=merged)
+
+        monkeypatch.setattr(Response, "to_asgi_response", v2_super_to_asgi_response)
+
+    preload_headers = ["</assets/app.js>; rel=preload; as=script"]
+    response = _PreloadHTMLResponse(b"<p>hi</p>", preload_headers=preload_headers, early_hints=early_hints)
+    encoded_headers = [(b"x-encoded", b"yes")]
+
+    if call_shape == "v2_positional":
+        asgi_response = response.to_asgi_response(app, request, encoded_headers=encoded_headers)
+    elif call_shape == "v3_positional":
+        asgi_response = response.to_asgi_response(request, encoded_headers=encoded_headers)
+    else:
+        asgi_response = response.to_asgi_response(request=request, encoded_headers=encoded_headers)
+
+    assert isinstance(asgi_response, EarlyHintsASGIResponse) is early_hints
+
+    messages: list[dict[str, Any]] = []
+
+    async def send(message: Any) -> None:
+        messages.append(message)
+
+    scope: Any = {**request.scope, "extensions": {"http.response.early_hint": {}}}
+    await asgi_response(scope, request.receive, send)
+    hint_events = [message for message in messages if message["type"] == "http.response.early_hint"]
+    assert len(hint_events) == (1 if early_hints else 0)
+    if early_hints:
+        assert hint_events[0]["links"] == [b"</assets/app.js>; rel=preload; as=script"]
+    start = next(message for message in messages if message["type"] == "http.response.start")
+    body = next(message for message in messages if message["type"] == "http.response.body")
+    assert start["status"] == 200
+    assert (b"x-encoded", b"yes") in {(name.lower(), value) for name, value in start["headers"]}
+    assert body["body"] == b"<p>hi</p>"
+
+
+@pytest.mark.anyio
+async def test_wrap_template_converter_uses_compat_and_is_idempotent() -> None:
+    """_wrap_template_converter works with v3 _response_type_handler and wraps only once."""
+    from litestar.response.base import ASGIResponse
+
+    from litestar_vite.fragments._jinja import _DeferredTemplateResponse, _wrap_template_converter
+
+    calls: list[Any] = []
+
+    class _V3HandlerStub:
+        def __init__(self) -> None:
+            async def original(data: Any, **kwargs: Any) -> Any:
+                calls.append((data, kwargs))
+                return _DeferredTemplateResponse(lambda: data_response)
+
+            self._response_type_handler = original
+
+    data_response = ASGIResponse(body=b"ok", status_code=200)
+    handler: Any = _V3HandlerStub()
+    _wrap_template_converter(handler)
+    first_wrapped = handler._response_type_handler
+    assert getattr(first_wrapped, "_vite_fragment_template_wrapped", False) is True
+
+    _wrap_template_converter(handler)
+    assert handler._response_type_handler is first_wrapped
+
+    result = await first_wrapped(data="payload", marker="yes")
+    assert result is data_response
+    assert calls == [("payload", {"marker": "yes"})]

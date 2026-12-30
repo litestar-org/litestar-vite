@@ -13,7 +13,7 @@ import httpx
 import pytest
 from litestar import Litestar, Request, Response
 from litestar.connection import ASGIConnection
-from litestar.exceptions import NotAuthorizedException, NotFoundException, WebSocketDisconnect
+from litestar.exceptions import NotAuthorizedException, NotFoundException
 from litestar.handlers.base import BaseRouteHandler
 from litestar.middleware import DefineMiddleware
 from litestar.testing import TestClient
@@ -21,6 +21,7 @@ from litestar.types import ASGIApp, Message, Receive, Scope, Send
 
 from litestar_vite import PathConfig, RuntimeConfig, ViteConfig, VitePlugin
 from litestar_vite.plugin import StaticFilesConfig
+from tests.conftest import unwrap_websocket_disconnect
 
 
 @runtime_checkable
@@ -148,11 +149,17 @@ def test_production_static_websocket_miss_closes_cleanly(tmp_path: Path) -> None
 
     with TestClient(app) as client:
         assert client.get("/static/vite-hmr").status_code == 404
-        with pytest.raises(WebSocketDisconnect) as exc_info:
+        try:
             with client.websocket_connect("/static/vite-hmr") as websocket:
                 websocket.receive_text()
+        except BaseException as exc:
+            disconnect = unwrap_websocket_disconnect(exc)
+            if disconnect is None:
+                raise
+        else:
+            pytest.fail("Expected WebSocketDisconnect")
 
-    assert exc_info.value.code == 1001
+    assert disconnect.code == 1001
 
 
 @pytest.mark.parametrize("server", ["uvicorn", "granian"])

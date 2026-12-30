@@ -1,6 +1,7 @@
 """Inertia.js v2 response (`InertiaResponse`) and redirect (`InertiaRedirect`, `InertiaBack`, `InertiaExternalRedirect`) classes."""
 
 import contextlib
+import functools
 import html
 import itertools
 import logging
@@ -15,13 +16,13 @@ from litestar import Litestar, MediaType, Request, Response
 from litestar.datastructures.cookie import Cookie
 from litestar.exceptions import ImproperlyConfiguredException
 from litestar.response import Redirect
-from litestar.response.base import ASGIResponse
 from litestar.serialization import decode_json, encode_json, get_serializer
 from litestar.status_codes import HTTP_200_OK, HTTP_303_SEE_OTHER, HTTP_307_TEMPORARY_REDIRECT, HTTP_409_CONFLICT
 from litestar.utils.empty import value_or_default
 from litestar.utils.helpers import get_enum_string_value
 from litestar.utils.scope.state import ScopeState
 
+from litestar_vite._compat import create_asgi_response, resolve_to_asgi_request, resolve_type_encoders, to_asgi_response
 from litestar_vite.html_transform import escape_json_for_html, inject_inertia_ssr_tags
 from litestar_vite.inertia._utils import InertiaHeaders, get_headers
 from litestar_vite.inertia.helpers import (
@@ -52,6 +53,7 @@ from litestar_vite.plugin import VitePlugin
 if TYPE_CHECKING:
     from litestar.background_tasks import BackgroundTask, BackgroundTasks
     from litestar.connection.base import AuthT, StateT, UserT
+    from litestar.response.base import ASGIResponse
     from litestar.types import ResponseCookies, ResponseHeaders, TypeEncodersMap
 
     from litestar_vite.ipc import BaseIPCTransport
@@ -597,13 +599,13 @@ class InertiaResponse(Response[T]):
         route_handler = cast("Any | None", request.scope.get("route_handler"))  # pyright: ignore[reportUnknownMemberType]
         route_type_encoders: "TypeEncodersMap" = {}
         if route_handler is not None:
-            route_type_encoders = cast("TypeEncodersMap", route_handler.resolve_type_encoders())
+            route_type_encoders = resolve_type_encoders(route_handler)
         return {**route_type_encoders, **self.response_type_encoders}
 
     def to_asgi_response(
         self,
-        app: "Litestar | None",
-        request: "Request[UserT, AuthT, StateT]",
+        app: Any = None,
+        request: Any = None,
         *,
         background: "BackgroundTask | BackgroundTasks | None" = None,
         cookies: "Iterable[Cookie] | None" = None,
@@ -615,7 +617,8 @@ class InertiaResponse(Response[T]):
         type_encoders: "TypeEncodersMap | None" = None,
     ) -> "ASGIResponse":
         """Serialize the `InertiaResponse` into an `ASGIResponse` (JSON for XHR or HTML/SSR for initial loads)."""
-        inertia_info = _get_inertia_request_info(cast("Request[Any, Any, Any]", request))
+        resolved_request = resolve_to_asgi_request(app, request)
+        inertia_info = _get_inertia_request_info(resolved_request)
 
         if not self._async_prepass_done:
             partial_data_for_check = (
@@ -627,7 +630,7 @@ class InertiaResponse(Response[T]):
                 else None
             )
             partial_data_ancestors_for_check = inertia_info.partial_data_ancestors if partial_data_for_check else None
-            eval_cache = get_prop_eval_cache(request)
+            eval_cache = get_prop_eval_cache(resolved_request)
             needs_props_resolve = has_unresolved_async_props(
                 self.content,
                 partial_data=partial_data_for_check,
@@ -636,14 +639,14 @@ class InertiaResponse(Response[T]):
                 _partial_data_ancestors=partial_data_ancestors_for_check,
                 _eval_cache=eval_cache,
             ) or has_unresolved_async_props(
-                get_raw_shared_props(request),
+                get_raw_shared_props(resolved_request),
                 partial_data=partial_data_for_check,
                 partial_except=partial_except_for_check,
                 except_once_props=inertia_info.except_once_keys or None,
                 _partial_data_ancestors=partial_data_ancestors_for_check,
                 _eval_cache=eval_cache,
             )
-            needs_ssr = self._will_render_ssr(cast("Request[Any, Any, Any]", request), inertia_info)
+            needs_ssr = self._will_render_ssr(resolved_request, inertia_info)
             if needs_props_resolve:
                 msg = (
                     "InertiaResponse contains unresolved async prop callbacks. "
@@ -656,8 +659,8 @@ class InertiaResponse(Response[T]):
                     "ASGIResponse",
                     _AsyncInertiaSSRResponse(
                         response=self,
-                        app=app,
-                        request=cast("Request[Any, Any, Any]", request),
+                        app=None,
+                        request=resolved_request,
                         kwargs={
                             "background": background,
                             "cookies": cookies,
@@ -684,7 +687,7 @@ class InertiaResponse(Response[T]):
 
         if not inertia_info.inertia_enabled:
             resolved_media_type = get_enum_string_value(self.media_type or media_type or MediaType.JSON)
-            return ASGIResponse(
+            return create_asgi_response(
                 background=self.background or background,
                 body=self.render(self.content, resolved_media_type, serializer),
                 cookies=cookies,
@@ -696,8 +699,8 @@ class InertiaResponse(Response[T]):
                 status_code=resolved_status_code,
             )
 
-        vite_plugin = request.app.plugins.get(VitePlugin)
-        inertia_plugin = request.app.plugins.get(InertiaPlugin)
+        vite_plugin = resolved_request.app.plugins.get(VitePlugin)
+        inertia_plugin = resolved_request.app.plugins.get(InertiaPlugin)
         headers.update({
             "Vary": InertiaHeaders.ENABLED.value,
             **get_headers(InertiaHeaderType(enabled=True, version=vite_plugin.asset_loader.version_id)),
@@ -718,7 +721,7 @@ class InertiaResponse(Response[T]):
             self._cached_page_props
             if self._cached_page_props is not None
             else self._build_page_props(
-                request,
+                resolved_request,
                 partial_data,
                 partial_except,
                 inertia_info.is_partial_render,
@@ -733,7 +736,7 @@ class InertiaResponse(Response[T]):
         if inertia_info.is_inertia:
             resolved_media_type = get_enum_string_value(self.media_type or media_type or MediaType.JSON)
             body = self.render(page_props.to_dict(), resolved_media_type, serializer)
-            return ASGIResponse(  # pyright: ignore[reportUnknownMemberType]
+            return create_asgi_response(
                 background=self.background or background,
                 body=body,
                 cookies=cookies,
@@ -748,10 +751,10 @@ class InertiaResponse(Response[T]):
         resolved_media_type = self._determine_media_type(self.media_type)
 
         if vite_plugin.config.wants_spa_config:
-            body = self._render_spa(request, page_props, vite_plugin)
+            body = self._render_spa(resolved_request, page_props, vite_plugin)
             preload_headers = _resolve_inertia_preload_headers(vite_plugin)
         else:
-            body = self._render_template(request, page_props, type_encoders, inertia_plugin)
+            body = self._render_template(resolved_request, page_props, type_encoders, inertia_plugin)
             preload_headers = _resolve_inertia_preload_headers(
                 vite_plugin, html=body.decode(self.encoding, errors="replace")
             )
@@ -763,7 +766,7 @@ class InertiaResponse(Response[T]):
         ):
             html_headers["Link"] = ", ".join(preload_headers)
 
-        asgi_response = ASGIResponse(  # pyright: ignore[reportUnknownMemberType]
+        asgi_response = create_asgi_response(
             background=self.background or background,
             body=body,
             cookies=cookies,
@@ -863,8 +866,8 @@ class InertiaRedirect(Redirect):
 
     def to_asgi_response(
         self,
-        app: "Litestar | None",
-        request: "Request[Any, Any, Any]",
+        app: Any = None,
+        request: Any = None,
         *,
         background: "BackgroundTask | BackgroundTasks | None" = None,
         cookies: "Iterable[Cookie] | None" = None,
@@ -876,11 +879,11 @@ class InertiaRedirect(Redirect):
         type_encoders: "TypeEncodersMap | None" = None,
     ) -> "ASGIResponse":
         """Convert the `InertiaRedirect` into an `ASGIResponse`."""
+        resolved_request = resolve_to_asgi_request(app, request)
         if self._uses_inertia_fragment_redirect:
-            return Response.to_asgi_response(  # pyright: ignore[reportUnknownMemberType]
-                self,
-                app=app,
-                request=request,
+            return to_asgi_response(
+                functools.partial(Response.to_asgi_response, self),  # pyright: ignore[reportUnknownMemberType]
+                resolved_request,
                 background=background,
                 cookies=cookies,
                 encoded_headers=encoded_headers,
@@ -890,9 +893,9 @@ class InertiaRedirect(Redirect):
                 status_code=status_code,
                 type_encoders=type_encoders,
             )
-        return super().to_asgi_response(  # pyright: ignore[reportUnknownMemberType]
-            app=app,
-            request=request,
+        return to_asgi_response(
+            super().to_asgi_response,  # pyright: ignore[reportUnknownMemberType]
+            resolved_request,
             background=background,
             cookies=cookies,
             encoded_headers=encoded_headers,
@@ -1280,5 +1283,5 @@ class _AsyncInertiaSSRResponse:
         partial_except = info.partial_except_keys if info.is_partial_render and info.partial_except_keys else None
         await self._response._prefetch_ssr(self._request, info, partial_data, partial_except)  # pyright: ignore[reportPrivateUsage]
         self._response._async_prepass_done = True  # pyright: ignore[reportPrivateUsage]
-        asgi_response = self._response.to_asgi_response(self._app, self._request, **self._kwargs)
+        asgi_response = self._response.to_asgi_response(app=None, request=self._request, **self._kwargs)
         await asgi_response(scope, receive, send)

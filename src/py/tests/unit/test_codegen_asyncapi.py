@@ -1,5 +1,6 @@
 """Unit tests for AsyncAPI plugin discovery, normalization, and export."""
 
+import importlib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -12,7 +13,7 @@ from litestar.channels.backends.memory import MemoryChannelsBackend
 from litestar.config.app import AppConfig
 from litestar.handlers import websocket_listener
 from litestar.params import FromPath
-from litestar.plugins import InitPluginProtocol
+from litestar.plugins import InitPlugin
 from litestar.response import ServerSentEvent
 from litestar_asyncapi import AsyncAPIConfig, ChannelDefinition, DocsConfig, MessageDefinition, OperationDefinition
 from litestar_asyncapi import AsyncAPIPlugin as RealAsyncAPIPlugin
@@ -33,6 +34,21 @@ from litestar_vite.config import PathConfig, TypeGenConfig, ViteConfig
 from litestar_vite.plugin import VitePlugin
 
 
+def _asyncapi_generator_supported() -> bool:
+    """Return whether ``litestar_asyncapi.asyncapi.generator`` imports cleanly."""
+    try:
+        importlib.import_module("litestar_asyncapi.asyncapi.generator")
+    except ImportError:
+        return False
+    return True
+
+
+_SKIP_ASYNCAPI_V3 = pytest.mark.skipif(
+    not _asyncapi_generator_supported(),
+    reason="Requires an unreleased litestar-asyncapi release containing cofin/litestar-asyncapi#30 for Litestar 3.",
+)
+
+
 @dataclass
 class _FakeDocsConfig:
     path: str = "/asyncapi"
@@ -43,7 +59,7 @@ class _FakeAsyncAPIConfig:
     docs: _FakeDocsConfig = field(default_factory=_FakeDocsConfig)
 
 
-class AsyncAPIPlugin(InitPluginProtocol):
+class AsyncAPIPlugin(InitPlugin):
     """Test double for duck-typed litestar-asyncapi plugin."""
 
     def __init__(
@@ -203,6 +219,7 @@ def test_export_asyncapi_noop_without_plugin(tmp_path: Path) -> None:
     assert not (tmp_path / "types_out" / "asyncapi.json").exists()
 
 
+@_SKIP_ASYNCAPI_V3
 def test_resolve_asyncapi_document_with_real_asyncapi_plugin() -> None:
     """Test resolve_asyncapi_document normalizes schema from real litestar_asyncapi.AsyncAPIPlugin."""
 
@@ -273,6 +290,7 @@ def test_resolve_asyncapi_document_with_real_asyncapi_plugin() -> None:
     _assert_refs_resolve(doc)
 
 
+@_SKIP_ASYNCAPI_V3
 def test_export_asyncapi_pipeline_with_real_plugin(tmp_path: Path) -> None:
     """Test export_asyncapi writes asyncapi.json and detects unchanged content when AsyncAPIPlugin is registered."""
 
@@ -303,6 +321,7 @@ def test_export_asyncapi_pipeline_with_real_plugin(tmp_path: Path) -> None:
     assert result2.unchanged_files == ["asyncapi.json"]
 
 
+@_SKIP_ASYNCAPI_V3
 def test_export_integration_assets_includes_asyncapi_with_plugin(tmp_path: Path) -> None:
     """Test export_integration_assets exports asyncapi.json when AsyncAPIPlugin is registered."""
 
@@ -332,6 +351,7 @@ def test_export_integration_assets_includes_asyncapi_with_plugin(tmp_path: Path)
     assert asyncapi_file.exists()
 
 
+@_SKIP_ASYNCAPI_V3
 def test_export_asyncapi_without_openapi_config_when_plugin_present(tmp_path: Path) -> None:
     """Test export_integration_assets exports asyncapi.json when openapi_config=None and AsyncAPIPlugin is present."""
 
@@ -484,6 +504,7 @@ def test_missing_asyncapi_plugin_removes_stale_outputs(tmp_path: Path) -> None:
     assert not (tmp_path / "channels.ts").exists()
 
 
+@_SKIP_ASYNCAPI_V3
 def test_asyncapi_servers_passthrough_and_route_channel_key_parity(tmp_path: Path) -> None:
     """AsyncAPIConfig servers propagate to routes.json/routes.ts and channel_keys match asyncapi.json 1:1."""
 
@@ -641,6 +662,7 @@ def test_normalize_asyncapi_document_preserves_component_reply_ref() -> None:
     _assert_refs_resolve(normalized)
 
 
+@_SKIP_ASYNCAPI_V3
 def test_resolve_asyncapi_document_rewrites_real_plugin_operation_reply() -> None:
     """Real AsyncAPIPlugin OperationDefinition(reply=...) exports valid re-keyed reply refs."""
 

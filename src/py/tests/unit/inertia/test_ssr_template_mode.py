@@ -8,7 +8,7 @@ from typing import Any, Literal
 from unittest.mock import AsyncMock, patch
 
 from litestar import Request, get
-from litestar.di import NamedDependency, Provide
+from litestar.di import NamedDependency
 from litestar.middleware.session.server_side import ServerSideSessionConfig
 from litestar.plugins.jinja import JinjaTemplateEngine
 from litestar.stores.memory import MemoryStore
@@ -20,6 +20,7 @@ from litestar_vite.inertia import InertiaPlugin
 from litestar_vite.inertia.helpers import flash, once
 from litestar_vite.inertia.response import _InertiaSSRResult
 from litestar_vite.plugin import VitePlugin
+from tests.conftest import provide_dependency
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
 
@@ -302,7 +303,7 @@ async def test_template_mode_async_props_resolve_inside_di_scope(tmp_path: Path)
     inertia_plugin, vite_plugin, template_config = _build_template_plugins(tmp_path, ssr=True)
     released_observations: list[bool] = []
 
-    @get("/", component="Home", dependencies={"conn": Provide(_provide_conn)})
+    @get("/", component="Home", dependencies={"conn": provide_dependency("conn", _provide_conn)})
     async def handler(request: Request[Any, Any, Any], conn: NamedDependency[_FakeConnection]) -> dict[str, Any]:
         def fetch_recent() -> str:
             released_observations.append(conn.released)

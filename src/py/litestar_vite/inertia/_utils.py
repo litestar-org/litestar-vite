@@ -1,4 +1,4 @@
-from enum import Enum
+from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from litestar_vite.inertia.types import InertiaHeaderType
 
 
-class InertiaHeaders(str, Enum):
+class InertiaHeaders(StrEnum):
     """Enum for Inertia Headers.
 
     See: https://inertiajs.com/the-protocol

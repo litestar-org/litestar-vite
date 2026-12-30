@@ -160,7 +160,7 @@ class ScrollPagination(Generic[T]):
     def create_from(cls, pagination: Any) -> "ScrollPagination[T]":
         """Create from any pagination container (auto-detects type).
 
-        Supports OffsetPagination, ClassicPagination, and any custom pagination
+        Supports offset-style, classic-style, and any custom pagination
         class with standard pagination attributes.
 
         Args:
@@ -171,12 +171,26 @@ class ScrollPagination(Generic[T]):
 
         Example:
             ```python
-            from litestar.pagination import OffsetPagination, ClassicPagination
+            from dataclasses import dataclass
 
-            offset_page = OffsetPagination(items=[...], limit=10, offset=20, total=100)
+            @dataclass
+            class OffsetPage:
+                items: list[int]
+                limit: int
+                offset: int
+                total: int
+
+            @dataclass
+            class ClassicPage:
+                items: list[int]
+                page_size: int
+                current_page: int
+                total_pages: int
+
+            offset_page = OffsetPage(items=[1, 2, 3], limit=10, offset=20, total=100)
             scroll = ScrollPagination.create_from(offset_page)
 
-            classic_page = ClassicPagination(items=[...], page_size=10, current_page=3, total_pages=10)
+            classic_page = ClassicPage(items=[1, 2, 3], page_size=10, current_page=3, total_pages=10)
             scroll = ScrollPagination.create_from(classic_page)
             ```
         """

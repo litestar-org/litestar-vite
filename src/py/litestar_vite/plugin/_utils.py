@@ -37,15 +37,22 @@ from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast, overload
 
-import click
 import httpx2
 from litestar import MediaType, Response
-from litestar.cli._utils import console  # pyright: ignore[reportPrivateImportUsage]
 from litestar.config.csrf import CSRFConfig
 
+from litestar_vite._compat import console
 from litestar_vite.codegen import asyncapi_docs_paths
 from litestar_vite.config import InertiaConfig, TypeGenConfig
 from litestar_vite.utils import read_bridge_config
+
+click: Any
+try:
+    import click as _click
+except ImportError:
+    click = None
+else:
+    click = _click
 
 if TYPE_CHECKING:
     from litestar import Litestar
@@ -171,6 +178,8 @@ def infer_host_from_argv() -> str | None:
 
 def _infer_bind_from_click_context() -> tuple[str | None, str | None]:
     """Return the effective bind from an active Litestar ``run`` command."""
+    if click is None:
+        return None, None
     context = click.get_current_context(silent=True)
     if context is None or (context.info_name != "run" and getattr(context.command, "name", None) != "run"):
         return None, None
@@ -654,7 +663,8 @@ def set_environment(config: "ViteConfig", asset_url_override: str | None = None,
     if config.is_dev_mode:
         os.environ.setdefault("VITE_DEV_MODE", str(config.is_dev_mode))
 
-    csrf_config = app.csrf_config if app is not None and isinstance(app.csrf_config, CSRFConfig) else None
+    raw_csrf = getattr(app, "csrf_config", None) if app is not None else None
+    csrf_config = raw_csrf if isinstance(raw_csrf, CSRFConfig) else None
     csrf_cookie_name = csrf_config.cookie_name if csrf_config is not None else None
     csrf_header_name = csrf_config.header_name if csrf_config is not None else None
     config_path = write_runtime_config_file(
@@ -672,7 +682,7 @@ def set_app_environment(app: "Litestar") -> None:
     Args:
         app: The Litestar application instance.
     """
-    openapi_config = app.openapi_config
+    openapi_config = getattr(app, "openapi_config", None)
     if openapi_config is not None and isinstance(openapi_config.path, str) and openapi_config.path:
         os.environ.setdefault("LITESTAR_OPENAPI_PATH", openapi_config.path)
 
@@ -773,7 +783,7 @@ def build_litestar_route_prefixes(app: "Litestar", extra_route_prefixes: tuple[s
         elif route.path == "/":
             has_root_route = True
 
-    openapi_config = app.openapi_config
+    openapi_config = getattr(app, "openapi_config", None)
     if openapi_config is not None:
         schema_path = openapi_config.path
         if schema_path:

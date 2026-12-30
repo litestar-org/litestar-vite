@@ -15,12 +15,13 @@ The fix is two-part:
    subsequent iterator-driven call is safe (no double middleware/lifespan).
 """
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from litestar import Request, get
+from litestar import di as litestar_di
 from litestar.config.app import AppConfig
 from litestar.middleware.session.server_side import ServerSideSessionConfig
 from litestar.plugins import InitPlugin
@@ -28,6 +29,8 @@ from litestar.stores.memory import MemoryStore
 from litestar.template.config import TemplateConfig
 from litestar.testing import create_test_client  # pyright: ignore[reportUnknownVariableType]
 
+from litestar_vite import _compat
+from litestar_vite._compat import HAS_V3_DI
 from litestar_vite.config import InertiaConfig, PathConfig, RuntimeConfig, ViteConfig
 from litestar_vite.inertia import InertiaHeaders, InertiaPlugin
 from litestar_vite.inertia.middleware import InertiaMiddleware
@@ -324,6 +327,152 @@ def test_extra_session_page_props_allow_sessionless_startup(preconfigured_respon
     config = plugin.on_app_init(app_config)
 
     assert config.response_class is InertiaResponse
+
+
+class _FakeProvider:
+    """Minimal Litestar 3 ``Provider`` stub recording registration metadata."""
+
+    def __init__(
+        self, dependency: Callable[..., Any], *, key: Any = None, scope: Any = None, sync_to_thread: Any = None
+    ) -> None:
+        self.dependency = dependency
+        self.key = key
+        self.scope = scope
+        self.sync_to_thread = sync_to_thread
+
+
+def test_inertia_plugin_di_provider_noop_on_v2(
+    inertia_vite_config: ViteConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Litestar 2 leaves app_config.dependencies unchanged for both dict and list forms."""
+    monkeypatch.setattr(_compat, "HAS_V3_DI", False)
+    assert isinstance(inertia_vite_config.inertia, InertiaConfig)
+    plugin = InertiaPlugin(config=inertia_vite_config.inertia)
+    sentinel_dep = object()
+
+    dict_config = AppConfig(dependencies={"existing": sentinel_dep})  # type: ignore[dict-item]
+    plugin.on_app_init(dict_config)
+    assert dict_config.dependencies == {"existing": sentinel_dep}
+
+    list_config = AppConfig()
+    list_deps: list[Any] = [sentinel_dep]
+    cast("Any", list_config).dependencies = list_deps
+    plugin.on_app_init(list_config)
+    assert list_config.dependencies == [sentinel_dep]
+
+
+@pytest.mark.parametrize(
+    "registration",
+    [
+        pytest.param("standalone", id="standalone"),
+        pytest.param("via_vite_plugin", id="via-vite-plugin"),
+        pytest.param("preconfigured_response", id="preconfigured-response"),
+    ],
+)
+def test_inertia_plugin_di_provider_registers_on_v3(
+    registration: str, inertia_vite_config: ViteConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On Litestar 3, InertiaPlugin registers an app-scoped InertiaConfig Provider idempotently."""
+    monkeypatch.setattr(_compat, "HAS_V3_DI", True)
+    monkeypatch.setattr(litestar_di, "Provider", _FakeProvider, raising=False)
+    assert isinstance(inertia_vite_config.inertia, InertiaConfig)
+
+    if registration == "via_vite_plugin":
+        app_config = AppConfig()
+        VitePlugin(config=inertia_vite_config).on_app_init(app_config)
+    elif registration == "preconfigured_response":
+        plugin = InertiaPlugin(config=inertia_vite_config.inertia)
+        app_config = AppConfig(response_class=InertiaResponse)
+        plugin.on_app_init(app_config)
+        plugin.on_app_init(app_config)
+    else:
+        plugin = InertiaPlugin(config=inertia_vite_config.inertia)
+        app_config = AppConfig()
+        plugin.on_app_init(app_config)
+        plugin.on_app_init(app_config)
+
+    deps = cast("dict[Any, _FakeProvider]", app_config.dependencies)
+    assert InertiaConfig in deps
+    provider = deps[InertiaConfig]
+    assert provider.key is InertiaConfig
+    assert provider.scope == "app"
+    assert provider.sync_to_thread is False
+    assert provider.dependency.__annotations__["return"] is InertiaConfig
+    assert provider.dependency() is inertia_vite_config.inertia
+    assert app_config.signature_namespace["InertiaConfig"] is InertiaConfig
+
+
+def test_inertia_plugin_di_provider_preserves_user_overrides(
+    inertia_vite_config: ViteConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pre-existing InertiaConfig providers in dict or list dependencies are never overwritten."""
+    monkeypatch.setattr(_compat, "HAS_V3_DI", True)
+    monkeypatch.setattr(litestar_di, "Provider", _FakeProvider, raising=False)
+    assert isinstance(inertia_vite_config.inertia, InertiaConfig)
+
+    plugin = InertiaPlugin(config=inertia_vite_config.inertia)
+    custom_cfg = InertiaConfig(root_template="custom.html.j2")
+    custom_provider = _FakeProvider(lambda: custom_cfg, key=InertiaConfig, scope="app", sync_to_thread=False)
+
+    dict_config = AppConfig()
+    cast("Any", dict_config).dependencies = {InertiaConfig: custom_provider}
+    plugin.on_app_init(dict_config)
+    assert cast("dict[Any, _FakeProvider]", dict_config.dependencies)[InertiaConfig] is custom_provider
+
+    list_config = AppConfig()
+    list_deps: list[Any] = [custom_provider]
+    cast("Any", list_config).dependencies = list_deps
+    plugin.on_app_init(list_config)
+    assert list_deps == [custom_provider]
+
+
+@pytest.mark.skipif(not HAS_V3_DI, reason="Requires Litestar 3 typed DI")
+def test_inertia_config_typed_di_resolution_on_litestar_v3(
+    inertia_vite_config: ViteConfig, template_config_inertia: TemplateConfig[Any]
+) -> None:
+    """On Litestar 3, TypeDependency[InertiaConfig] resolves plugin singletons and honors overrides."""
+    from litestar.di import Provider, TypeDependency
+
+    assert isinstance(inertia_vite_config.inertia, InertiaConfig)
+
+    @get("/di", sync_to_thread=False)
+    def inspect_di(cfg: TypeDependency[InertiaConfig]) -> dict[str, str]:
+        return {"root_template": cfg.root_template}
+
+    with create_test_client(
+        route_handlers=[inspect_di],
+        plugins=[InertiaPlugin(config=inertia_vite_config.inertia)],
+        template_config=template_config_inertia,
+    ) as client:
+        response = client.get("/di")
+    assert response.status_code == 200
+    assert response.json() == {"root_template": "index.html.j2"}
+
+    with create_test_client(
+        route_handlers=[inspect_di],
+        plugins=[VitePlugin(config=inertia_vite_config)],
+        template_config=template_config_inertia,
+    ) as client:
+        response = client.get("/di")
+    assert response.status_code == 200
+    assert response.json() == {"root_template": "index.html.j2"}
+
+    override_cfg = InertiaConfig(root_template="override.html.j2")
+
+    def provide_override() -> InertiaConfig:
+        return override_cfg
+
+    with create_test_client(
+        route_handlers=[inspect_di],
+        plugins=[InertiaPlugin(config=inertia_vite_config.inertia)],
+        dependencies=cast(
+            "Any", {InertiaConfig: Provider(provide_override, key=InertiaConfig, scope="app", sync_to_thread=False)}
+        ),
+        template_config=template_config_inertia,
+    ) as client:
+        response = client.get("/di")
+    assert response.status_code == 200
+    assert response.json() == {"root_template": "override.html.j2"}
 
 
 # Quiet pyright about an unused import -- Iterator is reserved for future params.

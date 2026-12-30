@@ -12,6 +12,7 @@ from litestar import Litestar, get
 from litestar.config.csrf import CSRFConfig
 from litestar.connection import Request
 from litestar.exceptions import ImproperlyConfiguredException
+from litestar.handlers.http_handlers import HTTPRouteHandler
 from litestar.params import FromPath, FromQuery
 from litestar.testing import AsyncTestClient
 
@@ -342,9 +343,8 @@ async def test_spa_handler_create_route_handler(spa_config: ViteConfig) -> None:
 
     route = handler.create_route_handler()
 
-    # Verify it's a valid route handler (decorated function)
-    assert callable(route)
-    # The @get decorator returns a decorated function, not the raw function
+    assert isinstance(route, HTTPRouteHandler)
+    assert callable(route.fn)
     assert route.__class__.__name__ in ("get", "HTTPRouteHandler")
 
 
@@ -1520,8 +1520,9 @@ async def test_spa_handler_cache_duration_with_inject_csrf_isolates_visitors(
 
     app = Litestar(route_handlers=[route], csrf_config=csrf_config)
 
-    async with AsyncTestClient(app=app) as client_one, AsyncTestClient(app=app) as client_two:
+    async with AsyncTestClient(app=app) as client_one:
         response_one = await client_one.get("/")
+    async with AsyncTestClient(app=app) as client_two:
         response_two = await client_two.get("/")
 
     assert response_one.status_code == 200
@@ -1572,39 +1573,37 @@ async def test_spa_handler_pre_csrf_shell_cache_ttl_refresh(
     app = Litestar(route_handlers=[route], csrf_config=csrf_config)
     index_path = temp_resource_dir / "index.html"
 
-    async with (
-        AsyncTestClient(app=app) as client_one,
-        AsyncTestClient(app=app) as client_two,
-        AsyncTestClient(app=app) as client_three,
-        AsyncTestClient(app=app) as client_four,
-    ):
+    async with AsyncTestClient(app=app) as client_one:
         response_one = await client_one.get("/")
-        assert response_one.status_code == 200
-        assert "Test SPA" in response_one.text
+    assert response_one.status_code == 200
+    assert "Test SPA" in response_one.text
 
-        index_path.write_text(
-            "<!DOCTYPE html><html><head><title>Updated SPA Shell</title></head><body><div id='app'></div></body></html>"
-        )
-        current_time[0] = 1059.0
+    index_path.write_text(
+        "<!DOCTYPE html><html><head><title>Updated SPA Shell</title></head><body><div id='app'></div></body></html>"
+    )
+    current_time[0] = 1059.0
+    async with AsyncTestClient(app=app) as client_two:
         response_two = await client_two.get("/")
-        assert response_two.status_code == 200
-        assert "Test SPA" in response_two.text
-        assert "Updated SPA Shell" not in response_two.text
+    assert response_two.status_code == 200
+    assert "Test SPA" in response_two.text
+    assert "Updated SPA Shell" not in response_two.text
 
-        current_time[0] = 1060.0
+    current_time[0] = 1060.0
+    async with AsyncTestClient(app=app) as client_three:
         response_three = await client_three.get("/")
-        assert response_three.status_code == 200
-        assert "Updated SPA Shell" in response_three.text
-        assert "Test SPA" not in response_three.text
+    assert response_three.status_code == 200
+    assert "Updated SPA Shell" in response_three.text
+    assert "Test SPA" not in response_three.text
 
-        index_path.write_text(
-            "<!DOCTYPE html><html><head><title>Third SPA Shell</title></head><body><div id='app'></div></body></html>"
-        )
-        current_time[0] = 1119.0
+    index_path.write_text(
+        "<!DOCTYPE html><html><head><title>Third SPA Shell</title></head><body><div id='app'></div></body></html>"
+    )
+    current_time[0] = 1119.0
+    async with AsyncTestClient(app=app) as client_four:
         response_four = await client_four.get("/")
-        assert response_four.status_code == 200
-        assert "Updated SPA Shell" in response_four.text
-        assert "Third SPA Shell" not in response_four.text
+    assert response_four.status_code == 200
+    assert "Updated SPA Shell" in response_four.text
+    assert "Third SPA Shell" not in response_four.text
 
     def _extract_embedded_csrf(html: str) -> str:
         match = re.search(r"window\.__LITESTAR_CSRF__ = ([^;]+);", html)

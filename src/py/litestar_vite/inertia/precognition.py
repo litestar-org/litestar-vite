@@ -20,8 +20,10 @@ Note on Rate Limiting:
     - Implementing custom rate limiting that checks for Precognition header
 """
 
+import re
+from enum import Enum
 from functools import wraps
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from litestar import MediaType, Response
 from litestar.exceptions import ValidationException
@@ -42,6 +44,22 @@ __all__ = (
 )
 
 
+_ARRAY_INDEX_RE = re.compile(r"\[(\d+)\]")
+
+
+def _normalize_validation_key(key: str) -> str:
+    """Convert bracketed array-index paths to Laravel dot notation.
+
+    Args:
+        key: Raw Litestar validation field path such as ``items[0].email``.
+
+    Returns:
+        Dot-delimited field path with repeated, leading, and trailing dots removed.
+    """
+    dotted = _ARRAY_INDEX_RE.sub(r".\1", key)
+    return re.sub(r"\.{2,}", ".", dotted).strip(".")
+
+
 def normalize_validation_errors(exc: ValidationException, validate_only: "set[str] | None" = None) -> "dict[str, Any]":
     """Normalize Litestar validation errors to Laravel format.
 
@@ -56,24 +74,36 @@ def normalize_validation_errors(exc: ValidationException, validate_only: "set[st
     }
     ```
 
+    Structured error entries are read from ``exc.extra`` first (used by real
+    Litestar 2 and 3 validation failures) before falling back to legacy list
+    ``exc.detail`` values and string ``exc.detail`` messages under ``_root``.
+
     Args:
         exc: The ValidationException from Litestar.
         validate_only: If provided, only include errors for these fields.
-            Used for partial field validation as the user types.
+            Both dot and bracket array-index notation are accepted.
 
     Returns:
         A dict in Laravel's validation error format.
     """
     errors: "dict[str, list[str]]" = {}
+    normalized_only = {_normalize_validation_key(field) for field in validate_only} if validate_only else None
 
-    detail = exc.detail
+    raw_errors: "list[Any] | None" = None
+    if isinstance(exc.extra, list) and exc.extra:
+        raw_errors = exc.extra
+    elif isinstance(exc.detail, list):  # pyright: ignore[reportUnnecessaryIsInstance]
+        raw_errors = exc.detail
 
-    if isinstance(detail, list):
-        for error in detail:  # pyright: ignore[reportUnknownVariableType]
+    if raw_errors is not None:
+        for error in raw_errors:
             if isinstance(error, dict):
-                key: str = str(error.get("key", ""))  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType]
-                message: str = str(error.get("message", str(error)))  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType]
-                source: str = str(error.get("source", ""))  # pyright: ignore[reportUnknownMemberType,reportUnknownArgumentType]
+                error_dict = cast("dict[str, Any]", error)
+                raw_key = str(error_dict.get("key", ""))
+                key = _normalize_validation_key(raw_key) if raw_key else ""
+                message = str(error_dict.get("message", str(error_dict)))
+                raw_source = error_dict.get("source", "")
+                source = str(raw_source.value) if isinstance(raw_source, Enum) else str(raw_source)
 
                 if source and key:
                     field_name = f"{source}.{key}" if source != "body" else key
@@ -82,14 +112,14 @@ def normalize_validation_errors(exc: ValidationException, validate_only: "set[st
                 else:
                     field_name = "_root"
 
-                if validate_only and field_name not in validate_only:
+                if normalized_only and field_name not in normalized_only:
                     continue
 
                 if field_name not in errors:
                     errors[field_name] = []
                 errors[field_name].append(message)
-    elif isinstance(detail, str):  # pyright: ignore[reportUnnecessaryIsInstance]
-        errors["_root"] = [detail]
+    elif isinstance(exc.detail, str) and exc.detail:  # pyright: ignore[reportUnnecessaryIsInstance]
+        errors["_root"] = [exc.detail]
 
     return {"message": "The given data was invalid.", "errors": errors}
 
@@ -154,7 +184,7 @@ def create_precognition_exception_handler(
             content={
                 "status_code": HTTP_422_UNPROCESSABLE_ENTITY,
                 "detail": "Validation failed",
-                "extra": exc.detail or [],
+                "extra": exc.extra if exc.extra is not None else (exc.detail or []),
             },
             status_code=HTTP_422_UNPROCESSABLE_ENTITY,
             media_type=MediaType.JSON,
