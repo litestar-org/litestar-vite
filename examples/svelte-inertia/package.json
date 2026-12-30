@@ -11,7 +11,7 @@
   },
   "dependencies": {
     "@inertiajs/svelte": "3.12.0",
-    "svelte": "5.63.0"
+    "svelte": "5.63.1"
   },
   "devDependencies": {
     "@hey-api/openapi-ts": "0.99.0",

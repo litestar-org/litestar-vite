@@ -10,7 +10,7 @@
     "generate-types": "openapi-ts --config openapi-ts.config.ts"
   },
   "dependencies": {
-    "svelte": "5.63.0"
+    "svelte": "5.63.1"
   },
   "devDependencies": {
     "@hey-api/openapi-ts": "0.99.0",
