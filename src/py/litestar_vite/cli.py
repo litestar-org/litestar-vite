@@ -9,17 +9,8 @@ from textwrap import dedent
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit, urlunsplit
 
-from litestar.exceptions import MissingDependencyException
-
-try:
-    from click import Choice, Context, group, option
-    from click import Path as ClickPath
-    from litestar.cli._utils import LitestarCLIException, LitestarEnv, LitestarGroup, console  # pyright: ignore[reportPrivateImportUsage]
-    from rich.panel import Panel
-    from rich.prompt import Confirm, Prompt
-except ImportError as exc:
-    raise MissingDependencyException(package="rich-click", extra="cli") from exc
-
+from litestar_vite._cli_compat import Confirm, Panel, Prompt, load_click_primitives, load_litestar_cli_primitives
+from litestar_vite._compat import console
 from litestar_vite.codegen import (
     RouteNameCollisionError,
     encode_deterministic_json,
@@ -38,9 +29,24 @@ from litestar_vite.scaffolding.templates import FrameworkType, get_template
 from litestar_vite.utils import find_node_modules_dirs
 
 if TYPE_CHECKING:
+    from click import Choice, Context, group, option
+    from click import Path as ClickPath
     from litestar import Litestar
+    from litestar.cli._utils import LitestarCLIException, LitestarEnv, LitestarGroup
 
     from litestar_vite.scaffolding.templates import FrameworkTemplate
+else:
+    _click_primitives = load_click_primitives()
+    Choice = _click_primitives.choice
+    ClickPath = _click_primitives.path
+    Context = _click_primitives.context
+    group = _click_primitives.group
+    option = _click_primitives.option
+
+    _litestar_cli = load_litestar_cli_primitives()
+    LitestarCLIException = _litestar_cli.cli_exception
+    LitestarEnv = _litestar_cli.env
+    LitestarGroup = _litestar_cli.group
 
 
 FRAMEWORK_CHOICES = [t.value for t in FrameworkType]

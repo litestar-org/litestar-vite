@@ -1,9 +1,11 @@
 """Unit tests for litestar_vite._compat Litestar 2/3 compatibility seam."""
 
+import importlib.util
 import inspect
+import sys
 import warnings
 from collections.abc import Awaitable, Callable, Mapping
-from types import MappingProxyType, SimpleNamespace
+from types import MappingProxyType, ModuleType, SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -25,6 +27,7 @@ from litestar_vite._compat import (
     HAS_V3_DI,
     HAS_V3_RESPONSE,
     _FallbackConsole,
+    _LazyConsole,
     _TrackedOptDict,
     console,
     create_asgi_response,
@@ -39,6 +42,7 @@ from litestar_vite._compat import (
     resolve_type_encoders,
     set_handler_fn,
     set_response_type_handler,
+    strip_rich_markup,
     to_asgi_response,
 )
 
@@ -49,6 +53,7 @@ EXPECTED_EXPORTS = (
     "HAS_V3_DI",
     "HAS_V3_RESPONSE",
     "_FallbackConsole",
+    "_LazyConsole",
     "_TrackedOptDict",
     "console",
     "create_asgi_response",
@@ -63,6 +68,7 @@ EXPECTED_EXPORTS = (
     "resolve_type_encoders",
     "set_handler_fn",
     "set_response_type_handler",
+    "strip_rich_markup",
     "to_asgi_response",
 )
 
@@ -543,6 +549,30 @@ def test_register_typed_provider_skips_existing_overrides(monkeypatch: pytest.Mo
     assert by_list.dependencies == [existing_provider]
 
 
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("[bold cyan]Hello[/]", "Hello"),
+        ("[#ff0000]Red[/#ff0000] [dim]note[/]", "Red note"),
+        ("plain text 123", "plain text 123"),
+        ("[/]", ""),
+    ],
+)
+def test_strip_rich_markup(raw: str, expected: str) -> None:
+    assert strip_rich_markup(raw) == expected
+
+
+@pytest.mark.parametrize("error_type", [ImportError, ValueError])
+def test_module_available_handles_find_spec_errors(
+    monkeypatch: pytest.MonkeyPatch, error_type: type[Exception]
+) -> None:
+    def _boom(name: str) -> Any:
+        raise error_type(name)
+
+    monkeypatch.setattr(importlib.util, "find_spec", _boom)
+    assert _compat._module_available("rich") is False
+
+
 def test_fallback_console_strips_markup_and_ignores_kwargs(capsys: pytest.CaptureFixture[str]) -> None:
     fallback = _FallbackConsole()
     assert fallback.is_terminal is False
@@ -556,3 +586,62 @@ def test_fallback_console_strips_markup_and_ignores_kwargs(capsys: pytest.Captur
     assert callable(console.print)
     assert callable(console.rule)
     assert isinstance(console.is_terminal, bool)
+
+
+def test_lazy_console_defers_resolution_and_forwards_calls(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, Any]] = []
+
+    class _FakeConsole:
+        is_terminal = True
+        custom_attr = "sentinel"
+
+        def print(self, *objects: Any, **kwargs: Any) -> None:
+            calls.append(("print", (objects, kwargs)))
+
+        def rule(self, title: str = "", **kwargs: Any) -> None:
+            calls.append(("rule", (title, kwargs)))
+
+    fake = _FakeConsole()
+    loads = 0
+
+    def _load() -> Any:
+        nonlocal loads
+        loads += 1
+        return fake
+
+    lazy = _LazyConsole()
+    monkeypatch.setattr(_LazyConsole, "_load_console", staticmethod(_load))
+
+    assert loads == 0
+    assert lazy.is_terminal is True
+    assert loads == 1
+    lazy.print("hello", style="bold")
+    lazy.rule("Header", align="left")
+    assert lazy.custom_attr == "sentinel"
+    assert loads == 1
+    assert calls == [("print", (("hello",), {"style": "bold"})), ("rule", ("Header", {"align": "left"}))]
+
+
+def test_lazy_console_prefers_public_litestar_cli_console(monkeypatch: pytest.MonkeyPatch) -> None:
+    public_sentinel = object()
+    private_sentinel = object()
+    public_mod = ModuleType("litestar.cli")
+    setattr(public_mod, "console", public_sentinel)
+    private_mod = ModuleType("litestar.cli._utils")
+    setattr(private_mod, "console", private_sentinel)
+
+    monkeypatch.setitem(sys.modules, "litestar.cli", public_mod)
+    monkeypatch.setitem(sys.modules, "litestar.cli._utils", private_mod)
+    assert _LazyConsole._load_console() is public_sentinel
+
+    delattr(public_mod, "console")
+    assert _LazyConsole._load_console() is private_sentinel
+
+
+def test_lazy_console_falls_back_to_fallback_console_when_rich_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "litestar.cli", None)
+    monkeypatch.setitem(sys.modules, "litestar.cli._utils", None)
+    monkeypatch.setitem(sys.modules, "rich", None)
+
+    resolved = _LazyConsole._load_console()
+    assert isinstance(resolved, _FallbackConsole)

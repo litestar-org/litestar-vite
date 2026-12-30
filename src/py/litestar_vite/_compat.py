@@ -1,6 +1,7 @@
 """Feature-detected compatibility helpers for Litestar 2.25+ and Litestar 3.0."""
 
 import functools
+import importlib.util
 import inspect
 import re
 import sys
@@ -28,6 +29,7 @@ __all__ = (
     "HAS_V3_DI",
     "HAS_V3_RESPONSE",
     "_FallbackConsole",
+    "_LazyConsole",
     "_TrackedOptDict",
     "console",
     "create_asgi_response",
@@ -42,6 +44,7 @@ __all__ = (
     "resolve_type_encoders",
     "set_handler_fn",
     "set_response_type_handler",
+    "strip_rich_markup",
     "to_asgi_response",
 )
 
@@ -441,6 +444,26 @@ def register_typed_provider(app_config: "AppConfig", dep_type: type[Any], factor
     return registered
 
 
+def strip_rich_markup(text: str) -> str:
+    """Strip Rich inline markup tags from ``text``.
+
+    Args:
+        text: String that may contain Rich markup tags such as ``[bold]`` or ``[/]``.
+
+    Returns:
+        Plain text with Rich markup tags removed.
+    """
+    return _RICH_MARKUP_RE.sub("", text)
+
+
+def _module_available(name: str) -> bool:
+    """Return whether ``name`` can be imported without loading it."""
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError):
+        return False
+
+
 class _FallbackConsole:
     """Plain stdout console fallback used when ``litestar[cli]`` / ``rich`` is absent."""
 
@@ -457,7 +480,7 @@ class _FallbackConsole:
             end: Trailing string appended after the rendered output.
             **kwargs: Extra Rich keyword arguments ignored in plain mode.
         """
-        rendered = [_RICH_MARKUP_RE.sub("", obj) if isinstance(obj, str) else str(obj) for obj in objects]
+        rendered = [strip_rich_markup(obj) if isinstance(obj, str) else str(obj) for obj in objects]
         sys.stdout.write(f"{sep.join(rendered)}{end}")
 
     def rule(self, title: str = "", **kwargs: Any) -> None:
@@ -467,17 +490,56 @@ class _FallbackConsole:
             title: Optional rule heading text.
             **kwargs: Extra Rich keyword arguments ignored in plain mode.
         """
-        cleaned = _RICH_MARKUP_RE.sub("", title)
+        cleaned = strip_rich_markup(title)
         if cleaned:
             sys.stdout.write(f"{cleaned}\n")
 
 
-console: Any
-try:
-    from litestar.cli._utils import console as _litestar_console
-except ImportError:
-    console = _FallbackConsole()
-else:
-    console = _litestar_console
+class _LazyConsole:
+    """Lazy console proxy that defers importing ``rich`` until first console output."""
+
+    __slots__ = ("_console",)
+
+    def __init__(self) -> None:
+        self._console: Any = None
+
+    @property
+    def is_terminal(self) -> bool:
+        """Return whether the resolved console writes to an interactive terminal."""
+        return bool(self._resolve().is_terminal)
+
+    def print(self, *objects: Any, **kwargs: Any) -> None:
+        """Render objects through the resolved console."""
+        self._resolve().print(*objects, **kwargs)
+
+    def rule(self, title: str = "", **kwargs: Any) -> None:
+        """Render a horizontal rule heading through the resolved console."""
+        self._resolve().rule(title, **kwargs)
+
+    def __getattr__(self, name: str) -> Any:
+        """Forward additional Rich console attributes to the resolved console."""
+        return getattr(self._resolve(), name)
+
+    def _resolve(self) -> Any:
+        if self._console is None:
+            self._console = self._load_console()
+        return self._console
+
+    @staticmethod
+    def _load_console() -> Any:
+        for module_name in ("litestar.cli", "litestar.cli._utils"):
+            cli_module = sys.modules.get(module_name)
+            resolved = getattr(cli_module, "console", None) if cli_module is not None else None
+            if resolved is not None:
+                return resolved
+
+        try:
+            from rich import get_console
+        except ImportError:
+            return _FallbackConsole()
+        return get_console()
+
+
+console: Any = _LazyConsole() if _module_available("rich") else _FallbackConsole()
 
 install_inherited_opt_tracking()

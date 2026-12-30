@@ -14,7 +14,7 @@ from litestar.config.csrf import CSRFConfig
 from litestar.connection import Request
 from litestar.serialization import decode_json
 
-from litestar_vite import _compat, executor
+from litestar_vite import _compat, cli, doctor, executor
 from litestar_vite.config import DeployConfig, PathConfig, RuntimeConfig, TypeGenConfig, ViteConfig
 from litestar_vite.plugin import _utils as utils
 from litestar_vite.scaffolding import generator
@@ -446,6 +446,6 @@ def test_runtime_helpers_tolerate_slotted_minimal_app(tmp_path: Path, monkeypatc
     assert prefixes == ("/api/items",)
 
 
-@pytest.mark.parametrize("module", [utils, executor, generator])
+@pytest.mark.parametrize("module", [utils, executor, generator, doctor, cli])
 def test_runtime_modules_share_compat_console(module: Any) -> None:
     assert module.console is _compat.console

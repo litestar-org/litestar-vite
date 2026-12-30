@@ -46,13 +46,8 @@ from litestar_vite.codegen import asyncapi_docs_paths
 from litestar_vite.config import InertiaConfig, TypeGenConfig
 from litestar_vite.utils import read_bridge_config
 
-click: Any
-try:
-    import click as _click
-except ImportError:
-    click = None
-else:
-    click = _click
+_CLICK_UNSET: Any = object()
+click: Any = _CLICK_UNSET
 
 if TYPE_CHECKING:
     from litestar import Litestar
@@ -178,9 +173,10 @@ def infer_host_from_argv() -> str | None:
 
 def _infer_bind_from_click_context() -> tuple[str | None, str | None]:
     """Return the effective bind from an active Litestar ``run`` command."""
-    if click is None:
+    click_module = sys.modules.get("click") if click is _CLICK_UNSET else click
+    if click_module is None:
         return None, None
-    context = click.get_current_context(silent=True)
+    context = click_module.get_current_context(silent=True)
     if context is None or (context.info_name != "run" and getattr(context.command, "name", None) != "run"):
         return None, None
 

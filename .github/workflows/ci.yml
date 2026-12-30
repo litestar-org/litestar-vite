@@ -221,24 +221,36 @@ jobs:
 
           from litestar import Litestar
           from litestar.exceptions import MissingDependencyException
-          from litestar_vite import ViteConfig, VitePlugin
+          from litestar_vite import PathConfig, ViteConfig, VitePlugin
 
           app = Litestar(plugins=[VitePlugin(ViteConfig())])
           assert app is not None
           assert "click" not in sys.modules, "click should not be imported during app construction"
           assert "rich" not in sys.modules, "rich should not be imported during app construction"
+          assert "rich_click" not in sys.modules, "rich_click should not be imported during app construction"
+          assert "litestar.cli" not in sys.modules, "litestar.cli should not be imported during app construction"
           assert isinstance(
               litestar_vite._compat.console,
               litestar_vite._compat._FallbackConsole,
           )
 
-          for module_name in ("litestar_vite.cli", "litestar_vite.doctor"):
-              try:
-                  importlib.import_module(module_name)
-              except MissingDependencyException as exc:
-                  assert "litestar[cli]" in str(exc), f"Unexpected error for {module_name}: {exc}"
-              else:
-                  raise AssertionError(f"Expected MissingDependencyException importing {module_name}")
+          from pathlib import Path
+          import tempfile
+
+          from litestar_vite.doctor import ViteDoctor
+
+          with tempfile.TemporaryDirectory() as tmp:
+              root = Path(tmp)
+              (root / "vite.config.ts").write_text("export default { plugins: [litestar({ input: ['src/main.ts'] })] }")
+              doctor = ViteDoctor(ViteConfig(paths=PathConfig(root=root)))
+              doctor.run(show_config=True)
+
+          try:
+              importlib.import_module("litestar_vite.cli")
+          except MissingDependencyException as exc:
+              assert "litestar[cli]" in str(exc), f"Unexpected error for litestar_vite.cli: {exc}"
+          else:
+              raise AssertionError("Expected MissingDependencyException importing litestar_vite.cli")
           PY
           rm -rf .venv-bare
 
