@@ -454,10 +454,12 @@ def test_jinja_fragment_renders_before_dependency_cleanup(tmp_path: Path) -> Non
     """Template helpers and their fragment props still see live yielded dependencies."""
     from collections.abc import AsyncGenerator
 
-    from litestar.di import NamedDependency, Provide
+    from litestar.di import NamedDependency
     from litestar.plugins.jinja import JinjaTemplateEngine
     from litestar.response import Template
     from litestar.template.config import TemplateConfig
+
+    from tests.conftest import provide_dependency
 
     resource = {"open": False}
 
@@ -476,7 +478,7 @@ def test_jinja_fragment_renders_before_dependency_cleanup(tmp_path: Path) -> Non
     transport = _StubFragmentTransport()
     plugin.fragment_engine._transport = transport
 
-    @get("/", dependencies={"resource": Provide(provide_resource)})
+    @get("/", dependencies={"resource": provide_dependency("resource", provide_resource)})
     async def index(resource: NamedDependency[dict[str, bool]]) -> Template:
         return Template(
             template_str='{{ vite_fragment("Card.vue", name=read_resource(resource)) }}',

@@ -1,21 +1,40 @@
 import inspect
 import shutil
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import Any
 
 import pytest
 from litestar import Litestar
+from litestar import di as litestar_di
+from litestar.di import Provide
 from litestar.exceptions import WebSocketDisconnect
 from litestar.plugins.jinja import JinjaTemplateEngine
 from litestar.template.config import TemplateConfig
 from pytest import TempPathFactory
 
+from litestar_vite._compat import HAS_V3_DI
 from litestar_vite.config import PathConfig, RuntimeConfig, ViteConfig
 
 here = Path(__file__).parent
 
 LITESTAR_ACCEPTS_LOGGING_CONFIG: bool = "logging_config" in inspect.signature(Litestar.__init__).parameters
+
+
+def provide_dependency(key: str, fn: Callable[..., Any]) -> Any:
+    """Build a handler-scoped named dependency for Litestar 2 and Litestar 3 tests.
+
+    Args:
+        key: Dependency key used in the ``dependencies`` mapping.
+        fn: Dependency provider callable or async generator.
+
+    Returns:
+        A ``litestar.di.Provider`` on Litestar 3 or ``litestar.di.Provide`` on Litestar 2.
+    """
+    provider_cls = getattr(litestar_di, "Provider", None) if HAS_V3_DI else None
+    if provider_cls is not None:
+        return provider_cls(fn, key=key, scope="handler")
+    return Provide(fn)
 
 
 def optional_logging_config_kwargs() -> dict[str, Any]:

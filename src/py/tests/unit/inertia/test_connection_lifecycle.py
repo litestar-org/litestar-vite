@@ -28,7 +28,7 @@ from collections.abc import AsyncGenerator
 from typing import Any
 
 from litestar import Request, get
-from litestar.di import NamedDependency, Provide
+from litestar.di import NamedDependency
 from litestar.middleware.session.server_side import ServerSideSessionConfig
 from litestar.stores.memory import MemoryStore
 from litestar.template.config import TemplateConfig
@@ -37,6 +37,7 @@ from litestar.testing import create_test_client  # pyright: ignore[reportUnknown
 from litestar_vite.inertia import InertiaHeaders, InertiaPlugin
 from litestar_vite.inertia.helpers import defer, optional, share
 from litestar_vite.plugin import VitePlugin
+from tests.conftest import provide_dependency
 
 
 class _FakeConnection:
@@ -94,7 +95,7 @@ async def test_async_prop_callback_runs_inside_di_scope(
     True by then, and ``conn.fetch()`` raises.
     """
 
-    @get("/", component="Home", dependencies={"conn": Provide(_provide_conn)})
+    @get("/", component="Home", dependencies={"conn": provide_dependency("conn", _provide_conn)})
     async def handler(request: Request[Any, Any, Any], conn: NamedDependency[_FakeConnection]) -> "dict[str, Any]":
         async def fetch_recent() -> str:
             return await conn.fetch()
@@ -120,7 +121,7 @@ async def test_defer_async_callback_runs_inside_di_scope(
 ) -> None:
     """Same lifecycle requirement, but for ``defer()`` on a partial reload."""
 
-    @get("/", component="Home", dependencies={"conn": Provide(_provide_conn)})
+    @get("/", component="Home", dependencies={"conn": provide_dependency("conn", _provide_conn)})
     async def handler(request: Request[Any, Any, Any], conn: NamedDependency[_FakeConnection]) -> "dict[str, Any]":
         async def fetch_stats() -> str:
             return await conn.fetch()
@@ -148,7 +149,7 @@ async def test_async_prop_callback_runs_inside_di_scope_without_request_paramete
     before yield-based dependencies are released.
     """
 
-    @get("/", component="Home", dependencies={"conn": Provide(_provide_conn)})
+    @get("/", component="Home", dependencies={"conn": provide_dependency("conn", _provide_conn)})
     async def handler(conn: NamedDependency[_FakeConnection]) -> "dict[str, Any]":
         async def fetch_recent() -> str:
             return await conn.fetch()
@@ -176,7 +177,7 @@ async def test_shared_async_prop_callback_runs_inside_di_scope(
     resolution path as route-handler props.
     """
 
-    @get("/", component="Home", dependencies={"conn": Provide(_provide_conn)})
+    @get("/", component="Home", dependencies={"conn": provide_dependency("conn", _provide_conn)})
     async def handler(request: Request[Any, Any, Any], conn: NamedDependency[_FakeConnection]) -> "dict[str, Any]":
         async def fetch_recent() -> str:
             return await conn.fetch()
@@ -208,7 +209,12 @@ async def test_handler_after_request_override_does_not_bypass_resolution(
     async def user_after_request(response: Any) -> Any:
         return response
 
-    @get("/", component="Home", after_request=user_after_request, dependencies={"conn": Provide(_provide_conn)})
+    @get(
+        "/",
+        component="Home",
+        after_request=user_after_request,
+        dependencies={"conn": provide_dependency("conn", _provide_conn)},
+    )
     async def handler(request: Request[Any, Any, Any], conn: NamedDependency[_FakeConnection]) -> "dict[str, Any]":
         async def fetch_recent() -> str:
             return await conn.fetch()

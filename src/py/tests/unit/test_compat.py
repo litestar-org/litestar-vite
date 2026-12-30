@@ -399,7 +399,12 @@ def test_resolve_helpers_live_and_v3_direct_attributes(monkeypatch: pytest.Monke
     registered_handler = next(
         route.route_handlers[0] for route in app.routes if isinstance(route, HTTPRoute) and route.path == "/typed"
     )
-    assert resolve_type_encoders(registered_handler) == registered_handler.resolve_type_encoders()
+    expected_encoders = (
+        registered_handler.resolve_type_encoders()
+        if HAS_OWNERSHIP_LAYERS
+        else dict(getattr(registered_handler, "type_encoders", None) or {})
+    )
+    assert resolve_type_encoders(registered_handler) == expected_encoders
     assert resolve_return_dto(registered_handler) is None
     assert resolve_include_in_schema(registered_handler) is False
 
