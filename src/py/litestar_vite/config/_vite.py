@@ -646,7 +646,7 @@ class ViteConfig:
         if executor_type == "pnpm":
             return PnpmExecutor(silent=silent, provisioning_mode=mode)
         if self.runtime.detect_nodeenv:
-            return NodeenvExecutor(self, silent=silent)
+            return NodeenvExecutor(self, silent=silent, _warn=False)
         return NodeExecutor(silent=silent, provisioning_mode=mode)
 
     @property
@@ -948,7 +948,12 @@ class ViteConfig:
 
     @property
     def detect_nodeenv(self) -> bool:
-        """Check if nodeenv detection is enabled.
+        """Check if deprecated nodeenv detection is enabled.
+
+        Deprecated:
+            Prefer PEP 425 runtime wheel extras (``litestar-vite[node]``,
+            ``litestar-vite[bun]``, or ``litestar-vite[deno]``) with
+            ``RuntimeConfig.provisioning_mode``.
 
         Returns:
             True if nodeenv detection is enabled, otherwise False.

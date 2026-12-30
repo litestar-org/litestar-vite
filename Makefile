@@ -60,15 +60,17 @@ install-uv:                                         ## Install latest version of
 install: destroy clean setup-env                    ## Install the project, dependencies, and pre-commit
 	@echo "${INFO} Starting fresh installation..."
 	@uv venv >/dev/null 2>&1
-	@uv sync --dev $(UV_SYNC_EXTRAS)
-	@if [ "$(NODEENV)" = "1" ]; then \
-		echo "${INFO} Installing Node environment via nodeenv... 📦"; \
-		uvx nodeenv .venv --force --quiet >/dev/null 2>&1; \
-	elif ! command -v npm >/dev/null 2>&1; then \
-		echo "${WARN} npm not found. Re-run with NODEENV=1 to provision nodeenv or install Node.js manually."; \
-		exit 1; \
+	@if [ "$(NODE_WHEEL)" = "1" ]; then \
+		echo "${INFO} Provisioning Node.js via nodejs-wheel extra... 📦"; \
+		uv sync --dev --extra node $(UV_SYNC_EXTRAS); \
+	else \
+		uv sync --dev $(UV_SYNC_EXTRAS); \
+		if ! command -v npm >/dev/null 2>&1 && [ ! -x .venv/bin/npm ]; then \
+			echo "${WARN} npm not found. Re-run with NODE_WHEEL=1 to install nodejs-wheel or install Node.js manually."; \
+			exit 1; \
+		fi; \
 	fi
-	@NODE_OPTIONS="--no-deprecation --disable-warning=ExperimentalWarning" npm install --no-fund
+	@PATH="$(CURDIR)/.venv/bin:$$PATH" NODE_OPTIONS="--no-deprecation --disable-warning=ExperimentalWarning" npm install --no-fund
 	@echo "${OK} Installation complete! 🎉"
 
 .PHONY: destroy

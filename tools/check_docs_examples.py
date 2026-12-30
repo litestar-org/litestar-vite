@@ -13,6 +13,7 @@ import contextlib
 import importlib
 import inspect
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -767,9 +768,38 @@ def _parse_tsc_output(output_lines: list[str], block_map: dict[str, tuple[Path, 
     return diagnostics
 
 
+def _is_strict_mode() -> bool:
+    """Return whether strict docs-example enforcement is enabled via DOCS_EXAMPLES_STRICT."""
+    return os.getenv("DOCS_EXAMPLES_STRICT", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _resolve_typescript_command(repo_root: Path) -> list[str] | None:
+    """Resolve the local Node.js and TypeScript compiler command when installed."""
+    node_bin = shutil.which("node")
+    tsc_bin = repo_root / "node_modules" / "typescript" / "bin" / "tsc"
+    if node_bin is None or not tsc_bin.is_file():
+        return None
+    return [node_bin, str(tsc_bin)]
+
+
 def check_typescript_blocks(blocks: list[CodeBlock], workdir: Path, repo_root: Path) -> list[Diagnostic]:
     """Type-check extracted TypeScript blocks with tsc --noEmit."""
     if not blocks:
+        return []
+
+    ts_cmd = _resolve_typescript_command(repo_root)
+    if ts_cmd is None:
+        if _is_strict_mode():
+            return [
+                Diagnostic(
+                    rst_path=blocks[0].rst_path,
+                    line=blocks[0].first_body_line,
+                    message=(
+                        "TypeScript compiler unavailable: run 'npm ci' so node and "
+                        "node_modules/typescript/bin/tsc are present under DOCS_EXAMPLES_STRICT=1."
+                    ),
+                )
+            ]
         return []
 
     ts_dir = workdir / "ts"
@@ -812,7 +842,7 @@ def check_typescript_blocks(blocks: list[CodeBlock], workdir: Path, repo_root: P
     _write_typescript_stubs(ts_dir)
     tsconfig_path = _write_typescript_config(workdir, ts_dir, repo_root)
 
-    cmd = ["npx", "tsc", "--noEmit", "--project", str(tsconfig_path)]
+    cmd = [*ts_cmd, "--noEmit", "--project", str(tsconfig_path)]
     result = subprocess.run(cmd, cwd=str(repo_root), capture_output=True, text=True, check=False)
 
     if result.returncode == 0:

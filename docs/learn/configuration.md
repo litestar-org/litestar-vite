@@ -100,8 +100,32 @@ When `RuntimeConfig.executor` is omitted, [`detect_runtime()`](../reference/plug
 
 - **`"auto"` (default)**: Prefers a runtime binary installed inside the active Python virtual environment (via PEP 425 wheel extras `litestar-vite[node]`, `litestar-vite[bun]`, or `litestar-vite[deno]`) and falls back to the system `PATH`.
 - **`"wheel"`**: Requires the virtual-environment binary from a runtime wheel extra and raises `ViteExecutableNotFoundError` if missing.
-- **`"nodeenv"`**: Provisions a local Node environment inside the active virtual environment via `nodeenv`.
 - **`"system"`**: Uses only binaries found on the host `PATH`.
+- **`"nodeenv"` (deprecated)**: Legacy `nodeenv` bootstrapper. Emits a `DeprecationWarning` and will be removed in a future release; install a PEP 425 runtime wheel extra instead:
+
+=== "uv"
+
+    ```bash
+    uv add "litestar-vite[node]"
+    ```
+
+=== "pip"
+
+    ```bash
+    pip install "litestar-vite[node]"
+    ```
+
+=== "pdm"
+
+    ```bash
+    pdm add "litestar-vite[node]"
+    ```
+
+=== "poetry"
+
+    ```bash
+    poetry add "litestar-vite[node]"
+    ```
 
 ---
 

@@ -295,6 +295,7 @@ class ViteDoctor:
             self._check_realtime_config,
             self._check_env_alignment,
             self._check_runtime_lockfile_alignment,
+            self._check_deprecated_nodeenv,
             self._check_mode_inertia_conflicts,
             self._check_ssr_reachability,
             self._check_static_props_secrets,
@@ -1335,6 +1336,27 @@ class ViteDoctor:
                     auto_fixable=False,
                 )
             )
+
+    def _check_deprecated_nodeenv(self) -> None:
+        """Warn when deprecated nodeenv provisioning is enabled."""
+        if not self.config.runtime.detect_nodeenv and self.config.runtime.provisioning_mode != "nodeenv":
+            return
+
+        self.issues.append(
+            DoctorIssue(
+                check="Deprecated nodeenv Provisioning",
+                severity="warning",
+                message=(
+                    "RuntimeConfig nodeenv provisioning (detect_nodeenv=True / provisioning_mode='nodeenv') "
+                    "is deprecated and will be removed in a future release."
+                ),
+                fix_hint=(
+                    "Install a PEP 425 runtime wheel extra (`litestar-vite[node]`, `litestar-vite[bun]`, or "
+                    "`litestar-vite[deno]`) and set RuntimeConfig(provisioning_mode='wheel') or 'auto'."
+                ),
+                auto_fixable=False,
+            )
+        )
 
     def _print_config_snapshot(self, *, show_bridge: bool) -> None:
         """Print a detailed view of Python, .litestar.json, and vite.config settings."""

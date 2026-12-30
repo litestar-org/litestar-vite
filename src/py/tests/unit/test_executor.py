@@ -5,7 +5,9 @@ import os
 import subprocess
 import sys
 import types
+import warnings
 from pathlib import Path
+from typing import Any
 from unittest.mock import Mock, patch
 
 import pytest
@@ -263,10 +265,16 @@ def test_executor_deno_execute_preserves_task_subcommand(mock_which: Mock, mock_
     assert args[0] == ["/usr/bin/deno", "task", "build"]
 
 
-def test_hatch_build_deno_commands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Test tools/hatch_build.py supports deno install and deno task build."""
+def _load_hatch_build_module(monkeypatch: pytest.MonkeyPatch) -> types.ModuleType:
+    """Load tools/hatch_build.py with a lightweight BuildHookInterface stub."""
+
+    class _StubBuildHookInterface:
+        def __init__(self, root: str, target_name: str = "wheel") -> None:
+            self.root = root
+            self.target_name = target_name
+
     stub_interface = types.ModuleType("hatchling.builders.hooks.plugin.interface")
-    setattr(stub_interface, "BuildHookInterface", object)
+    setattr(stub_interface, "BuildHookInterface", _StubBuildHookInterface)
     monkeypatch.setitem(sys.modules, "hatchling", types.ModuleType("hatchling"))
     monkeypatch.setitem(sys.modules, "hatchling.builders", types.ModuleType("hatchling.builders"))
     monkeypatch.setitem(sys.modules, "hatchling.builders.hooks", types.ModuleType("hatchling.builders.hooks"))
@@ -280,9 +288,155 @@ def test_hatch_build_deno_commands(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    return module
+
+
+def test_hatch_build_deno_commands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test tools/hatch_build.py supports deno install and deno task build-static-pages."""
+    module = _load_hatch_build_module(monkeypatch)
 
     assert module._install_command("deno", tmp_path) == ["deno", "install"]
-    assert module._build_command("deno") == ["deno", "task", "build"]
+    assert module._build_command("deno") == ["deno", "task", "build-static-pages"]
+
+
+@pytest.mark.parametrize(
+    ("target_name", "expected_target"),
+    [
+        ("wheel", "litestar_vite/static/server-starting.html"),
+        ("sdist", "src/py/litestar_vite/static/server-starting.html"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("version", "skip_env", "preexisting_html"),
+    [("editable", False, False), ("editable", False, True), ("standard", True, False), ("standard", True, True)],
+)
+def test_hatch_build_skips_js_on_editable_and_skip_env(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    target_name: str,
+    expected_target: str,
+    version: str,
+    skip_env: bool,
+    preexisting_html: bool,
+) -> None:
+    """Editable builds and skip-env builds never invoke JS tooling and force-include only existing HTML."""
+    module = _load_hatch_build_module(monkeypatch)
+    monkeypatch.delenv("LITESTAR_VITE_SKIP_JS_BUILD", raising=False)
+    monkeypatch.delenv("LITESTAR_VITE_SKIP_NPM_BUILD", raising=False)
+    if skip_env:
+        monkeypatch.setenv("LITESTAR_VITE_SKIP_JS_BUILD", "1")
+
+    static_file = tmp_path / "src/py/litestar_vite/static/server-starting.html"
+    if preexisting_html:
+        static_file.parent.mkdir(parents=True, exist_ok=True)
+        static_file.write_text("<html>ok</html>", encoding="utf-8")
+
+    hook = module.NpmBuildHook(str(tmp_path), target_name)
+    build_data: dict[str, Any] = {"force_include": {}}
+    with patch.object(module.subprocess, "run") as mock_run:
+        hook.initialize(version, build_data)
+
+    mock_run.assert_not_called()
+    if preexisting_html:
+        assert build_data["force_include"] == {"src/py/litestar_vite/static/server-starting.html": expected_target}
+    else:
+        assert build_data["force_include"] == {}
+
+
+@pytest.mark.parametrize(
+    ("target_name", "expected_target"),
+    [
+        ("wheel", "litestar_vite/static/server-starting.html"),
+        ("sdist", "src/py/litestar_vite/static/server-starting.html"),
+    ],
+)
+def test_hatch_build_standard_reuses_fresh_static_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target_name: str, expected_target: str
+) -> None:
+    """Standard builds reuse a prebuilt server-starting.html that is newer than its sources."""
+    module = _load_hatch_build_module(monkeypatch)
+    monkeypatch.delenv("LITESTAR_VITE_SKIP_JS_BUILD", raising=False)
+    monkeypatch.delenv("LITESTAR_VITE_SKIP_NPM_BUILD", raising=False)
+
+    src_dir = tmp_path / "src/js/src/server-starting"
+    src_dir.mkdir(parents=True)
+    src_index = src_dir / "index.html"
+    src_index.write_text("<html>src</html>", encoding="utf-8")
+    os.utime(src_index, (1000, 1000))
+
+    static_file = tmp_path / "src/py/litestar_vite/static/server-starting.html"
+    static_file.parent.mkdir(parents=True)
+    static_file.write_text("<html>built</html>", encoding="utf-8")
+    os.utime(static_file, (2000, 2000))
+
+    hook = module.NpmBuildHook(str(tmp_path), target_name)
+    build_data: dict[str, Any] = {"force_include": {}}
+    with patch.object(module.subprocess, "run") as mock_run:
+        hook.initialize("standard", build_data)
+
+    mock_run.assert_not_called()
+    assert build_data["force_include"] == {"src/py/litestar_vite/static/server-starting.html": expected_target}
+
+
+def test_hatch_build_standard_builds_static_page_and_prefers_venv_binary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Standard builds invoke build-static-pages via venv binary when output is missing or stale."""
+    module = _load_hatch_build_module(monkeypatch)
+    monkeypatch.delenv("LITESTAR_VITE_SKIP_JS_BUILD", raising=False)
+    monkeypatch.delenv("LITESTAR_VITE_SKIP_NPM_BUILD", raising=False)
+    monkeypatch.delenv("LITESTAR_VITE_BUILD_EXECUTOR", raising=False)
+    monkeypatch.delenv("LITESTAR_VITE_RUNTIME", raising=False)
+
+    venv_bin = tmp_path / "venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    fake_python = venv_bin / "python"
+    fake_python.write_text("", encoding="utf-8")
+    fake_npm = venv_bin / "npm"
+    fake_npm.write_text("#!/bin/sh\n", encoding="utf-8")
+    fake_npm.chmod(0o755)
+    monkeypatch.setattr(sys, "executable", str(fake_python))
+
+    (tmp_path / "package-lock.json").write_text("{}", encoding="utf-8")
+    static_file = tmp_path / "src/py/litestar_vite/static/server-starting.html"
+    invoked: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **_kwargs: Any) -> Mock:
+        invoked.append(cmd)
+        if "build-static-pages" in cmd:
+            static_file.parent.mkdir(parents=True, exist_ok=True)
+            static_file.write_text("<html>built</html>", encoding="utf-8")
+        return Mock(returncode=0)
+
+    hook = module.NpmBuildHook(str(tmp_path), "wheel")
+    build_data: dict[str, Any] = {"force_include": {}}
+    with patch.object(module.subprocess, "run", side_effect=fake_run):
+        hook.initialize("standard", build_data)
+
+    assert invoked == [
+        [str(fake_npm), "ci", "--no-fund", "--quiet"],
+        [str(fake_npm), "run", "build-static-pages", "--quiet"],
+    ]
+    assert build_data["force_include"] == {
+        "src/py/litestar_vite/static/server-starting.html": "litestar_vite/static/server-starting.html"
+    }
+
+
+def test_hatch_build_standard_raises_when_static_page_missing_after_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Standard builds fail loudly if build-static-pages does not emit server-starting.html."""
+    module = _load_hatch_build_module(monkeypatch)
+    monkeypatch.delenv("LITESTAR_VITE_SKIP_JS_BUILD", raising=False)
+    monkeypatch.delenv("LITESTAR_VITE_SKIP_NPM_BUILD", raising=False)
+    (tmp_path / "node_modules").mkdir()
+
+    hook = module.NpmBuildHook(str(tmp_path), "wheel")
+    with (
+        patch.object(module.subprocess, "run", return_value=Mock(returncode=0)),
+        pytest.raises(FileNotFoundError, match=r"server-starting\.html"),
+    ):
+        hook.initialize("standard", {"force_include": {}})
 
 
 # =====================================================
@@ -405,13 +559,13 @@ def test_executor_update_failure(mock_which: Mock, mock_run: Mock) -> None:
 def test_nodeenv_executor_install_without_detection(mock_run: Mock, mock_find: Mock) -> None:
     """Test NodeenvExecutor install without nodeenv detection."""
     config = ViteConfig(runtime=RuntimeConfig(detect_nodeenv=False))
-    executor = NodeenvExecutor(config)
+    with pytest.warns(DeprecationWarning, match="NodeenvExecutor is deprecated"):
+        executor = NodeenvExecutor(config)
     mock_find.return_value = "/venv/bin/npm"
     mock_run.return_value = Mock(returncode=0)
 
     executor.install(Path("/tmp"))
 
-    # Should only run npm install
     assert mock_run.call_count == 1
     args, _ = mock_run.call_args
     assert args[0] == ["/venv/bin/npm", "install"]
@@ -425,8 +579,10 @@ def test_nodeenv_executor_install_with_detection(
     mock_find_spec: Mock, mock_run: Mock, mock_find_npm: Mock, mock_get_cmd: Mock
 ) -> None:
     """Test NodeenvExecutor install with nodeenv detection enabled."""
-    config = ViteConfig(runtime=RuntimeConfig(detect_nodeenv=True))
-    executor = NodeenvExecutor(config)
+    with pytest.warns(DeprecationWarning, match="detect_nodeenv"):
+        config = ViteConfig(runtime=RuntimeConfig(detect_nodeenv=True))
+    with pytest.warns(DeprecationWarning, match="NodeenvExecutor is deprecated"):
+        executor = NodeenvExecutor(config)
     mock_find_spec.return_value = True
     mock_get_cmd.return_value = "nodeenv"
     mock_find_npm.return_value = "/venv/bin/npm"
@@ -434,7 +590,6 @@ def test_nodeenv_executor_install_with_detection(
 
     executor.install(Path("/tmp"))
 
-    # Should run nodeenv install then npm install
     assert mock_run.call_count == 2
     args1, _ = mock_run.call_args_list[0]
     assert args1[0][0] == "nodeenv"
@@ -447,7 +602,8 @@ def test_nodeenv_executor_install_with_detection(
 def test_nodeenv_install_raises_vite_execution_error(mock_run: Mock, mock_find: Mock) -> None:
     """Non-zero npm install returncode in NodeenvExecutor.install must raise ViteExecutionError."""
     config = ViteConfig(runtime=RuntimeConfig(detect_nodeenv=False))
-    executor = NodeenvExecutor(config)
+    with pytest.warns(DeprecationWarning, match="NodeenvExecutor is deprecated"):
+        executor = NodeenvExecutor(config)
     mock_find.return_value = "/venv/bin/npm"
     mock_run.return_value = Mock(returncode=1)
 
@@ -464,7 +620,8 @@ def test_nodeenv_install_raises_vite_execution_error(mock_run: Mock, mock_find: 
 def test_nodeenv_install_succeeds_on_zero_returncode(mock_run: Mock, mock_find: Mock) -> None:
     """Zero returncode in NodeenvExecutor.install succeeds without exception."""
     config = ViteConfig(runtime=RuntimeConfig(detect_nodeenv=False))
-    executor = NodeenvExecutor(config)
+    with pytest.warns(DeprecationWarning, match="NodeenvExecutor is deprecated"):
+        executor = NodeenvExecutor(config)
     mock_find.return_value = "/venv/bin/npm"
     mock_run.return_value = Mock(returncode=0)
 
@@ -477,7 +634,8 @@ def test_nodeenv_install_succeeds_on_zero_returncode(mock_run: Mock, mock_find: 
 def test_nodeenv_executor_run(mock_popen: Mock, mock_find: Mock) -> None:
     """Test NodeenvExecutor run command."""
     config = ViteConfig()
-    executor = NodeenvExecutor(config)
+    with pytest.warns(DeprecationWarning, match="NodeenvExecutor is deprecated"):
+        executor = NodeenvExecutor(config)
     mock_find.return_value = "/venv/bin/npm"
     mock_process = Mock()
     mock_popen.return_value = mock_process
@@ -495,7 +653,8 @@ def test_nodeenv_executor_run(mock_popen: Mock, mock_find: Mock) -> None:
 def test_nodeenv_executor_run_rewrites_bare_npm_to_venv_path(mock_popen: Mock, mock_find: Mock) -> None:
     """Bare npm commands should be rewritten to the nodeenv-local npm path."""
     config = ViteConfig()
-    executor = NodeenvExecutor(config)
+    with pytest.warns(DeprecationWarning, match="NodeenvExecutor is deprecated"):
+        executor = NodeenvExecutor(config)
     mock_find.return_value = "/venv/bin/npm"
     mock_process = Mock()
     mock_popen.return_value = mock_process
@@ -512,7 +671,8 @@ def test_nodeenv_executor_run_rewrites_bare_npm_to_venv_path(mock_popen: Mock, m
 def test_nodeenv_executor_run_rewrites_bare_npm_with_silent_flag(mock_popen: Mock, mock_find: Mock) -> None:
     """Silent flag insertion should preserve normalized bare npm command order."""
     config = ViteConfig()
-    executor = NodeenvExecutor(config, silent=True)
+    with pytest.warns(DeprecationWarning, match="NodeenvExecutor is deprecated"):
+        executor = NodeenvExecutor(config, silent=True)
     mock_find.return_value = "/venv/bin/npm"
     mock_process = Mock()
     mock_popen.return_value = mock_process
@@ -529,7 +689,8 @@ def test_nodeenv_executor_run_rewrites_bare_npm_with_silent_flag(mock_popen: Moc
 def test_nodeenv_executor_execute_success(mock_run: Mock, mock_find: Mock) -> None:
     """Test NodeenvExecutor execute command succeeds."""
     config = ViteConfig()
-    executor = NodeenvExecutor(config)
+    with pytest.warns(DeprecationWarning, match="NodeenvExecutor is deprecated"):
+        executor = NodeenvExecutor(config)
     mock_find.return_value = "/venv/bin/npm"
     mock_run.return_value = Mock(returncode=0)
 
@@ -545,7 +706,8 @@ def test_nodeenv_executor_execute_success(mock_run: Mock, mock_find: Mock) -> No
 def test_nodeenv_executor_execute_rewrites_bare_npm_to_venv_path(mock_run: Mock, mock_find: Mock) -> None:
     """Bare npm execute commands should be rewritten to the nodeenv-local npm path."""
     config = ViteConfig()
-    executor = NodeenvExecutor(config)
+    with pytest.warns(DeprecationWarning, match="NodeenvExecutor is deprecated"):
+        executor = NodeenvExecutor(config)
     mock_find.return_value = "/venv/bin/npm"
     mock_run.return_value = Mock(returncode=0)
 
@@ -560,7 +722,8 @@ def test_nodeenv_executor_execute_rewrites_bare_npm_to_venv_path(mock_run: Mock,
 def test_nodeenv_executor_execute_failure(mock_run: Mock, mock_find: Mock) -> None:
     """Test NodeenvExecutor execute command raises on failure."""
     config = ViteConfig()
-    executor = NodeenvExecutor(config)
+    with pytest.warns(DeprecationWarning, match="NodeenvExecutor is deprecated"):
+        executor = NodeenvExecutor(config)
     mock_find.return_value = "/venv/bin/npm"
     mock_run.return_value = Mock(returncode=1, stderr=b"error")
 
@@ -573,7 +736,8 @@ def test_nodeenv_executor_execute_failure(mock_run: Mock, mock_find: Mock) -> No
 def test_nodeenv_executor_update(mock_run: Mock, mock_find: Mock) -> None:
     """Test NodeenvExecutor update command."""
     config = ViteConfig()
-    executor = NodeenvExecutor(config)
+    with pytest.warns(DeprecationWarning, match="NodeenvExecutor is deprecated"):
+        executor = NodeenvExecutor(config)
     mock_find.return_value = "/venv/bin/npm"
     mock_run.return_value = Mock(returncode=0)
 
@@ -589,7 +753,8 @@ def test_nodeenv_executor_update(mock_run: Mock, mock_find: Mock) -> None:
 def test_nodeenv_executor_update_latest(mock_run: Mock, mock_find: Mock) -> None:
     """Test NodeenvExecutor update command with --latest."""
     config = ViteConfig()
-    executor = NodeenvExecutor(config)
+    with pytest.warns(DeprecationWarning, match="NodeenvExecutor is deprecated"):
+        executor = NodeenvExecutor(config)
     mock_find.return_value = "/venv/bin/npm"
     mock_run.return_value = Mock(returncode=0)
 
@@ -660,16 +825,44 @@ def test_deno_executor_resolves_deno_wheel_find_deno_bin(tmp_path: Path, monkeyp
 
 def test_runtime_config_provisioning_mode() -> None:
     """RuntimeConfig supports provisioning_mode Literal['auto', 'wheel', 'nodeenv', 'system']."""
-    default_cfg = RuntimeConfig()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        default_cfg = RuntimeConfig()
+        wheel_cfg = RuntimeConfig(provisioning_mode="wheel")
+        system_cfg = RuntimeConfig(provisioning_mode="system")
+    assert [item for item in caught if issubclass(item.category, DeprecationWarning)] == []
     assert default_cfg.provisioning_mode == "auto"
     assert default_cfg.detect_nodeenv is False
-
-    wheel_cfg = RuntimeConfig(provisioning_mode="wheel")
     assert wheel_cfg.provisioning_mode == "wheel"
+    assert system_cfg.provisioning_mode == "system"
 
-    nodeenv_cfg = RuntimeConfig(provisioning_mode="nodeenv")
+    with pytest.warns(DeprecationWarning, match="provisioning_mode='nodeenv'") as record:
+        nodeenv_cfg = RuntimeConfig(provisioning_mode="nodeenv")
+    assert len(record) == 1
     assert nodeenv_cfg.provisioning_mode == "nodeenv"
     assert nodeenv_cfg.detect_nodeenv is True
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "expected_pattern"),
+    [
+        ({"detect_nodeenv": True}, "detect_nodeenv=True"),
+        ({"provisioning_mode": "nodeenv"}, "provisioning_mode='nodeenv'"),
+    ],
+)
+def test_vite_config_nodeenv_warns_once_without_duplicate_on_executor_access(
+    kwargs: dict[str, Any], expected_pattern: str
+) -> None:
+    """Accessing ViteConfig.executor emits only the RuntimeConfig deprecation warning."""
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        config = ViteConfig(runtime=RuntimeConfig(**kwargs))
+        executor = config.executor
+
+    deprecations = [item for item in caught if issubclass(item.category, DeprecationWarning)]
+    assert len(deprecations) == 1
+    assert expected_pattern in str(deprecations[0].message)
+    assert isinstance(executor, NodeenvExecutor)
 
 
 def test_pyproject_declares_wheel_provisioning_extras() -> None:

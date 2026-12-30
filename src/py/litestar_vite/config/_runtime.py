@@ -212,9 +212,13 @@ class RuntimeConfig:
     health_check: bool = field(default_factory=lambda: os.getenv("VITE_HEALTH_CHECK", "False") in TRUE_VALUES)
     """Poll the Vite dev server for readiness before completing startup."""
     detect_nodeenv: bool = False
-    """Detect and run `nodeenv` inside the active Python virtual environment."""
+    """Deprecated: detect and run `nodeenv` inside the active Python virtual environment.
+
+    Install a PEP 425 runtime wheel extra (`litestar-vite[node]`, `litestar-vite[bun]`, or
+    `litestar-vite[deno]`) and use `provisioning_mode='wheel'` or `'auto'` instead.
+    """
     provisioning_mode: Literal["auto", "wheel", "nodeenv", "system"] = "auto"
-    """How runtime binaries are located (`'auto'`, `'wheel'`, `'nodeenv'`, or `'system'`)."""
+    """How runtime binaries are located (`'auto'`, `'wheel'`, `'system'`, or deprecated `'nodeenv'`)."""
     ssr_transport: Literal["stdio", "wasm", "auto"] = "auto"
     """Production SSR IPC transport selection (`'auto'`, `'stdio'`, or `'wasm'`)."""
     wasm_memory_limit: int = 128 * 1024 * 1024
@@ -279,7 +283,22 @@ class RuntimeConfig:
             self._dev_mode_explicit = True
 
         if self.provisioning_mode == "nodeenv":
+            warnings.warn(
+                "RuntimeConfig(provisioning_mode='nodeenv') is deprecated and will be removed in a future release. "
+                "Install a PEP 425 runtime wheel extra (`litestar-vite[node]`, `litestar-vite[bun]`, or "
+                "`litestar-vite[deno]`) and use provisioning_mode='wheel' or 'auto' instead.",
+                DeprecationWarning,
+                stacklevel=3,
+            )
             self.detect_nodeenv = True
+        elif self.detect_nodeenv:
+            warnings.warn(
+                "RuntimeConfig(detect_nodeenv=True) is deprecated and will be removed in a future release. "
+                "Install a PEP 425 runtime wheel extra (`litestar-vite[node]`, `litestar-vite[bun]`, or "
+                "`litestar-vite[deno]`) and use provisioning_mode='wheel' or 'auto' instead.",
+                DeprecationWarning,
+                stacklevel=3,
+            )
 
         if isinstance(self.extra_route_prefixes, str):
             self.extra_route_prefixes = (self.extra_route_prefixes,)
