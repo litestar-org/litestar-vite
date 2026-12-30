@@ -158,21 +158,25 @@ API reference for the Inertia.js plugin, request/response primitives, deferred/m
 ::: litestar_vite.inertia.extract_deferred_props
     options:
       heading_level: 4
+      separate_signature: false
       show_source: false
 
 ::: litestar_vite.inertia.extract_merge_props
     options:
       heading_level: 4
+      separate_signature: false
       show_source: false
 
 ::: litestar_vite.inertia.extract_once_props
     options:
       heading_level: 4
+      separate_signature: false
       show_source: false
 
 ::: litestar_vite.inertia.helpers.should_render
     options:
       heading_level: 4
+      separate_signature: false
       show_source: false
 
 ---
