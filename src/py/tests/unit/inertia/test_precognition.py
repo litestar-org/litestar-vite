@@ -650,3 +650,19 @@ def test_inertia_headers_precognition_values() -> None:
     assert InertiaHeaders.PRECOGNITION.value == "Precognition"
     assert InertiaHeaders.PRECOGNITION_SUCCESS.value == "Precognition-Success"
     assert InertiaHeaders.PRECOGNITION_VALIDATE_ONLY.value == "Precognition-Validate-Only"
+
+
+def test_precognition_decorator_finds_custom_named_request_kwarg() -> None:
+    """@precognition finds Request passed under a custom kwarg name such as req."""
+
+    @precognition
+    def my_handler(*, req: Request[Any, Any, Any]) -> dict[str, str]:
+        del req
+        return {"result": "executed"}
+
+    mock_request = MagicMock(spec=Request)
+    mock_request.headers = MagicMock()
+    mock_request.headers.get = MagicMock(return_value="true")
+
+    result = my_handler(req=mock_request)
+    assert isinstance(result, PrecognitionResponse)

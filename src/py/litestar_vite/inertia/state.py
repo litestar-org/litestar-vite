@@ -63,44 +63,66 @@ def _scope(connection: "ASGIConnection[Any, Any, Any, Any]") -> "dict[str, Any]"
     return cast("dict[str, Any]", scope)
 
 
-def get_prop_eval_cache(connection: "ASGIConnection[Any, Any, Any, Any]") -> "dict[int, tuple[Any, Any]]":
-    """Return the per-request prop evaluation cache attached to the ASGI scope."""
+def _scope_state(connection: "ASGIConnection[Any, Any, Any, Any]") -> "dict[str, Any]":
     scope = _scope(connection)
-    cache = scope.get(_PROP_CACHE_SCOPE_KEY)
+    raw_state = scope.get("state")
+    if raw_state is None:
+        state_dict: dict[str, Any] = {}
+        scope["state"] = state_dict
+        return state_dict
+    if isinstance(raw_state, dict):
+        return cast("dict[str, Any]", raw_state)
+    msg = "Inertia transient state requires scope['state'] to be a mutable dict."
+    raise ImproperlyConfiguredException(msg)
+
+
+def _existing_scope_state(connection: "ASGIConnection[Any, Any, Any, Any]") -> "dict[str, Any] | None":
+    raw_state = _scope(connection).get("state")
+    return cast("dict[str, Any]", raw_state) if isinstance(raw_state, dict) else None
+
+
+def get_prop_eval_cache(connection: "ASGIConnection[Any, Any, Any, Any]") -> "dict[int, tuple[Any, Any]]":
+    """Return the per-request prop evaluation cache attached to ``scope['state']``."""
+    scope_state = _scope_state(connection)
+    cache = scope_state.get(_PROP_CACHE_SCOPE_KEY)
     if not isinstance(cache, dict):
         cache = {}
-        scope[_PROP_CACHE_SCOPE_KEY] = cache
+        scope_state[_PROP_CACHE_SCOPE_KEY] = cache
     return cast("dict[int, tuple[Any, Any]]", cache)
 
 
 def get_transient_state(connection: "ASGIConnection[Any, Any, Any, Any]") -> InertiaTransientState:
     """Return the connection's transient state, creating it when absent."""
-    scope = _scope(connection)
-    state = scope.get(_TRANSIENT_STATE_SCOPE_KEY)
+    scope_state = _scope_state(connection)
+    state = scope_state.get(_TRANSIENT_STATE_SCOPE_KEY)
     if not isinstance(state, InertiaTransientState):
         state = InertiaTransientState()
-    scope[_TRANSIENT_STATE_SCOPE_KEY] = state
+    scope_state[_TRANSIENT_STATE_SCOPE_KEY] = state
     return state
 
 
 def peek_transient_state(connection: "ASGIConnection[Any, Any, Any, Any]") -> "InertiaTransientState | None":
     """Return transient state without creating or consuming it."""
-    state = _scope(connection).get(_TRANSIENT_STATE_SCOPE_KEY)
+    scope_state = _existing_scope_state(connection)
+    if scope_state is None:
+        return None
+    state = scope_state.get(_TRANSIENT_STATE_SCOPE_KEY)
     return state if isinstance(state, InertiaTransientState) else None
 
 
 def consume_transient_state(connection: "ASGIConnection[Any, Any, Any, Any]") -> InertiaTransientState:
     """Remove and return all transient state from the connection."""
-    state = _scope(connection).pop(_TRANSIENT_STATE_SCOPE_KEY, None)
+    scope_state = _existing_scope_state(connection)
+    state = scope_state.pop(_TRANSIENT_STATE_SCOPE_KEY, None) if scope_state is not None else None
     return state if isinstance(state, InertiaTransientState) else InertiaTransientState()
 
 
 def _discard_empty_state(connection: "ASGIConnection[Any, Any, Any, Any]", state: InertiaTransientState) -> None:
     if state.shared or state.flash or state.errors or state.clear_history:
         return
-    scope = _scope(connection)
-    if scope.get(_TRANSIENT_STATE_SCOPE_KEY) is state:
-        scope.pop(_TRANSIENT_STATE_SCOPE_KEY, None)
+    scope_state = _existing_scope_state(connection)
+    if scope_state is not None and scope_state.get(_TRANSIENT_STATE_SCOPE_KEY) is state:
+        scope_state.pop(_TRANSIENT_STATE_SCOPE_KEY, None)
 
 
 def stage_shared(connection: "ASGIConnection[Any, Any, Any, Any]", key: str, value: Any) -> None:

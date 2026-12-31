@@ -18,11 +18,16 @@ from litestar.exceptions import ImproperlyConfiguredException
 from litestar.response import Redirect
 from litestar.serialization import decode_json, encode_json, get_serializer
 from litestar.status_codes import HTTP_200_OK, HTTP_303_SEE_OTHER, HTTP_307_TEMPORARY_REDIRECT, HTTP_409_CONFLICT
-from litestar.utils.empty import value_or_default
 from litestar.utils.helpers import get_enum_string_value
-from litestar.utils.scope.state import ScopeState
 
-from litestar_vite._compat import create_asgi_response, resolve_to_asgi_request, resolve_type_encoders, to_asgi_response
+from litestar_vite._compat import (
+    create_asgi_response,
+    get_csrf_token,
+    get_plugin,
+    resolve_to_asgi_request,
+    resolve_type_encoders,
+    to_asgi_response,
+)
 from litestar_vite.html_transform import escape_json_for_html, inject_inertia_ssr_tags
 from litestar_vite.inertia._utils import InertiaHeaders, get_headers
 from litestar_vite.inertia.helpers import (
@@ -47,7 +52,7 @@ from litestar_vite.inertia.plugin import InertiaPlugin
 from litestar_vite.inertia.request import InertiaDetails, InertiaRequest
 from litestar_vite.inertia.state import consume_clear_history, get_prop_eval_cache, persist_transient_state_for_redirect
 from litestar_vite.inertia.types import InertiaHeaderType, PageProps, ScrollPropsConfig
-from litestar_vite.loader import EarlyHintsASGIResponse
+from litestar_vite.loader import EarlyHintsASGIResponse, resolve_context_csp_nonce
 from litestar_vite.plugin import VitePlugin
 
 if TYPE_CHECKING:
@@ -151,6 +156,7 @@ class InertiaResponse(Response[T]):
         self._cached_page_props: "PageProps[T] | None" = None
         self._cached_page_dict: "dict[str, Any] | None" = None
         self._cached_ssr_payload: "_InertiaSSRResult | None" = None
+        self._cached_spa_html: "str | None" = None
         self._defer_status_to_handler: bool = False
 
     def create_template_context(
@@ -169,7 +175,7 @@ class InertiaResponse(Response[T]):
         Returns:
             A dictionary holding the template context
         """
-        csrf_token = value_or_default(ScopeState.from_scope(request.scope).csrf_token, "") or ""
+        csrf_token = get_csrf_token(request)
         page_dict = self._cached_page_dict if self._cached_page_dict is not None else page_props.to_dict()
         raw_json = self.render(page_dict, MediaType.JSON, get_serializer(type_encoders)).decode("utf-8")
         escaped_json = escape_json_for_html(raw_json)
@@ -197,6 +203,7 @@ class InertiaResponse(Response[T]):
         vite_plugin: "VitePlugin",
         inertia_plugin: "InertiaPlugin",
         partial_data_ancestors: "frozenset[str] | None" = None,
+        route_component: "str | None" = None,
     ) -> "PageProps[T]":
         """Build the PageProps object for the response.
 
@@ -210,6 +217,7 @@ class InertiaResponse(Response[T]):
             vite_plugin: The Vite plugin instance.
             inertia_plugin: The Inertia plugin instance.
             partial_data_ancestors: Optional precomputed ancestor prefixes for ``partial_data``.
+            route_component: Optional pre-resolved route component name.
 
         Returns:
             The PageProps object.
@@ -311,7 +319,7 @@ class InertiaResponse(Response[T]):
         flash_data: "dict[str, list[str]]" = shared_props.pop("flash", None) or {}
 
         return PageProps[T](
-            component=self.component or request.inertia.route_component,  # type: ignore[attr-defined] # pyright: ignore[reportUnknownArgumentType,reportUnknownMemberType,reportAttributeAccessIssue]
+            component=cast("str", self.component if self.component is not None else route_component),
             props=shared_props,  # pyright: ignore[reportArgumentType]
             version=vite_plugin.asset_loader.version_id,
             url=_get_relative_url(request),
@@ -373,18 +381,6 @@ class InertiaResponse(Response[T]):
 
         return html.encode(self.encoding)
 
-    def _get_csrf_token(self, request: "Request[UserT, AuthT, StateT]") -> "str | None":
-        """Extract CSRF token from the request scope.
-
-        Args:
-            request: The incoming request.
-
-        Returns:
-            The CSRF token if available, otherwise None.
-        """
-        csrf_token = value_or_default(ScopeState.from_scope(request.scope).csrf_token, "")
-        return csrf_token or None
-
     def _render_spa(
         self,
         request: "Request[UserT, AuthT, StateT]",
@@ -403,8 +399,9 @@ class InertiaResponse(Response[T]):
         contains an Inertia bootstrap script, passing page data to the shell is omitted
         to prevent duplicate bootstrap tags.
 
-        SSR (when configured) is fetched by the async pre-pass and stored on
-        ``self._cached_ssr_payload``; this method just consumes it.
+        SSR (when configured) and dev/uninitialized SPA HTML shells are fetched
+        by the async pre-pass and stored on ``self._cached_ssr_payload`` and
+        ``self._cached_spa_html``; this method consumes them synchronously.
 
         Args:
             request: The request object.
@@ -427,26 +424,24 @@ class InertiaResponse(Response[T]):
             raise ImproperlyConfiguredException(msg)
 
         page_dict = self._cached_page_dict if self._cached_page_dict is not None else page_props.to_dict()
+        csrf_token = get_csrf_token(request) or None
+        ssr_payload = self._cached_ssr_payload if ssr else None
+        page_data = (
+            None if ssr_payload is not None and _INERTIA_PAGE_SCRIPT_PATTERN.search(ssr_payload.body) else page_dict
+        )
+        html = (
+            spa_handler.render_with_base_html(self._cached_spa_html, page_data=page_data, csrf_token=csrf_token)
+            if self._cached_spa_html is not None
+            else spa_handler.get_html_sync(page_data=page_data, csrf_token=csrf_token)
+        )
 
-        if ssr and self._cached_ssr_payload is not None:
-            ssr_payload = self._cached_ssr_payload
-
-            csrf_token = self._get_csrf_token(request)
-            page_data = None if _INERTIA_PAGE_SCRIPT_PATTERN.search(ssr_payload.body) else page_dict
-            html = spa_handler.get_html_sync(page_data=page_data, csrf_token=csrf_token)
-
+        if ssr_payload is not None:
             selector = "#app"
             spa_config = getattr(spa_handler, "_spa_config", None)
             if spa_config is not None:
                 selector = getattr(spa_config, "app_selector", selector)
 
             html = inject_inertia_ssr_tags(html, head=ssr_payload.head, body=ssr_payload.body, selector=selector)
-
-            return html.encode(self.encoding)
-
-        csrf_token = self._get_csrf_token(request)
-
-        html = spa_handler.get_html_sync(page_data=page_dict, csrf_token=csrf_token)
 
         return html.encode(self.encoding)
 
@@ -466,14 +461,28 @@ class InertiaResponse(Response[T]):
         """
         if not inertia_info.inertia_enabled or inertia_info.is_inertia:
             return False
-        try:
-            inertia_plugin = request.app.plugins.get(InertiaPlugin)
-            vite_plugin = request.app.plugins.get(VitePlugin)
-        except KeyError:
-            return False
-        if inertia_plugin.config.ssr_config is None:
+        inertia_plugin = get_plugin(request.app, InertiaPlugin)
+        vite_plugin = get_plugin(request.app, VitePlugin)
+        if inertia_plugin is None or vite_plugin is None or inertia_plugin.config.ssr_config is None:
             return False
         return vite_plugin.config.inertia_compatible
+
+    def _needs_async_spa_html(self, request: "Request[Any, Any, Any]", inertia_info: "_InertiaRequestInfo") -> bool:
+        """Return whether SPA HTML shell loading must run asynchronously before sync rendering."""
+        if not inertia_info.inertia_enabled or inertia_info.is_inertia or self._cached_spa_html is not None:
+            return False
+        vite_plugin = get_plugin(request.app, VitePlugin)
+        if vite_plugin is None or not vite_plugin.config.wants_spa_config:
+            return False
+        spa_handler = vite_plugin.spa_handler
+        return spa_handler is not None and spa_handler.needs_async_html_load()
+
+    async def _prefetch_spa_html(self, request: "Request[Any, Any, Any]") -> None:
+        """Pre-fetch the SPA HTML shell asynchronously so ``_render_spa`` stays non-blocking."""
+        vite_plugin = get_plugin(request.app, VitePlugin)
+        if vite_plugin is None or not vite_plugin.config.wants_spa_config or vite_plugin.spa_handler is None:
+            return
+        self._cached_spa_html = await vite_plugin.spa_handler.get_base_html(request)
 
     def _determine_media_type(self, media_type: "MediaType | str | None") -> "MediaType | str":
         """Determine the media type for HTML bootstrap responses.
@@ -501,38 +510,38 @@ class InertiaResponse(Response[T]):
         do not invoke it directly.
 
         Args:
-            request: The incoming request — used for partial-render filtering and
-                SSR pre-fetch.
+            request: The incoming request — used for partial-render filtering,
+                SSR pre-fetch, and async SPA HTML shell loading.
         """
         if self._async_prepass_done:
             return
         info = _get_inertia_request_info(request)
-        partial_data = info.partial_keys if info.is_partial_render and info.partial_keys else None
-        partial_except = info.partial_except_keys if info.is_partial_render and info.partial_except_keys else None
-        partial_data_ancestors = info.partial_data_ancestors if partial_data else None
+        partial = info.partial_filter()
         except_once_props = info.except_once_keys or None
         eval_cache = get_prop_eval_cache(request)
 
         await resolve_async_props(
             get_raw_shared_props(request),
-            partial_data=partial_data,
-            partial_except=partial_except,
+            partial_data=partial.partial_data,
+            partial_except=partial.partial_except,
             except_once_props=except_once_props,
-            _partial_data_ancestors=partial_data_ancestors,
+            _partial_data_ancestors=partial.partial_data_ancestors,
             _eval_cache=eval_cache,
         )
 
         await resolve_async_props(
             self.content,
-            partial_data=partial_data,
-            partial_except=partial_except,
+            partial_data=partial.partial_data,
+            partial_except=partial.partial_except,
             except_once_props=except_once_props,
-            _partial_data_ancestors=partial_data_ancestors,
+            _partial_data_ancestors=partial.partial_data_ancestors,
             _eval_cache=eval_cache,
         )
 
         if self._will_render_ssr(request, info):
-            await self._prefetch_ssr(request, info, partial_data, partial_except)
+            await self._prefetch_ssr(request, info, partial.partial_data, partial.partial_except)
+        if self._needs_async_spa_html(request, info):
+            await self._prefetch_spa_html(request)
 
         self._async_prepass_done = True
 
@@ -544,8 +553,10 @@ class InertiaResponse(Response[T]):
         partial_except: "set[str] | None",
     ) -> None:
         """Build page-props and fetch SSR HTML via BaseIPCTransport."""
-        vite_plugin = request.app.plugins.get(VitePlugin)
-        inertia_plugin = request.app.plugins.get(InertiaPlugin)
+        vite_plugin = get_plugin(request.app, VitePlugin)
+        inertia_plugin = get_plugin(request.app, InertiaPlugin)
+        if vite_plugin is None or inertia_plugin is None:
+            return
         ssr_config = inertia_plugin.config.ssr_config
         if ssr_config is None:
             return
@@ -560,6 +571,7 @@ class InertiaResponse(Response[T]):
             vite_plugin,
             inertia_plugin,
             partial_data_ancestors=partial_data_ancestors,
+            route_component=info.route_component,
         )
         self._cached_page_props = page_props
         page_dict = page_props.to_dict()
@@ -619,34 +631,27 @@ class InertiaResponse(Response[T]):
         """Serialize the `InertiaResponse` into an `ASGIResponse` (JSON for XHR or HTML/SSR for initial loads)."""
         resolved_request = resolve_to_asgi_request(app, request)
         inertia_info = _get_inertia_request_info(resolved_request)
+        partial = inertia_info.partial_filter()
 
         if not self._async_prepass_done:
-            partial_data_for_check = (
-                inertia_info.partial_keys if inertia_info.is_partial_render and inertia_info.partial_keys else None
-            )
-            partial_except_for_check = (
-                inertia_info.partial_except_keys
-                if inertia_info.is_partial_render and inertia_info.partial_except_keys
-                else None
-            )
-            partial_data_ancestors_for_check = inertia_info.partial_data_ancestors if partial_data_for_check else None
             eval_cache = get_prop_eval_cache(resolved_request)
             needs_props_resolve = has_unresolved_async_props(
                 self.content,
-                partial_data=partial_data_for_check,
-                partial_except=partial_except_for_check,
+                partial_data=partial.partial_data,
+                partial_except=partial.partial_except,
                 except_once_props=inertia_info.except_once_keys or None,
-                _partial_data_ancestors=partial_data_ancestors_for_check,
+                _partial_data_ancestors=partial.partial_data_ancestors,
                 _eval_cache=eval_cache,
             ) or has_unresolved_async_props(
                 get_raw_shared_props(resolved_request),
-                partial_data=partial_data_for_check,
-                partial_except=partial_except_for_check,
+                partial_data=partial.partial_data,
+                partial_except=partial.partial_except,
                 except_once_props=inertia_info.except_once_keys or None,
-                _partial_data_ancestors=partial_data_ancestors_for_check,
+                _partial_data_ancestors=partial.partial_data_ancestors,
                 _eval_cache=eval_cache,
             )
             needs_ssr = self._will_render_ssr(resolved_request, inertia_info)
+            needs_spa_html = self._needs_async_spa_html(resolved_request, inertia_info)
             if needs_props_resolve:
                 msg = (
                     "InertiaResponse contains unresolved async prop callbacks. "
@@ -654,7 +659,7 @@ class InertiaResponse(Response[T]):
                     "and async props resolve before request-scoped dependencies are released."
                 )
                 raise ImproperlyConfiguredException(msg)
-            if needs_ssr:
+            if needs_ssr or needs_spa_html:
                 return cast(
                     "ASGIResponse",
                     _AsyncInertiaSSRResponse(
@@ -671,6 +676,8 @@ class InertiaResponse(Response[T]):
                             "status_code": status_code,
                             "type_encoders": type_encoders,
                         },
+                        prefetch_ssr=needs_ssr,
+                        prefetch_spa_html=needs_spa_html,
                     ),
                 )
         headers = self.headers if headers is None else ({**headers, **self.headers} if self.headers else headers)
@@ -699,37 +706,30 @@ class InertiaResponse(Response[T]):
                 status_code=resolved_status_code,
             )
 
-        vite_plugin = resolved_request.app.plugins.get(VitePlugin)
-        inertia_plugin = resolved_request.app.plugins.get(InertiaPlugin)
+        vite_plugin = get_plugin(resolved_request.app, VitePlugin)
+        inertia_plugin = get_plugin(resolved_request.app, InertiaPlugin)
+        if vite_plugin is None or inertia_plugin is None:
+            msg = "VitePlugin and InertiaPlugin must be registered on the application to render InertiaResponse."
+            raise ImproperlyConfiguredException(msg)
         headers.update({
             "Vary": InertiaHeaders.ENABLED.value,
             **get_headers(InertiaHeaderType(enabled=True, version=vite_plugin.asset_loader.version_id)),
         })
-
-        partial_data: "set[str] | None" = (
-            inertia_info.partial_keys if inertia_info.is_partial_render and inertia_info.partial_keys else None
-        )
-        partial_except: "set[str] | None" = (
-            inertia_info.partial_except_keys
-            if inertia_info.is_partial_render and inertia_info.partial_except_keys
-            else None
-        )
-
-        partial_data_ancestors: "frozenset[str] | None" = inertia_info.partial_data_ancestors if partial_data else None
 
         page_props = (
             self._cached_page_props
             if self._cached_page_props is not None
             else self._build_page_props(
                 resolved_request,
-                partial_data,
-                partial_except,
+                partial.partial_data,
+                partial.partial_except,
                 inertia_info.is_partial_render,
                 inertia_info.except_once_keys,
                 inertia_info.reset_keys,
                 vite_plugin,
                 inertia_plugin,
-                partial_data_ancestors=partial_data_ancestors,
+                partial_data_ancestors=partial.partial_data_ancestors,
+                route_component=inertia_info.route_component,
             )
         )
 
@@ -937,6 +937,13 @@ class _InertiaSSRResult:
 
 
 @dataclass(frozen=True)
+class _PartialFilter:
+    partial_data: "set[str] | None"
+    partial_except: "set[str] | None"
+    partial_data_ancestors: "frozenset[str] | None"
+
+
+@dataclass(frozen=True)
 class _InertiaRequestInfo:
     inertia_enabled: bool
     is_inertia: bool
@@ -946,6 +953,16 @@ class _InertiaRequestInfo:
     partial_data_ancestors: frozenset[str]
     except_once_keys: set[str]
     reset_keys: set[str]
+    route_component: "str | None" = None
+
+    def partial_filter(self) -> _PartialFilter:
+        """Return resolved partial-reload filter sets for this request."""
+        partial_data = self.partial_keys if self.is_partial_render and self.partial_keys else None
+        partial_except = self.partial_except_keys if self.is_partial_render and self.partial_except_keys else None
+        partial_data_ancestors = self.partial_data_ancestors if partial_data else None
+        return _PartialFilter(
+            partial_data=partial_data, partial_except=partial_except, partial_data_ancestors=partial_data_ancestors
+        )
 
 
 def _get_inertia_request_info(request: "Request[Any, Any, Any]") -> _InertiaRequestInfo:
@@ -965,6 +982,7 @@ def _get_inertia_request_info(request: "Request[Any, Any, Any]") -> _InertiaRequ
             partial_data_ancestors=request.inertia.partial_data_ancestors,
             except_once_keys=request.except_once_props_keys,
             reset_keys=request.reset_keys,
+            route_component=request.inertia.route_component,
         )
 
     details = InertiaDetails(request)
@@ -978,6 +996,7 @@ def _get_inertia_request_info(request: "Request[Any, Any, Any]") -> _InertiaRequ
         partial_data_ancestors=details.partial_data_ancestors,
         except_once_keys=set(details.except_once_props_keys),
         reset_keys=set(details.reset_keys),
+        route_component=details.route_component,
     )
 
 
@@ -1071,20 +1090,13 @@ def _resolve_template_csp_nonce(request: "Request[Any, Any, Any]", context: "Map
     Returns:
         A non-empty CSP nonce string if configured, otherwise ``None``.
     """
-    ctx_nonce = context.get("csp_nonce")
-    if isinstance(ctx_nonce, str) and ctx_nonce:
-        return ctx_nonce
+    resolved = resolve_context_csp_nonce({**context, "request": request})
+    if resolved is not None:
+        return resolved
 
-    state_nonce = getattr(getattr(request, "state", None), "csp_nonce", None)
-    if isinstance(state_nonce, str) and state_nonce:
-        return state_nonce
-
-    with contextlib.suppress(AttributeError, KeyError):
-        plugin_nonce = request.app.plugins.get(VitePlugin).config.csp_nonce
-        if isinstance(plugin_nonce, str) and plugin_nonce:
-            return plugin_nonce
-
-    return None
+    vite_plugin = get_plugin(getattr(request, "app", None), VitePlugin)
+    plugin_nonce = vite_plugin.config.csp_nonce if vite_plugin is not None else None
+    return plugin_nonce if isinstance(plugin_nonce, str) and plugin_nonce else None
 
 
 def _get_redirect_url(request: "Request[Any, Any, Any]", url: str | None) -> str:
@@ -1255,14 +1267,14 @@ def _resolve_inertia_preload_headers(vite_plugin: "VitePlugin", *, html: "str | 
 
 
 class _AsyncInertiaSSRResponse:
-    """ASGI response placeholder for SSR HTTP pre-fetch.
+    """ASGI response placeholder for async SSR and SPA HTML pre-fetch.
 
     Async prop callbacks are not resolved here because ASGI dispatch happens
     after Litestar's yield-based dependency cleanup. The handler wrapper must
     resolve those callbacks before this object is created.
     """
 
-    __slots__ = ("_app", "_kwargs", "_request", "_response")
+    __slots__ = ("_app", "_kwargs", "_prefetch_spa_html", "_prefetch_ssr", "_request", "_response")
 
     def __init__(
         self,
@@ -1271,17 +1283,23 @@ class _AsyncInertiaSSRResponse:
         app: "Litestar | None",
         request: "Request[Any, Any, Any]",
         kwargs: "dict[str, Any]",
+        prefetch_ssr: bool = True,
+        prefetch_spa_html: bool = False,
     ) -> None:
         self._response = response
         self._app = app
         self._request = request
         self._kwargs = kwargs
+        self._prefetch_ssr = prefetch_ssr
+        self._prefetch_spa_html = prefetch_spa_html
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         info = _get_inertia_request_info(self._request)
-        partial_data = info.partial_keys if info.is_partial_render and info.partial_keys else None
-        partial_except = info.partial_except_keys if info.is_partial_render and info.partial_except_keys else None
-        await self._response._prefetch_ssr(self._request, info, partial_data, partial_except)  # pyright: ignore[reportPrivateUsage]
+        partial = info.partial_filter()
+        if self._prefetch_ssr:
+            await self._response._prefetch_ssr(self._request, info, partial.partial_data, partial.partial_except)  # pyright: ignore[reportPrivateUsage]
+        if self._prefetch_spa_html:
+            await self._response._prefetch_spa_html(self._request)  # pyright: ignore[reportPrivateUsage]
         self._response._async_prepass_done = True  # pyright: ignore[reportPrivateUsage]
         asgi_response = self._response.to_asgi_response(app=None, request=self._request, **self._kwargs)
         await asgi_response(scope, receive, send)

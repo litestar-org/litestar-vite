@@ -1,6 +1,7 @@
 """Inertia.js v2 prop wrappers (`lazy`, `defer`, `once`, `optional`, `always`, `merge`, `scroll_props`) and state helpers."""
 
 import inspect
+import logging
 import warnings
 from collections import defaultdict
 from collections.abc import Callable, Coroutine, Iterable, Iterator, Mapping
@@ -8,10 +9,10 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Generic, Literal, TypeGuard, TypeVar, cast, overload
 
 from litestar.exceptions import ImproperlyConfiguredException
-from litestar.utils.empty import value_or_default
-from litestar.utils.scope.state import ScopeState
 
+from litestar_vite._compat import get_csrf_token, get_plugin
 from litestar_vite.inertia._utils import InertiaHeaders
+from litestar_vite.inertia.plugin import InertiaPlugin
 from litestar_vite.inertia.request import build_partial_ancestors
 from litestar_vite.inertia.state import (
     consume_errors,
@@ -30,7 +31,7 @@ from litestar_vite.inertia.types import ScrollPropsConfig
 if TYPE_CHECKING:
     from litestar.connection import ASGIConnection
 
-    from litestar_vite.inertia.plugin import InertiaPlugin
+logger = logging.getLogger("litestar_vite.inertia")
 
 
 _ASYNC_RENDER_DIRECT_CALL_MSG = (
@@ -609,68 +610,28 @@ class StaticProp(Generic[PropKeyT, StaticT]):
         return self._result
 
 
-class DeferredProp(Generic[PropKeyT, T]):
-    """A wrapper for deferred property evaluation."""
+class _CachedCallableProp(Generic[PropKeyT, T]):
+    """Base wrapper providing request-isolated or instance-cached prop evaluation."""
 
-    def __init__(
-        self,
-        key: "PropKeyT",
-        value: "Callable[..., T | Coroutine[Any, Any, T] | None] | None" = None,
-        group: str = DEFAULT_DEFERRED_GROUP,
-        is_once: bool = False,
-    ) -> None:
+    def __init__(self, key: "PropKeyT", value: "Any") -> None:
         self._key = key
         self._value = value
-        self._group = group
-        self._is_once = is_once
         self._evaluated = False
         self._result: "T | None" = None
-
-    @property
-    def group(self) -> str:
-        """The deferred group this prop belongs to.
-
-        Returns:
-            The deferred group name.
-        """
-        return self._group
 
     @property
     def key(self) -> "PropKeyT":
         """Return the prop key."""
         return self._key
 
-    @property
-    def is_once(self) -> bool:
-        """Whether this prop should only be resolved once and cached client-side.
-
-        Returns:
-            True if this is a once prop.
-        """
-        return self._is_once
-
-    def once(self) -> "DeferredProp[PropKeyT, T]":
-        """Return a new DeferredProp with once behavior enabled.
-
-        Once props are cached client-side after first resolution.
-        They won't be re-fetched on subsequent visits unless explicitly
-        requested via partial reload.
-
-        Returns:
-            A new DeferredProp with is_once=True.
-
-        Example:
-            ```python
-            defer("stats", lambda: compute_expensive_stats()).once()
-            ```
-        """
-        return DeferredProp[PropKeyT, T](key=self._key, value=self._value, group=self._group, is_once=True)
-
     def render(self, *, cache: "dict[int, tuple[Any, Any]] | None" = None) -> "T | None":
-        """Evaluate and cache the deferred prop value synchronously.
+        """Evaluate and cache the prop value synchronously.
 
         When ``cache`` is provided, stores ``(self, result)`` under ``id(self)`` without
         mutating instance attributes so shared prop objects remain isolated across requests.
+
+        Returns:
+            The rendered prop value.
         """
         if cache is not None:
             prop_id = id(self)
@@ -700,30 +661,80 @@ class DeferredProp(Generic[PropKeyT, T]):
     async def resolve_async(self, *, cache: "dict[int, tuple[Any, Any]] | None" = None) -> None:
         """Pre-evaluate an async callback on the current event loop.
 
-        No-op if already evaluated or if the callback is sync (``render()``
-        handles those inline). When ``cache`` is provided, stores ``(self, result)``
-        under ``id(self)`` without mutating ``_result``/``_evaluated``; otherwise
-        mutates instance state so a subsequent standalone ``render()`` short-circuits.
+        No-op if already evaluated or if the value is not an async callback.
+        When ``cache`` is provided, stores ``(self, result)`` under ``id(self)``
+        without mutating ``_result``/``_evaluated``; otherwise mutates instance
+        state so a subsequent standalone ``render()`` short-circuits.
         """
         if cache is not None:
             prop_id = id(self)
             cached = cache.get(prop_id)
             if cached is not None and cached[0] is self:
                 return
-            if self._value is None or not inspect.iscoroutinefunction(self._value):
+            if not callable(self._value) or not inspect.iscoroutinefunction(self._value):
                 return
             result = cast("T", await self._value())
             cache[prop_id] = (self, result)
             return
         if self._evaluated:
             return
-        if self._value is None or not inspect.iscoroutinefunction(self._value):
+        if not callable(self._value) or not inspect.iscoroutinefunction(self._value):
             return
         self._result = cast("T", await self._value())
         self._evaluated = True
 
 
-class OnceProp(Generic[PropKeyT, T]):
+class DeferredProp(_CachedCallableProp[PropKeyT, T]):
+    """A wrapper for deferred property evaluation."""
+
+    def __init__(
+        self,
+        key: "PropKeyT",
+        value: "Callable[..., T | Coroutine[Any, Any, T] | None] | None" = None,
+        group: str = DEFAULT_DEFERRED_GROUP,
+        is_once: bool = False,
+    ) -> None:
+        super().__init__(key=key, value=value)
+        self._group = group
+        self._is_once = is_once
+
+    @property
+    def group(self) -> str:
+        """The deferred group this prop belongs to.
+
+        Returns:
+            The deferred group name.
+        """
+        return self._group
+
+    @property
+    def is_once(self) -> bool:
+        """Whether this prop should only be resolved once and cached client-side.
+
+        Returns:
+            True if this is a once prop.
+        """
+        return self._is_once
+
+    def once(self) -> "DeferredProp[PropKeyT, T]":
+        """Return a new DeferredProp with once behavior enabled.
+
+        Once props are cached client-side after first resolution.
+        They won't be re-fetched on subsequent visits unless explicitly
+        requested via partial reload.
+
+        Returns:
+            A new DeferredProp with is_once=True.
+
+        Example:
+            ```python
+            defer("stats", lambda: compute_expensive_stats()).once()
+            ```
+        """
+        return DeferredProp[PropKeyT, T](key=self._key, value=self._value, group=self._group, is_once=True)
+
+
+class OnceProp(_CachedCallableProp[PropKeyT, T]):
     """A wrapper for once-only property evaluation (v2.2.20+ feature).
 
     Once props are resolved once and cached client-side. They won't be
@@ -745,74 +756,10 @@ class OnceProp(Generic[PropKeyT, T]):
             key: The prop key.
             value: Either a static value or a callable that returns the value.
         """
-        self._key = key
-        self._value = value
-        self._evaluated = False
-        self._result: "T | None" = None
-
-    @property
-    def key(self) -> "PropKeyT":
-        """Return the prop key."""
-        return self._key
-
-    def render(self, *, cache: "dict[int, tuple[Any, Any]] | None" = None) -> "T | None":
-        """Render the prop value, caching the result.
-
-        When ``cache`` is provided, stores ``(self, result)`` under ``id(self)`` without
-        mutating instance attributes so shared prop objects remain isolated across requests.
-
-        Returns:
-            The rendered value.
-        """
-        if cache is not None:
-            prop_id = id(self)
-            cached = cache.get(prop_id)
-            if cached is not None and cached[0] is self:
-                return cast("T | None", cached[1])
-            if not callable(self._value):
-                result: "T | None" = cast("T", self._value)
-            elif inspect.iscoroutinefunction(self._value):
-                raise RuntimeError(_ASYNC_RENDER_DIRECT_CALL_MSG)
-            else:
-                result = cast("T", self._value())
-            cache[prop_id] = (self, result)
-            return result
-        if self._evaluated:
-            return self._result
-        if not callable(self._value):
-            self._result = cast("T", self._value)
-            self._evaluated = True
-            return self._result
-        if inspect.iscoroutinefunction(self._value):
-            raise RuntimeError(_ASYNC_RENDER_DIRECT_CALL_MSG)
-        self._result = cast("T", self._value())
-        self._evaluated = True
-        return self._result
-
-    async def resolve_async(self, *, cache: "dict[int, tuple[Any, Any]] | None" = None) -> None:
-        """Pre-evaluate an async callback on the current event loop.
-
-        No-op if already evaluated or if the value is not an async callback.
-        """
-        if cache is not None:
-            prop_id = id(self)
-            cached = cache.get(prop_id)
-            if cached is not None and cached[0] is self:
-                return
-            if not callable(self._value) or not inspect.iscoroutinefunction(self._value):
-                return
-            result = cast("T", await self._value())
-            cache[prop_id] = (self, result)
-            return
-        if self._evaluated:
-            return
-        if not callable(self._value) or not inspect.iscoroutinefunction(self._value):
-            return
-        self._result = cast("T", await self._value())
-        self._evaluated = True
+        super().__init__(key=key, value=value)
 
 
-class OptionalProp(Generic[PropKeyT, T]):
+class OptionalProp(_CachedCallableProp[PropKeyT, T]):
     """A wrapper for optional property evaluation (v2 feature).
 
     Optional props are NEVER included in initial page loads or standard
@@ -833,64 +780,7 @@ class OptionalProp(Generic[PropKeyT, T]):
             key: The prop key.
             callback: A callable that returns the value when requested.
         """
-        self._key = key
-        self._callback = callback
-        self._evaluated = False
-        self._result: "T | None" = None
-
-    @property
-    def key(self) -> "PropKeyT":
-        """Return the prop key."""
-        return self._key
-
-    def render(self, *, cache: "dict[int, tuple[Any, Any]] | None" = None) -> "T | None":
-        """Render the prop value, caching the result.
-
-        When ``cache`` is provided, stores ``(self, result)`` under ``id(self)`` without
-        mutating instance attributes so shared prop objects remain isolated across requests.
-
-        Returns:
-            The rendered value.
-        """
-        if cache is not None:
-            prop_id = id(self)
-            cached = cache.get(prop_id)
-            if cached is not None and cached[0] is self:
-                return cast("T | None", cached[1])
-            if inspect.iscoroutinefunction(self._callback):
-                raise RuntimeError(_ASYNC_RENDER_DIRECT_CALL_MSG)
-            result = cast("T", self._callback())
-            cache[prop_id] = (self, result)
-            return result
-        if self._evaluated:
-            return self._result
-        if inspect.iscoroutinefunction(self._callback):
-            raise RuntimeError(_ASYNC_RENDER_DIRECT_CALL_MSG)
-        self._result = cast("T", self._callback())
-        self._evaluated = True
-        return self._result
-
-    async def resolve_async(self, *, cache: "dict[int, tuple[Any, Any]] | None" = None) -> None:
-        """Pre-evaluate an async callback on the current event loop.
-
-        No-op if already evaluated or if the callback is sync.
-        """
-        if cache is not None:
-            prop_id = id(self)
-            cached = cache.get(prop_id)
-            if cached is not None and cached[0] is self:
-                return
-            if not inspect.iscoroutinefunction(self._callback):
-                return
-            result = cast("T", await self._callback())
-            cache[prop_id] = (self, result)
-            return
-        if self._evaluated:
-            return
-        if not inspect.iscoroutinefunction(self._callback):
-            return
-        self._result = cast("T", await self._callback())
-        self._evaluated = True
+        super().__init__(key=key, value=callback)
 
 
 class AlwaysProp(Generic[PropKeyT, T]):
@@ -1209,17 +1099,16 @@ def is_or_contains_special_prop(value: "Any") -> "bool":
     return False
 
 
-def _is_async_special_prop(value: "DeferredProp[Any, Any] | OnceProp[Any, Any] | OptionalProp[Any, Any]") -> bool:
-    if isinstance(value, OptionalProp):
-        return inspect.iscoroutinefunction(value._callback)  # pyright: ignore[reportPrivateUsage]
+def _is_cached_callable_prop(value: "Any") -> "TypeGuard[_CachedCallableProp[Any, Any]]":
+    return isinstance(value, _CachedCallableProp)
+
+
+def _is_async_special_prop(value: "_CachedCallableProp[Any, Any]") -> bool:
     cb = value._value  # pyright: ignore[reportPrivateUsage]
     return callable(cb) and inspect.iscoroutinefunction(cb)
 
 
-def _is_prop_evaluated(
-    value: "DeferredProp[Any, Any] | OnceProp[Any, Any] | OptionalProp[Any, Any]",
-    eval_cache: "dict[int, tuple[Any, Any]] | None",
-) -> bool:
+def _is_prop_evaluated(value: "_CachedCallableProp[Any, Any]", eval_cache: "dict[int, tuple[Any, Any]] | None") -> bool:
     if eval_cache is not None:
         cached = eval_cache.get(id(value))
         return cached is not None and cached[0] is value
@@ -1229,7 +1118,7 @@ def _is_prop_evaluated(
 def _render_special_prop(
     value: "Any", eval_cache: "dict[int, tuple[Any, Any]] | None" = None, *, allow_instance_async_result: bool = False
 ) -> "Any":
-    if is_deferred_prop(value) or is_once_prop(value) or is_optional_prop(value):
+    if _is_cached_callable_prop(value):
         if (
             allow_instance_async_result
             and eval_cache is not None
@@ -1688,16 +1577,8 @@ def has_unresolved_async_props(  # noqa: PLR0911
         value, partial_data, partial_except, except_once_props, key=_key, _partial_data_ancestors=ancestors
     ):
         return False
-    if is_optional_prop(value):
-        return not _is_prop_evaluated(value, _eval_cache) and inspect.iscoroutinefunction(
-            value._callback  # pyright: ignore[reportPrivateUsage]
-        )
-    if is_deferred_prop(value):
-        cb = value._value  # pyright: ignore[reportPrivateUsage]
-        return not _is_prop_evaluated(value, _eval_cache) and cb is not None and inspect.iscoroutinefunction(cb)
-    if is_once_prop(value):
-        cb = value._value  # pyright: ignore[reportPrivateUsage]
-        return not _is_prop_evaluated(value, _eval_cache) and callable(cb) and inspect.iscoroutinefunction(cb)
+    if _is_cached_callable_prop(value):
+        return not _is_prop_evaluated(value, _eval_cache) and _is_async_special_prop(value)
     return False
 
 
@@ -1906,8 +1787,12 @@ def get_shared_props(
     shared_props = {**session_shared_props, **local_shared_props}
 
     try:
-        inertia_plugin = cast("InertiaPlugin", request.app.plugins.get("InertiaPlugin"))
+        inertia_plugin = get_plugin(request.app, InertiaPlugin)
+    except (AttributeError, ImproperlyConfiguredException, KeyError) as exc:
+        logger.debug("Skipping InertiaPlugin shared prop collection: %s", exc)
+        inertia_plugin = None
 
+    if inertia_plugin is not None:
         once_props_entries = _extract_once_prop_entries(shared_props, partial_data, partial_except)
         if inertia_plugin.config.extra_static_page_props:
             once_props_entries.extend(
@@ -1952,12 +1837,9 @@ def get_shared_props(
                 ):
                     props[session_prop] = session.get(session_prop)
 
-    except (AttributeError, ImproperlyConfiguredException, KeyError):
-        pass
-
     props["flash"] = flash
     props["errors"] = {error_bag: errors} if error_bag is not None else errors
-    props["csrf_token"] = value_or_default(ScopeState.from_scope(request.scope).csrf_token, "")
+    props["csrf_token"] = get_csrf_token(request)
     props["_once_props"] = once_props_entries
     return props
 

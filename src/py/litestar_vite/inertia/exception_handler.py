@@ -31,15 +31,15 @@ from litestar.status_codes import (
     HTTP_500_INTERNAL_SERVER_ERROR,
 )
 
+from litestar_vite._compat import get_plugin
 from litestar_vite.inertia.helpers import error, flash
+from litestar_vite.inertia.plugin import InertiaPlugin
 from litestar_vite.inertia.request import InertiaDetails, InertiaRequest
 from litestar_vite.inertia.response import InertiaBack, InertiaRedirect, InertiaResponse
 from litestar_vite.inertia.state import has_redirect_state_transport
 
 if TYPE_CHECKING:
     from litestar.connection.base import AuthT, StateT, UserT
-
-    from litestar_vite.inertia.plugin import InertiaPlugin
 
 
 logger = logging.getLogger("litestar_vite.inertia")
@@ -54,8 +54,8 @@ def exception_to_http_response(request: "Request[UserT, AuthT, StateT]", exc: "E
     header marks an Inertia visit regardless of which handler it reaches:
 
     - For InertiaRequest instances, uses the request's derived flags (route component + headers).
-    - For plain Request instances (such as before routing or when middleware did not run),
-      falls back to checking the ``X-Inertia`` header.
+    - For plain or custom Request subclasses, checks the ``X-Inertia`` header and falls back
+      to ``InertiaDetails(request).route_component`` for initial page loads.
 
     Server errors (status code 500 or above) are logged server-side and masked to
     ``"Internal Server Error"`` whenever ``app.debug`` is ``False``.
@@ -71,7 +71,7 @@ def exception_to_http_response(request: "Request[UserT, AuthT, StateT]", exc: "E
     if isinstance(request, InertiaRequest):
         inertia_enabled = request.inertia_enabled or request.is_inertia or is_inertia_header
     else:
-        inertia_enabled = is_inertia_header
+        inertia_enabled = is_inertia_header or InertiaDetails(request).route_component is not None
 
     if not inertia_enabled:
         is_debug = bool(getattr(request.app, "debug", False))
@@ -111,13 +111,6 @@ def _exception_extra(exc: Exception) -> Any:
     try:
         return exc.extra  # pyright: ignore[reportUnknownMemberType]
     except AttributeError:
-        return None
-
-
-def _get_inertia_plugin(request: "Request[Any, Any, Any]") -> "InertiaPlugin | None":
-    try:
-        return request.app.plugins.get("InertiaPlugin")
-    except KeyError:
         return None
 
 
@@ -232,7 +225,7 @@ def create_inertia_exception_response(request: "Request[UserT, AuthT, StateT]", 
     detail = _exception_detail_for_response(request, exc)
     extras = None if status_code >= HTTP_500_INTERNAL_SERVER_ERROR and not is_debug else _exception_extra(exc)
     content: dict[str, Any] = {"status_code": status_code, "message": detail}
-    inertia_plugin = _get_inertia_plugin(request)
+    inertia_plugin = get_plugin(request.app, InertiaPlugin)
 
     if extras:
         content.update({"extra": extras})

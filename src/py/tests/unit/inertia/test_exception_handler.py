@@ -658,3 +658,29 @@ async def test_plain_request_class_detects_inertia_header(
     else:
         assert "component" not in body
         assert body == {"status_code": 404, "message": "missing api"}
+
+
+async def test_plain_request_class_handles_initial_page_load_errors_via_route_component(
+    inertia_plugin: InertiaPlugin, vite_plugin: VitePlugin, template_config: TemplateConfig[Any]
+) -> None:
+    """Plain Request subclasses keep Inertia error handling on header-less component routes."""
+    inertia_plugin.config.redirect_404 = "/not-found"
+
+    @get("/plain-page", component="PlainPage")
+    async def page_handler() -> dict[str, str]:
+        raise NotFoundException(detail="missing page")
+
+    with create_test_client(
+        route_handlers=[page_handler],
+        debug=False,
+        request_class=Request,
+        plugins=[inertia_plugin, vite_plugin],
+        template_config=template_config,
+        middleware=[ServerSideSessionConfig().middleware],
+        stores={"sessions": MemoryStore()},
+        raise_server_exceptions=False,
+    ) as client:
+        response = client.get("/plain-page", follow_redirects=False)
+
+    assert response.status_code == 307
+    assert response.headers["location"] == "/not-found"

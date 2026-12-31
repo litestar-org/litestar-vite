@@ -20,9 +20,10 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from litestar import Request, get
+from litestar import Request, Response, get, post
 from litestar import di as litestar_di
 from litestar.config.app import AppConfig
+from litestar.exceptions import HTTPException, ValidationException
 from litestar.middleware.session.server_side import ServerSideSessionConfig
 from litestar.plugins import InitPlugin
 from litestar.stores.memory import MemoryStore
@@ -473,6 +474,166 @@ def test_inertia_config_typed_di_resolution_on_litestar_v3(
         response = client.get("/di")
     assert response.status_code == 200
     assert response.json() == {"root_template": "override.html.j2"}
+
+
+def test_inertia_plugin_preserves_user_request_response_and_exception_handlers(inertia_vite_config: ViteConfig) -> None:
+    """InertiaPlugin preserves pre-configured request_class, response_class, exception_handlers, and namespace."""
+
+    class CustomRequest(Request[Any, Any, Any]):
+        pass
+
+    class CustomResponse(Response[Any]):
+        pass
+
+    def custom_http_handler(request: Request[Any, Any, Any], exc: HTTPException) -> Response[Any]:
+        del request
+        return Response(content={"custom": exc.detail}, status_code=exc.status_code)
+
+    custom_cfg = object()
+    assert isinstance(inertia_vite_config.inertia, InertiaConfig)
+    plugin = InertiaPlugin(config=inertia_vite_config.inertia)
+    app_config = AppConfig(
+        request_class=CustomRequest,
+        response_class=CustomResponse,
+        exception_handlers={HTTPException: custom_http_handler},
+        signature_namespace={"InertiaConfig": custom_cfg},
+    )
+
+    plugin.on_app_init(app_config)
+    middleware_count = len(app_config.middleware)
+    plugin.on_app_init(app_config)
+
+    assert app_config.request_class is CustomRequest
+    assert app_config.response_class is CustomResponse
+    assert app_config.exception_handlers[HTTPException] is custom_http_handler
+    assert Exception in app_config.exception_handlers
+    assert app_config.signature_namespace["InertiaConfig"] is custom_cfg
+    assert len(app_config.middleware) == middleware_count
+
+
+def test_inertia_renders_with_custom_non_inertia_request_class(
+    inertia_vite_config: ViteConfig, template_config_inertia: TemplateConfig[Any]
+) -> None:
+    """Custom non-InertiaRequest subclasses render Inertia responses without AttributeError."""
+
+    class PlainCustomRequest(Request[Any, Any, Any]):
+        pass
+
+    @get("/", component="Home")
+    async def handler(request: PlainCustomRequest) -> dict[str, Any]:
+        assert isinstance(request, PlainCustomRequest)
+        return {"greeting": "hello"}
+
+    with create_test_client(
+        route_handlers=[handler],
+        request_class=PlainCustomRequest,
+        plugins=[VitePlugin(config=inertia_vite_config)],
+        template_config=template_config_inertia,
+    ) as client:
+        xhr = client.get("/", headers={InertiaHeaders.ENABLED.value: "true"})
+        html_resp = client.get("/")
+
+    assert xhr.status_code == 200
+    assert xhr.json()["component"] == "Home"
+    assert xhr.json()["props"]["greeting"] == "hello"
+    assert html_resp.status_code == 200
+    assert html_resp.text.startswith("<!DOCTYPE html>")
+
+
+def test_user_supplied_inertia_middleware_still_initializes_plugin(
+    inertia_vite_config: ViteConfig, template_config_inertia: TemplateConfig[Any]
+) -> None:
+    """Passing InertiaMiddleware() explicitly does not short-circuit InertiaPlugin.on_app_init()."""
+
+    @get("/", component="Home")
+    async def handler() -> dict[str, Any]:
+        return {"greeting": "hello"}
+
+    with create_test_client(
+        route_handlers=[handler],
+        middleware=[InertiaMiddleware()],
+        plugins=[VitePlugin(config=inertia_vite_config)],
+        template_config=template_config_inertia,
+    ) as client:
+        xhr = client.get("/", headers={InertiaHeaders.ENABLED.value: "true"})
+        mw_count = sum(1 for mw in client.app.middleware if isinstance(mw, InertiaMiddleware))
+
+    assert xhr.status_code == 200
+    assert xhr.json()["component"] == "Home"
+    assert xhr.json()["props"]["greeting"] == "hello"
+    assert mw_count == 1
+
+
+def test_custom_response_class_keeps_inertia_envelope_for_list_returns(
+    inertia_vite_config: ViteConfig, template_config_inertia: TemplateConfig[Any]
+) -> None:
+    """Non-mapping component handler returns stay wrapped in InertiaResponse when custom response_class is kept."""
+
+    class CustomResponse(Response[Any]):
+        pass
+
+    @get("/items", component="Items")
+    async def handler() -> list[str]:
+        return ["alpha", "beta"]
+
+    with create_test_client(
+        route_handlers=[handler],
+        response_class=CustomResponse,
+        plugins=[VitePlugin(config=inertia_vite_config)],
+        template_config=template_config_inertia,
+    ) as client:
+        xhr = client.get("/items", headers={InertiaHeaders.ENABLED.value: "true"})
+
+    assert xhr.status_code == 200
+    assert xhr.json()["component"] == "Items"
+    assert xhr.json()["props"]["content"] == ["alpha", "beta"]
+
+
+def test_user_exception_handlers_take_precedence_and_precognition_wraps_validation_handler(
+    test_app_path: Path, template_config_inertia: TemplateConfig[Any]
+) -> None:
+    """User exception handlers win at request time while Precognition wraps a user ValidationException handler."""
+
+    def custom_http_handler(request: Request[Any, Any, Any], exc: HTTPException) -> Response[Any]:
+        del request
+        return Response(content={"handled_by": "custom-http", "detail": exc.detail}, status_code=exc.status_code)
+
+    def custom_validation_handler(request: Request[Any, Any, Any], exc: ValidationException) -> Response[Any]:
+        del request, exc
+        return Response(content={"handled_by": "custom-validation"}, status_code=422)
+
+    @get("/boom", component="Home")
+    async def boom() -> dict[str, Any]:
+        raise HTTPException(status_code=418, detail="teapot")
+
+    @post("/validate", component="Home")
+    async def validate_endpoint() -> dict[str, Any]:
+        raise ValidationException(extra=[{"key": "email", "message": "Invalid email"}])
+
+    vite_config = ViteConfig(
+        paths=PathConfig(bundle_dir=test_app_path / "public", resource_dir=test_app_path / "resources"),
+        runtime=RuntimeConfig(dev_mode=True),
+        inertia=InertiaConfig(root_template="index.html.j2", precognition=True),
+    )
+
+    with create_test_client(
+        route_handlers=[boom, validate_endpoint],
+        exception_handlers={HTTPException: custom_http_handler, ValidationException: custom_validation_handler},
+        plugins=[VitePlugin(config=vite_config)],
+        template_config=template_config_inertia,
+        raise_server_exceptions=False,
+    ) as client:
+        http_resp = client.get("/boom", headers={InertiaHeaders.ENABLED.value: "true"})
+        normal_val_resp = client.post("/validate")
+        precog_resp = client.post("/validate", headers={"Precognition": "true"})
+
+    assert http_resp.status_code == 418
+    assert http_resp.json() == {"handled_by": "custom-http", "detail": "teapot"}
+    assert normal_val_resp.status_code == 422
+    assert normal_val_resp.json() == {"handled_by": "custom-validation"}
+    assert precog_resp.status_code == 422
+    assert precog_resp.headers.get("precognition") == "true"
+    assert precog_resp.json()["errors"]["email"] == ["Invalid email"]
 
 
 # Quiet pyright about an unused import -- Iterator is reserved for future params.

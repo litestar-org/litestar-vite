@@ -11,8 +11,9 @@ import msgspec
 from litestar.handlers.http_handlers.base import HTTPRouteHandler
 from litestar.plugins import InitPlugin
 from litestar.response import Response
+from litestar.response.base import ASGIResponse
 
-from litestar_vite._compat import register_typed_provider, set_handler_fn
+from litestar_vite._compat import get_plugin, register_typed_provider, set_handler_fn
 from litestar_vite.config import InertiaConfig
 
 if TYPE_CHECKING:
@@ -82,10 +83,7 @@ class InertiaPlugin(InitPlugin):
 
             from litestar_vite.plugin import VitePlugin
 
-            try:
-                vite_plugin: VitePlugin | None = app.plugins.get(VitePlugin)
-            except KeyError:
-                vite_plugin = None
+            vite_plugin = get_plugin(app, VitePlugin)
             is_dev_mode = vite_plugin.config.is_dev_mode if vite_plugin is not None else False
             if not is_dev_mode:
                 if vite_plugin is not None:
@@ -138,10 +136,10 @@ class InertiaPlugin(InitPlugin):
         from litestar_vite.inertia.request import InertiaRequest
         from litestar_vite.inertia.response import InertiaBack, InertiaResponse
 
-        app_config.signature_namespace["InertiaConfig"] = InertiaConfig
+        app_config.signature_namespace.setdefault("InertiaConfig", InertiaConfig)
         register_typed_provider(app_config, InertiaConfig, self._provide_config)
 
-        if app_config.response_class is InertiaResponse:  # pyright: ignore[reportUnknownMemberType]
+        if any(getattr(hook, "func", None) is _wrap_app_handlers for hook in app_config.on_startup):
             return app_config
 
         exception_handlers: "dict[type[Exception] | int, Any]" = {
@@ -149,17 +147,21 @@ class InertiaPlugin(InitPlugin):
             HTTPException: exception_to_http_response,
         }
 
-        if self.config.precognition:
-            exception_handlers[ValidationException] = create_precognition_exception_handler(
-                fallback_handler=exception_to_http_response
-            )
-
         _register_exception_handlers(exception_handlers=exception_handlers, default_handler=exception_to_http_response)
 
-        app_config.exception_handlers.update(exception_handlers)  # pyright: ignore[reportUnknownMemberType]
-        app_config.request_class = InertiaRequest
-        app_config.response_class = InertiaResponse
-        app_config.middleware.append(InertiaMiddleware())
+        for exc_key, exc_handler in exception_handlers.items():
+            app_config.exception_handlers.setdefault(exc_key, exc_handler)  # pyright: ignore[reportUnknownMemberType]
+        if self.config.precognition:
+            existing_validation_handler: Any = app_config.exception_handlers.get(ValidationException)  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+            app_config.exception_handlers[ValidationException] = create_precognition_exception_handler(  # pyright: ignore[reportUnknownMemberType]
+                fallback_handler=existing_validation_handler or exception_to_http_response
+            )
+        if app_config.request_class is None:  # pyright: ignore[reportUnknownMemberType]
+            app_config.request_class = InertiaRequest
+        if app_config.response_class is None:  # pyright: ignore[reportUnknownMemberType]
+            app_config.response_class = InertiaResponse
+        if not any(isinstance(mw, InertiaMiddleware) for mw in app_config.middleware):
+            app_config.middleware.append(InertiaMiddleware())
         app_config.signature_types.extend([InertiaRequest, InertiaResponse, InertiaBack, StaticProp, DeferredProp])
         app_config.type_encoders = {
             StaticProp: lambda val: val.render(),
@@ -178,16 +180,6 @@ class InertiaPlugin(InitPlugin):
         )
 
         return app_config
-
-
-def _request_from_context(kwargs: "dict[str, Any]") -> "Request[Any, Any, Any] | None":
-    from litestar_vite.inertia.middleware import get_current_inertia_request
-
-    request = kwargs.get("request")
-    if request is not None:
-        return cast("Request[Any, Any, Any]", request)
-
-    return get_current_inertia_request()
 
 
 def _as_inertia_prop_mapping(data: "Any") -> "Mapping[str, Any] | None":
@@ -225,16 +217,15 @@ async def _resolve_inertia_response_data(data: "Any", request: "Request[Any, Any
     if isinstance(data, InertiaResponse):
         await data.resolve_async_props(request)
         return cast("InertiaResponse[Any]", data)
-    if isinstance(data, Response):
-        return cast("Response[Any]", data)
+    if isinstance(data, (Response, ASGIResponse)):
+        return cast("Response[Any] | ASGIResponse", data)
 
     content: "Any"
     if data is None or isinstance(data, Mapping) or is_pagination_container(data):
         content = cast("Any", data)
     else:
-        content = _as_inertia_prop_mapping(data)
-        if content is None:
-            return data
+        mapped = _as_inertia_prop_mapping(data)
+        content = mapped if mapped is not None else data
 
     response: InertiaResponse[Any] = InertiaResponse(content=content)
     response._defer_status_to_handler = True  # pyright: ignore[reportPrivateUsage]
@@ -257,15 +248,17 @@ def _wrap_handler_fn(handler: "HTTPRouteHandler") -> None:
     if getattr(handler.fn, "_inertia_wrapped", False):
         return
 
+    from litestar_vite.inertia.middleware import find_request_in_args
+
     original = handler.fn
 
     @functools.wraps(original)  # pyright: ignore[reportUnknownArgumentType]
-    async def wrapped(**kwargs: "Any") -> "Any":
-        result = original(**kwargs)
+    async def wrapped(*args: "Any", **kwargs: "Any") -> "Any":
+        result = original(*args, **kwargs)
         if inspect.isawaitable(result):
             result = await result
 
-        request = _request_from_context(kwargs)
+        request = find_request_in_args(args, kwargs)
         if request is None:
             return result
 

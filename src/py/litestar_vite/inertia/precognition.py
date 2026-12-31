@@ -20,6 +20,8 @@ Note on Rate Limiting:
     - Implementing custom rate limiting that checks for Precognition header
 """
 
+import asyncio
+import inspect
 import re
 from enum import Enum
 from functools import wraps
@@ -30,6 +32,7 @@ from litestar.exceptions import ValidationException
 from litestar.status_codes import HTTP_204_NO_CONTENT, HTTP_422_UNPROCESSABLE_ENTITY
 
 from litestar_vite.inertia._utils import InertiaHeaders
+from litestar_vite.inertia.middleware import find_request_in_args
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -224,12 +227,10 @@ def precognition(fn: "Callable[..., Any]") -> "Callable[..., Any]":
         - This decorator handles the success case (prevents handler execution)
         - The decorator checks for Precognition header AFTER DTO validation
     """
-    import asyncio
-    import inspect
 
     @wraps(fn)
     def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
-        request = _find_request(args, kwargs)  # pyright: ignore[reportUnknownVariableType]
+        request = find_request_in_args(args, kwargs)
 
         if request is not None:
             precognition_header = request.headers.get(InertiaHeaders.PRECOGNITION.value.lower())
@@ -240,7 +241,7 @@ def precognition(fn: "Callable[..., Any]") -> "Callable[..., Any]":
 
     @wraps(fn)
     async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
-        request = _find_request(args, kwargs)  # pyright: ignore[reportUnknownVariableType]
+        request = find_request_in_args(args, kwargs)
 
         if request is not None:
             precognition_header = request.headers.get(InertiaHeaders.PRECOGNITION.value.lower())
@@ -255,29 +256,3 @@ def precognition(fn: "Callable[..., Any]") -> "Callable[..., Any]":
     if inspect.iscoroutinefunction(fn):
         return async_wrapper
     return sync_wrapper
-
-
-def _find_request(args: tuple[Any, ...], kwargs: "dict[str, Any]") -> "Request[Any, Any, Any] | None":  # pyright: ignore[reportUnknownParameterType]
-    """Find Request object in function arguments.
-
-    Args:
-        args: Positional arguments to the handler.
-        kwargs: Keyword arguments to the handler.
-
-    Returns:
-        The Request object if found, otherwise None.
-    """
-    from litestar import Request
-
-    from litestar_vite.inertia.middleware import get_current_inertia_request
-
-    if "request" in kwargs:
-        req = kwargs["request"]
-        if isinstance(req, Request):  # pyright: ignore[reportUnknownVariableType]
-            return req  # pyright: ignore[reportUnknownVariableType]
-
-    for arg in args:
-        if isinstance(arg, Request):  # pyright: ignore[reportUnknownVariableType]
-            return arg  # pyright: ignore[reportUnknownVariableType]
-
-    return get_current_inertia_request()

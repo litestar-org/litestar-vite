@@ -22,11 +22,14 @@ from litestar.template.config import TemplateConfig
 from litestar.testing import RequestFactory, create_test_client  # pyright: ignore[reportUnknownVariableType]
 from litestar.utils.scope.state import ScopeState
 
-from litestar_vite.config import InertiaConfig, RuntimeConfig, ViteConfig
+from litestar_vite.config import InertiaConfig, PathConfig, RuntimeConfig, ViteConfig
+from litestar_vite.handler import AppHandler
 from litestar_vite.inertia import InertiaHeaders, InertiaPlugin
 from litestar_vite.inertia.helpers import (
     DeferredProp,
     MergeProp,
+    OnceProp,
+    OptionalProp,
     StaticProp,
     clear_history,
     defer,
@@ -3874,3 +3877,102 @@ def test_inertia_response_resolve_type_encoders_uses_compat_on_v3(monkeypatch: p
     assert not caught
     assert encoders[int] is route_encoder
     assert encoders[str] is response_encoder
+
+
+def test_dev_mode_spa_inertia_request_prefetches_html_without_get_html_sync(tmp_path: Path) -> None:
+    """Dev-mode SPA Inertia requests pre-fetch HTML asynchronously without invoking get_html_sync."""
+    index_html = tmp_path / "index.html"
+    index_html.write_text('<!DOCTYPE html><html><head></head><body><div id="app"></div></body></html>')
+    config = ViteConfig(
+        mode="hybrid",
+        dev_mode=True,
+        inertia=True,
+        paths=PathConfig(root=tmp_path, resource_dir=tmp_path, bundle_dir=tmp_path / "public"),
+        runtime=RuntimeConfig(dev_mode=True, start_dev_server=False, set_static_folders=False),
+    )
+
+    @get("/wrapped", component="WrappedPage")
+    async def wrapped_route() -> dict[str, str]:
+        return {"source": "wrapped"}
+
+    @get("/direct", component="DirectPage")
+    async def direct_route() -> InertiaResponse[dict[str, str]]:
+        return InertiaResponse({"source": "direct"}, component="DirectPage")
+
+    def _forbid_sync(*_args: Any, **_kwargs: Any) -> str:
+        msg = "get_html_sync must not be called on async dev-mode SPA requests"
+        raise AssertionError(msg)
+
+    with (
+        patch.object(AppHandler, "get_html_sync", side_effect=_forbid_sync),
+        patch.object(
+            AppHandler,
+            "_transform_html_with_vite",
+            AsyncMock(return_value='<!DOCTYPE html><html><head></head><body><div id="app"></div></body></html>'),
+        ),
+        create_test_client(route_handlers=[wrapped_route, direct_route], plugins=[VitePlugin(config=config)]) as client,
+    ):
+        wrapped_resp = client.get("/wrapped")
+        direct_resp = client.get("/direct")
+
+        direct_handler = next(
+            handler_obj
+            for route in client.app.routes
+            if route.path == "/direct"
+            for handler_obj in getattr(route, "route_handlers", ())
+        )
+        req = RequestFactory(app=client.app).get("/direct", route_handler=direct_handler)
+        unwrapped_asgi = InertiaResponse({"source": "unwrapped"}, component="UnwrappedPage").to_asgi_response(
+            app=None, request=req
+        )
+        events: list[dict[str, Any]] = []
+
+        async def _capture_send(event: Any) -> None:
+            events.append(event)
+
+        async def _empty_receive() -> Any:
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        asyncio.run(unwrapped_asgi(req.scope, _empty_receive, _capture_send))
+
+    assert wrapped_resp.status_code == 200
+    assert "WrappedPage" in wrapped_resp.text
+    assert direct_resp.status_code == 200
+    assert "DirectPage" in direct_resp.text
+    unwrapped_body = b"".join(event.get("body", b"") for event in events if event.get("type") == "http.response.body")
+    assert b"UnwrappedPage" in unwrapped_body
+
+
+@pytest.mark.anyio
+async def test_cached_callable_props_preserve_public_types_and_cache_isolation() -> None:
+    """DeferredProp, OnceProp, and OptionalProp preserve public contracts and request-isolated caching."""
+    calls = 0
+
+    def counter() -> int:
+        nonlocal calls
+        calls += 1
+        return calls
+
+    deferred = defer("stats", counter, group="metrics")
+    deferred_once = deferred.once()
+    once_prop: OnceProp[str, int] = OnceProp("config", counter)
+    static_once = once("static", "v1")
+    opt_prop = optional("details", counter)
+
+    assert isinstance(deferred, DeferredProp)
+    assert deferred.group == "metrics"
+    assert deferred.is_once is False
+    assert deferred_once.is_once is True
+    assert isinstance(once_prop, OnceProp)
+    assert static_once.render() == "v1"
+    assert isinstance(opt_prop, OptionalProp)
+
+    req_cache_a: dict[int, tuple[Any, Any]] = {}
+    req_cache_b: dict[int, tuple[Any, Any]] = {}
+    assert once_prop.render(cache=req_cache_a) == 1
+    assert once_prop.render(cache=req_cache_a) == 1
+    assert once_prop.render(cache=req_cache_b) == 2
+    assert opt_prop.render(cache=req_cache_a) == 3
+    assert opt_prop.render(cache=req_cache_a) == 3
+    assert deferred.render() == 4
+    assert deferred.render() == 4

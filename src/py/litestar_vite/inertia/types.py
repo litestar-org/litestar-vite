@@ -110,22 +110,13 @@ def to_inertia_dict(obj: Any, required_fields: "set[str] | None" = None) -> dict
     return result
 
 
-def _str_list_factory() -> list[str]:
-    """Factory function for empty string list (typed for pyright).
-
-    Returns:
-        An empty list.
-    """
-    return []
-
-
 @dataclass
 class DeferredPropsConfig:
     """Configuration for Inertia v2 deferred prop groups."""
 
     group: str = "default"
     """Group name used to batch deferred prop requests after initial render."""
-    props: list[str] = field(default_factory=_str_list_factory)
+    props: list[str] = field(default_factory=list[str])
     """List of prop keys belonging to this deferred group."""
 
 
