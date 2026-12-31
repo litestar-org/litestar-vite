@@ -17,8 +17,10 @@ from litestar_vite.inertia.request import build_partial_ancestors
 from litestar_vite.inertia.state import (
     consume_errors,
     consume_flash,
+    consume_redirect_cookie_props,
     consume_shared,
     get_prop_eval_cache,
+    peek_redirect_cookie_shared,
     peek_transient_state,
     persist_transient_state_for_redirect,
     stage_clear_history,
@@ -1655,37 +1657,59 @@ async def resolve_async_props(
 
 
 def get_raw_shared_props(request: "ASGIConnection[Any, Any, Any, Any]") -> "Mapping[str, Any]":
-    """Return the unrendered shared props stored on the request session.
+    """Return the unrendered shared props staged in session, redirect cookie, or scope state.
 
     ``get_shared_props()`` consumes and renders ``_shared``. Callers that need
     deferred metadata or async pre-resolution must inspect the raw mapping
     before that happens.
     """
+    shared_props: Any = {}
     try:
-        shared_props = request.session.get("_shared", {})
+        session = request.session
+        if "_shared" in session:
+            shared_props = session.get("_shared", {})
     except (AttributeError, ImproperlyConfiguredException):
         shared_props = {}
     session_shared: Mapping[str, Any] = (
         cast("Mapping[str, Any]", shared_props) if isinstance(shared_props, Mapping) else {}
     )
+    cookie_shared = peek_redirect_cookie_shared(request)
     state = peek_transient_state(request)
-    return {**session_shared, **(state.shared if state is not None else {})}
+    return {**session_shared, **cookie_shared, **(state.shared if state is not None else {})}
 
 
 def _consume_session_handoff_state(
     request: "ASGIConnection[Any, Any, Any, Any]",
 ) -> "tuple[dict[str, Any] | None, Mapping[str, Any], dict[str, Any], list[dict[str, Any]]]":
+    session: dict[str, Any] | None = None
+    raw_shared: Any = {}
+    raw_errors: Any = {}
+    raw_messages: Any = []
     try:
         session = request.session
-        raw_shared: Any = session.pop("_shared", {})
-        raw_errors: Any = session.pop("_errors", {})
-        raw_messages: Any = session.pop("_messages", [])
+        if "_shared" in session:
+            raw_shared = session.pop("_shared")
+        if "_errors" in session:
+            raw_errors = session.pop("_errors")
+        if "_messages" in session:
+            raw_messages = session.pop("_messages")
     except (AttributeError, ImproperlyConfiguredException):
-        return None, {}, {}, []
+        session = None
 
-    shared: Mapping[str, Any] = cast("Mapping[str, Any]", raw_shared) if isinstance(raw_shared, Mapping) else {}
-    errors = dict(cast("Mapping[str, Any]", raw_errors)) if isinstance(raw_errors, Mapping) else {}
-    messages = cast("list[dict[str, Any]]", raw_messages) if isinstance(raw_messages, list) else []
+    shared: dict[str, Any] = dict(cast("Mapping[str, Any]", raw_shared)) if isinstance(raw_shared, Mapping) else {}
+    errors: dict[str, Any] = dict(cast("Mapping[str, Any]", raw_errors)) if isinstance(raw_errors, Mapping) else {}
+    messages: list[dict[str, Any]] = (
+        list(cast("list[dict[str, Any]]", raw_messages)) if isinstance(raw_messages, list) else []
+    )
+
+    cookie_shared, cookie_errors, cookie_messages = consume_redirect_cookie_props(request)
+    if cookie_shared:
+        shared.update(cookie_shared)
+    if cookie_errors:
+        errors.update(cookie_errors)
+    if cookie_messages:
+        messages.extend(cookie_messages)
+
     return session, shared, errors, messages
 
 

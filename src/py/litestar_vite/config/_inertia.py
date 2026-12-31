@@ -105,6 +105,8 @@ class InertiaConfig:
     """Embed initial page JSON in `<script type="application/json" data-page="app">` instead of an HTML-escaped `data-page` attribute."""
     precognition: bool = False
     """Register the Laravel Precognition validation exception handler for `Precognition: true` requests."""
+    redirect_cookie_secret: str | bytes | None = field(default=None, repr=False)
+    """Optional secret enabling a signed, short-lived HttpOnly cookie for cross-redirect flash, errors, shared props, and clear-history state without a session store."""
 
     def __post_init__(self) -> None:
         """Normalize optional sub-configs and validate static page props.
@@ -114,9 +116,19 @@ class InertiaConfig:
         the configuration and Inertia runtime modules.
 
         Raises:
-            ValueError: If ``extra_static_page_props`` contains a special or merge
+            ValueError: If ``redirect_cookie_secret`` is empty or if
+                ``extra_static_page_props`` contains a special or merge
                 Inertia prop wrapper at the top level or inside nested containers.
         """
+        if self.redirect_cookie_secret is not None:
+            secret_bytes = (
+                self.redirect_cookie_secret.encode("utf-8")
+                if isinstance(self.redirect_cookie_secret, str)
+                else self.redirect_cookie_secret
+            )
+            if not secret_bytes:
+                msg = "InertiaConfig.redirect_cookie_secret must not be empty."
+                raise ValueError(msg)
         if self.ssr is True:
             self.ssr = InertiaSSRConfig()
         elif self.ssr is False:

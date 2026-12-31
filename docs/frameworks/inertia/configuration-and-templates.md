@@ -7,14 +7,14 @@ Setting `ViteConfig(mode="hybrid")` (or `mode="inertia"`) enables Inertia suppor
 ## Inertia Configuration
 
 ```python title="app.py"
+import os
+
 from litestar import Litestar
-from litestar.middleware.session.server_side import ServerSideSessionConfig
 from litestar_vite import InertiaConfig, InertiaSSRConfig, TypeGenConfig, ViteConfig, VitePlugin
 from litestar_vite.config import InertiaTypeGenConfig, SPAConfig
 
 app = Litestar(
     route_handlers=[],
-    middleware=[ServerSideSessionConfig().middleware],
     plugins=[
         VitePlugin(
             config=ViteConfig(
@@ -22,6 +22,7 @@ app = Litestar(
                 spa=SPAConfig(app_selector="#app"),
                 inertia=InertiaConfig(
                     root_template="index.html.j2",
+                    redirect_cookie_secret=os.environ.get("INERTIA_SECRET", "change-me-in-production"),
                     redirect_unauthorized_to="/login",
                     redirect_404="/404",
                     encrypt_history=False,
@@ -40,6 +41,13 @@ app = Litestar(
 )
 ```
 
+!!! tip "Choosing a redirect handoff transport"
+    Same-request `flash()`, `error()`, `share()`, and `clear_history()` use request `scope["state"]` with no extra configuration. For Post/Redirect/Get handoffs across `InertiaRedirect` and `InertiaBack`:
+
+    - Set `InertiaConfig(redirect_cookie_secret=...)` for a signed 60-second `HttpOnly` cookie with no session middleware, no server-side store, and no `cryptography` dependency. When set, Inertia writes redirect handoffs to this cookie instead of `request.session`.
+    - Or configure Litestar's `CookieBackendConfig` (encrypted cookie session, no server-side store) if your app already uses Litestar sessions.
+    - `ServerSideSessionConfig` (store-backed sessions) is optional and still works automatically when `redirect_cookie_secret` is omitted.
+
 ### Key Configuration Options
 
 | Option | Default | Description |
@@ -52,6 +60,7 @@ app = Litestar(
 | `precognition` | `False` | Register the Laravel Precognition validation exception handler (422 / 204). |
 | `redirect_unauthorized_to` | `None` | Automatically redirect unauthenticated (401) Inertia requests to this path. |
 | `redirect_404` | `None` | Automatically redirect 404 Not Found Inertia requests to this path. |
+| `redirect_cookie_secret` | `None` | Secret enabling a signed, 60-second `HttpOnly; SameSite=Lax` cookie for cross-redirect flash, errors, shared props, and `clear_history` without a session store. Overrides session writes when set. |
 | `extra_static_page_props` | `{}` | Static key-value dictionary merged into every Inertia response's `props`. |
 | `extra_session_page_props` | `set()` | Session keys automatically read from `request.session` and merged into `props`. |
 | `shared_page_prop_types` | `{}` | Mapping of shared prop keys to Python types (`{"auth": AuthProp}`) for `page-props.ts` codegen. |

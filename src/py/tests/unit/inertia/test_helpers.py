@@ -1,19 +1,24 @@
 """Tests for Inertia helper functions (scroll_props, clear_history, should_render)."""
 
+import hashlib
+import time
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
-from litestar import Request, get
-from litestar.exceptions import ImproperlyConfiguredException
+from litestar import Request, get, post
+from litestar.exceptions import ImproperlyConfiguredException, NotAuthorizedException, ValidationException
 from litestar.middleware.session.server_side import ServerSideSessionConfig
 from litestar.stores.memory import MemoryStore
 from litestar.template.config import TemplateConfig
 from litestar.testing import create_test_client
 
+from litestar_vite.config import InertiaConfig
 from litestar_vite.inertia import InertiaHeaders, InertiaPlugin
-from litestar_vite.inertia.helpers import clear_history, lazy, scroll_props, should_render
-from litestar_vite.inertia.response import InertiaResponse
+from litestar_vite.inertia import state as inertia_state
+from litestar_vite.inertia.helpers import clear_history, error, flash, lazy, scroll_props, share, should_render
+from litestar_vite.inertia.response import InertiaRedirect, InertiaResponse
+from litestar_vite.inertia.state import _REDIRECT_COOKIE_DOMAIN_PREFIX, _REDIRECT_COOKIE_NAME, _encode_redirect_cookie
 from litestar_vite.plugin import VitePlugin
 
 
@@ -1966,3 +1971,294 @@ def test_deferred_prop_type_encoder_does_not_mutate_shared_instance(
         assert resp1.json() == {"metric": 1}
         assert resp2.json() == {"metric": 2}
         assert shared_prop._evaluated is False
+
+
+def test_redirect_cookie_persists_state_without_session_middleware(
+    vite_plugin: VitePlugin, template_config: TemplateConfig
+) -> None:
+    """redirect_cookie_secret persists flash, errors, shared props, and clear_history across redirects with no session."""
+
+    @post("/items", component="Items")
+    async def create_item(request: Request[Any, Any, Any]) -> InertiaRedirect:
+        flash(request, "Item saved", category="success")
+        error(request, "name", "Already exists")
+        share(request, "notice", "updated")
+        clear_history(request)
+        return InertiaRedirect(request, redirect_to="/items")
+
+    @get("/items", component="Items")
+    async def list_items() -> dict[str, Any]:
+        return {"items": ["a"]}
+
+    plugin = InertiaPlugin(config=InertiaConfig(root_template="index.html.j2", redirect_cookie_secret="test-secret"))
+
+    with create_test_client(
+        route_handlers=[create_item, list_items], plugins=[plugin, vite_plugin], template_config=template_config
+    ) as client:
+        redirect_resp = client.post("/items", headers={InertiaHeaders.ENABLED.value: "true"}, follow_redirects=False)
+        assert redirect_resp.status_code == 303
+        set_cookie_header = redirect_resp.headers.get("set-cookie", "")
+        assert f"{_REDIRECT_COOKIE_NAME}=" in set_cookie_header
+        assert "HttpOnly" in set_cookie_header
+        assert "SameSite=lax" in set_cookie_header
+
+        page_resp = client.get("/items", headers={InertiaHeaders.ENABLED.value: "true"})
+        assert page_resp.status_code == 200
+        body = page_resp.json()
+        assert body["flash"] == {"success": ["Item saved"]}
+        assert body["props"]["errors"] == {"name": "Already exists"}
+        assert body["props"]["notice"] == "updated"
+        assert body["clearHistory"] is True
+        assert "Max-Age=0" in page_resp.headers.get("set-cookie", "")
+
+        second_resp = client.get("/items", headers={InertiaHeaders.ENABLED.value: "true"})
+        assert second_resp.status_code == 200
+        second_body = second_resp.json()
+        assert not second_body.get("flash")
+        assert second_body["props"]["errors"] == {}
+        assert "notice" not in second_body["props"]
+        assert "clearHistory" not in second_body
+
+
+def test_redirect_cookie_not_cleared_by_concurrent_non_inertia_request(
+    vite_plugin: VitePlugin, template_config: TemplateConfig
+) -> None:
+    """Non-Inertia API routes leave the redirect cookie intact for the follow-up Inertia page load."""
+
+    @post("/save", component="Home")
+    async def save(request: Request[Any, Any, Any]) -> InertiaRedirect:
+        flash(request, "Saved", category="success")
+        return InertiaRedirect(request, redirect_to="/home")
+
+    @get("/api/ping")
+    async def ping() -> dict[str, bool]:
+        return {"ok": True}
+
+    @get("/home", component="Home")
+    async def home() -> dict[str, Any]:
+        return {"ok": True}
+
+    plugin = InertiaPlugin(config=InertiaConfig(root_template="index.html.j2", redirect_cookie_secret="test-secret"))
+
+    with create_test_client(
+        route_handlers=[save, ping, home], plugins=[plugin, vite_plugin], template_config=template_config
+    ) as client:
+        client.post("/save", follow_redirects=False)
+        ping_resp = client.get("/api/ping")
+        assert ping_resp.status_code == 200
+        assert _REDIRECT_COOKIE_NAME not in ping_resp.headers.get("set-cookie", "")
+
+        home_resp = client.get("/home", headers={InertiaHeaders.ENABLED.value: "true"})
+        assert home_resp.status_code == 200
+        assert home_resp.json()["flash"] == {"success": ["Saved"]}
+        assert "Max-Age=0" in home_resp.headers.get("set-cookie", "")
+
+
+def test_redirect_cookie_survives_chained_redirects(vite_plugin: VitePlugin, template_config: TemplateConfig) -> None:
+    """Chained Inertia redirects merge and preserve earlier flash messages until the final Inertia page."""
+
+    @post("/step1", component="Final")
+    async def step1(request: Request[Any, Any, Any]) -> InertiaRedirect:
+        flash(request, "Step 1", category="info")
+        return InertiaRedirect(request, redirect_to="/step2")
+
+    @get("/step2", component="Final")
+    async def step2(request: Request[Any, Any, Any]) -> InertiaRedirect:
+        flash(request, "Step 2", category="success")
+        return InertiaRedirect(request, redirect_to="/final")
+
+    @get("/final", component="Final")
+    async def final() -> dict[str, Any]:
+        return {"done": True}
+
+    plugin = InertiaPlugin(config=InertiaConfig(root_template="index.html.j2", redirect_cookie_secret="test-secret"))
+
+    with create_test_client(
+        route_handlers=[step1, step2, final], plugins=[plugin, vite_plugin], template_config=template_config
+    ) as client:
+        resp = client.post("/step1", headers={InertiaHeaders.ENABLED.value: "true"}, follow_redirects=True)
+        assert resp.status_code == 200
+        assert resp.json()["flash"] == {"info": ["Step 1"], "success": ["Step 2"]}
+
+
+def test_redirect_cookie_overrides_session_writes_and_reads_flash_plugin_messages(
+    vite_plugin: VitePlugin, template_config: TemplateConfig
+) -> None:
+    """When both session middleware and redirect_cookie_secret exist, redirects write to the cookie and still read session _messages."""
+    seen_session_keys: list[set[str]] = []
+
+    @post("/save", component="Home")
+    async def save(request: Request[Any, Any, Any]) -> InertiaRedirect:
+        request.session["user_id"] = "u-1"
+        flash(request, "From cookie", category="success")
+        resp = InertiaRedirect(request, redirect_to="/home")
+        seen_session_keys.append(set(request.session.keys()))
+        return resp
+
+    @get("/home", component="Home")
+    async def home(request: Request[Any, Any, Any]) -> dict[str, Any]:
+        request.session["_messages"] = [{"category": "info", "message": "From session"}]
+        return {"ok": True}
+
+    plugin = InertiaPlugin(config=InertiaConfig(root_template="index.html.j2", redirect_cookie_secret="test-secret"))
+
+    with create_test_client(
+        route_handlers=[save, home],
+        plugins=[plugin, vite_plugin],
+        template_config=template_config,
+        middleware=[ServerSideSessionConfig().middleware],
+        stores={"sessions": MemoryStore()},
+    ) as client:
+        resp = client.post("/save", headers={InertiaHeaders.ENABLED.value: "true"}, follow_redirects=True)
+        assert resp.status_code == 200
+        assert seen_session_keys == [{"user_id"}]
+        assert resp.json()["flash"] == {"info": ["From session"], "success": ["From cookie"]}
+
+
+def test_redirect_cookie_handles_exception_redirects_without_session(
+    vite_plugin: VitePlugin, template_config: TemplateConfig
+) -> None:
+    """Validation and unauthorized exception redirects persist errors and flash via signed cookie without session middleware."""
+
+    @get("/form", component="Form")
+    async def form_page() -> dict[str, Any]:
+        return {}
+
+    @post("/form", component="Form")
+    async def submit_form() -> dict[str, Any]:
+        raise ValidationException(extra=[{"key": "email", "message": "Invalid email"}])
+
+    @get("/secret", component="Secret")
+    async def secret_page() -> dict[str, Any]:
+        raise NotAuthorizedException(detail="Login required")
+
+    @get("/login", component="Login")
+    async def login_page() -> dict[str, Any]:
+        return {}
+
+    plugin = InertiaPlugin(
+        config=InertiaConfig(
+            root_template="index.html.j2", redirect_unauthorized_to="/login", redirect_cookie_secret="test-secret"
+        )
+    )
+
+    with create_test_client(
+        route_handlers=[form_page, submit_form, secret_page, login_page],
+        plugins=[plugin, vite_plugin],
+        template_config=template_config,
+        raise_server_exceptions=False,
+    ) as client:
+        val_resp = client.post(
+            "/form", headers={InertiaHeaders.ENABLED.value: "true", "Referer": "/form"}, follow_redirects=True
+        )
+        assert val_resp.status_code == 200
+        assert val_resp.json()["props"]["errors"] == {"root.email": "Invalid email"}
+        assert "error" in val_resp.json()["flash"]
+
+        unauth_redirect = client.get("/secret", follow_redirects=False)
+        assert unauth_redirect.status_code == 307
+        assert unauth_redirect.headers["location"] == "/login"
+        assert "?" not in unauth_redirect.headers["location"]
+
+        login_resp = client.get("/login", headers={InertiaHeaders.ENABLED.value: "true"})
+        assert login_resp.status_code == 200
+        assert login_resp.json()["flash"] == {"error": ["Login required"]}
+
+
+@pytest.mark.parametrize("bad_case", ["tampered", "malformed", "wrong_secret", "expired"])
+def test_redirect_cookie_rejects_and_clears_invalid_or_expired_cookies(
+    vite_plugin: VitePlugin, template_config: TemplateConfig, bad_case: str
+) -> None:
+    """Tampered, malformed, wrong-secret, or expired redirect cookies are ignored and cleared."""
+    secret = "good-secret"
+    key = hashlib.sha256(_REDIRECT_COOKIE_DOMAIN_PREFIX + secret.encode("utf-8")).digest()
+    wrong_key = hashlib.sha256(_REDIRECT_COOKIE_DOMAIN_PREFIX + b"wrong-secret").digest()
+
+    if bad_case == "tampered":
+        valid = _encode_redirect_cookie({"ts": int(time.time()), "m": [{"category": "info", "message": "hi"}]}, key)
+        body_part, sig_part = valid.split(".")
+        bad_value = f"{body_part}.{'A' if sig_part[0] != 'A' else 'B'}{sig_part[1:]}"
+    elif bad_case == "malformed":
+        bad_value = "not-a-valid-cookie"
+    elif bad_case == "wrong_secret":
+        bad_value = _encode_redirect_cookie(
+            {"ts": int(time.time()), "m": [{"category": "info", "message": "hi"}]}, wrong_key
+        )
+    else:
+        bad_value = _encode_redirect_cookie(
+            {"ts": int(time.time()) - 120, "m": [{"category": "info", "message": "old"}]}, key
+        )
+
+    @get("/home", component="Home")
+    async def home() -> dict[str, Any]:
+        return {"ok": True}
+
+    plugin = InertiaPlugin(config=InertiaConfig(root_template="index.html.j2", redirect_cookie_secret=secret))
+
+    with create_test_client(
+        route_handlers=[home], plugins=[plugin, vite_plugin], template_config=template_config
+    ) as client:
+        client.cookies.set(_REDIRECT_COOKIE_NAME, bad_value)
+        resp = client.get("/home", headers={InertiaHeaders.ENABLED.value: "true"})
+        assert resp.status_code == 200
+        assert not resp.json().get("flash")
+        assert "Max-Age=0" in resp.headers.get("set-cookie", "")
+
+
+def test_redirect_cookie_drops_oversized_and_unserializable_shared_props_while_keeping_flash(
+    vite_plugin: VitePlugin, template_config: TemplateConfig
+) -> None:
+    """Oversized or unserializable shared props are dropped with a warning while flash messages survive."""
+
+    @post("/oversized", component="Home")
+    async def oversized(request: Request[Any, Any, Any]) -> InertiaRedirect:
+        flash(request, "Kept flash", category="success")
+        share(request, "huge", "x" * 5000)
+        share(request, "bad", object())
+        return InertiaRedirect(request, redirect_to="/home")
+
+    @get("/home", component="Home")
+    async def home() -> dict[str, Any]:
+        return {"ok": True}
+
+    plugin = InertiaPlugin(config=InertiaConfig(root_template="index.html.j2", redirect_cookie_secret="test-secret"))
+
+    with (
+        patch.object(inertia_state.logger, "warning") as warning_mock,
+        create_test_client(
+            route_handlers=[oversized, home], plugins=[plugin, vite_plugin], template_config=template_config
+        ) as client,
+    ):
+        resp = client.post("/oversized", headers={InertiaHeaders.ENABLED.value: "true"}, follow_redirects=True)
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["flash"] == {"success": ["Kept flash"]}
+        assert "huge" not in body["props"]
+        assert "bad" not in body["props"]
+        warning_mock.assert_called_once()
+        assert "dropped shared prop" in warning_mock.call_args.args[0]
+
+
+def test_redirect_cookie_sets_secure_flag_on_https(vite_plugin: VitePlugin, template_config: TemplateConfig) -> None:
+    """The signed redirect cookie sets the Secure attribute on HTTPS requests."""
+
+    @post("/save", component="Home")
+    async def save(request: Request[Any, Any, Any]) -> InertiaRedirect:
+        flash(request, "Secure", category="info")
+        return InertiaRedirect(request, redirect_to="/home")
+
+    @get("/home", component="Home")
+    async def home() -> dict[str, Any]:
+        return {"ok": True}
+
+    plugin = InertiaPlugin(config=InertiaConfig(root_template="index.html.j2", redirect_cookie_secret="test-secret"))
+
+    with create_test_client(
+        route_handlers=[save, home],
+        plugins=[plugin, vite_plugin],
+        template_config=template_config,
+        base_url="https://testserver.local",
+    ) as client:
+        redirect_resp = client.post("/save", follow_redirects=False)
+        assert redirect_resp.status_code == 303
+        assert "Secure" in redirect_resp.headers.get("set-cookie", "")
