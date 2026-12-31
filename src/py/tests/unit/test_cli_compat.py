@@ -22,6 +22,7 @@ from litestar_vite._cli_compat import (
     load_click_primitives,
     load_litestar_cli_primitives,
 )
+from litestar_vite.exceptions import MissingDependencyError
 
 
 def test_load_click_primitives_prefers_rich_click() -> None:
@@ -49,7 +50,7 @@ def test_load_click_primitives_raises_when_click_missing(monkeypatch: pytest.Mon
     monkeypatch.setitem(sys.modules, "rich_click", None)
     monkeypatch.setitem(sys.modules, "click", None)
 
-    with pytest.raises(MissingDependencyException, match=r"litestar\[cli\]") as exc_info:
+    with pytest.raises(MissingDependencyError, match=r"litestar-vite\[cli\]") as exc_info:
         load_click_primitives()
     assert isinstance(exc_info.value.__cause__, ImportError)
 
@@ -113,7 +114,7 @@ def test_load_litestar_cli_primitives_errors(
 
     monkeypatch.setattr(importlib, "import_module", _fail)
 
-    with pytest.raises(MissingDependencyException, match=r"litestar\[cli\]") as exc_info:
+    with pytest.raises(MissingDependencyError, match=r"litestar-vite\[cli\]") as exc_info:
         load_litestar_cli_primitives()
     assert expected_package in str(exc_info.value)
 

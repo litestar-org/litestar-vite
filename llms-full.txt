@@ -1274,8 +1274,8 @@ my-project/
     from pathlib import Path
 
     from litestar import Litestar, get, post
-    from litestar.contrib.jinja import JinjaTemplateEngine
-    from litestar.plugins.htmx import HTMXPlugin, HTMXRequest, HTMXTemplate
+    from litestar.plugins.jinja import JinjaTemplateEngine
+    from litestar_htmx import HTMXPlugin, HTMXRequest, HTMXTemplate
     from litestar.response import Template
     from litestar.template.config import TemplateConfig
     from litestar_vite import PathConfig, ViteConfig, VitePlugin

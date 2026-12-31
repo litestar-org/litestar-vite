@@ -8,8 +8,8 @@ Litestar Vite connects the Litestar backend to a Vite toolchain. It supports SPA
 
 - Package: `litestar-vite`
 - Version: 0.33.0
-- Python: >=3.10
-- Key dependencies: `litestar>=2.22.0`, `httpx2>=2.13.1`, `markupsafe>=2.0`, `websockets>=12.0`, `typing_extensions`
+- Python: >=3.11
+- Key dependencies: `litestar>=2.25.0`, `anyio>=4.0`, `httpx2>=2.13.1`, `markupsafe>=2.0`, `msgspec>=0.18.0`, `websockets>=12.0`
 - Optional extras: `jinja` (Jinja2 templates), `nodeenv` (auto-detected Node), `node` (`nodejs-wheel`), `bun` (`bun-wheel`), `deno` (`deno`), `wasm` (`quickjs`), `asyncapi` (`litestar-asyncapi`), `http2` (h2 for proxy)
 
 ## npm Package

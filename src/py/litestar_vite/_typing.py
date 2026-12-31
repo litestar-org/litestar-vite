@@ -23,10 +23,19 @@ __all__ = (
     "SQLSpecNotNullViolationError",
     "SQLSpecRepositoryError",
     "SQLSpecUniqueViolationError",
+    "module_installed",
 )
 
 
-def _module_installed(module_name: str) -> bool:
+def module_installed(module_name: str) -> bool:
+    """Return whether ``module_name`` can be located without importing it.
+
+    Args:
+        module_name: Dotted module name to check via ``importlib.util.find_spec``.
+
+    Returns:
+        ``True`` if a module spec is found, otherwise ``False``.
+    """
     try:
         return find_spec(module_name) is not None
     except (ImportError, ValueError):
@@ -41,7 +50,7 @@ def _get_exception_type(exception_module: Any, name: str) -> type[Exception] | N
 
 
 def _load_exception_types(module_name: str, names: tuple[str, ...]) -> tuple[type[Exception], ...] | None:
-    if not _module_installed(module_name):
+    if not module_installed(module_name):
         return None
     try:
         exception_module = import_module(module_name)
@@ -58,10 +67,10 @@ def _placeholder_exception_type(name: str, base: type[Exception] = Exception) ->
     return type(name, (base,), {"__module__": __name__})
 
 
-JINJA_INSTALLED = _module_installed("jinja2")
-FSSPEC_INSTALLED = _module_installed("fsspec")
-ASYNCAPI_INSTALLED = _module_installed("litestar_asyncapi")
-CHANNELS_INSTALLED = _module_installed("litestar.channels")
+JINJA_INSTALLED = module_installed("jinja2")
+FSSPEC_INSTALLED = module_installed("fsspec")
+ASYNCAPI_INSTALLED = module_installed("litestar_asyncapi")
+CHANNELS_INSTALLED = module_installed("litestar.channels")
 
 
 AdvancedAlchemyRepositoryError = _placeholder_exception_type("AdvancedAlchemyRepositoryError")

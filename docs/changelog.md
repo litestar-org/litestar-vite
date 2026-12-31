@@ -2,6 +2,19 @@
 
 Notable changes to this project are documented in this file.
 
+## Unreleased
+
+### Changed
+
+- Removed import-time `BaseRouteHandler.merge` monkey-patching (`install_inherited_opt_tracking()` and `_TrackedOptDict`) from `litestar_vite._compat`; on Litestar 3, `litestar_vite_route` declarations on a `Router` or `Controller` that match a hidden handler's name now export that route (while `app.opt` declarations remain ignored and Litestar 2 keeps handler-only `ownership_layers` checks). ([#406](https://github.com/litestar-org/litestar-vite/issues/406))
+- Declared direct runtime dependencies `anyio>=4.0` and `msgspec>=0.18.0` in `pyproject.toml` and removed unused `typing_extensions`. ([#406](https://github.com/litestar-org/litestar-vite/issues/406))
+- Updated `llms.txt` and `llms-full.txt` to reflect current dependencies and `litestar.plugins.jinja` / `litestar_htmx` imports.
+
+### Fixed
+
+- Updated `load_click_primitives()` in `litestar_vite._cli_compat` and `load_litestar_cli_primitives()` in `litestar_vite._compat` to raise `litestar_vite.exceptions.MissingDependencyError` naming `litestar-vite[cli]` instead of `litestar[cli]`. ([#406](https://github.com/litestar-org/litestar-vite/issues/406))
+- Normalized `encoded_headers` into `headers` unconditionally in `to_asgi_response()` and `create_asgi_response()` in `litestar_vite._compat`, eliminating Litestar 2.25 deprecation warnings (duplicate header names in `encoded_headers` fold to the first value on `to_asgi_response()`). ([#406](https://github.com/litestar-org/litestar-vite/issues/406))
+
 ## 0.38.0 - 2026-12-30
 
 ### Added

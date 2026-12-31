@@ -17,6 +17,7 @@ from litestar.config.csrf import CSRFConfig
 from litestar.handlers import websocket_listener
 from litestar.params import FromPath, FromQuery, JSONBody, QueryParameter
 
+from litestar_vite._compat import HAS_OWNERSHIP_LAYERS
 from litestar_vite.codegen import export_integration_assets, generate_routes_json, generate_routes_ts
 from litestar_vite.codegen._routes import (
     collect_semantic_aliases,
@@ -1267,17 +1268,28 @@ def test_hidden_route_codegen_requires_a_named_handler_opt_in() -> None:
     async def inherited() -> dict[str, int]:
         return {}
 
+    @get("/sibling", name="sibling_mismatch")
+    async def sibling_mismatch() -> dict[str, int]:
+        return {}
+
     @websocket("/ws", name="private_ws", opt={"include_in_schema": False, "litestar_vite_route": "private_ws"})
     async def private_ws(socket: WebSocket) -> None:
         await socket.accept()
 
     app = Litestar([
         Router("/ops", route_handlers=[manifest, implicit], include_in_schema=False),
-        Router("/other", route_handlers=[inherited], include_in_schema=False, opt={"litestar_vite_route": "inherited"}),
+        Router(
+            "/other",
+            route_handlers=[inherited, sibling_mismatch],
+            include_in_schema=False,
+            opt={"litestar_vite_route": "inherited"},
+        ),
         private_ws,
     ])
     rows = generate_routes_json(app)["routes"]
-    assert set(rows) == {"manifest", "private_ws"}
+    expected_routes = {"manifest", "private_ws"} if HAS_OWNERSHIP_LAYERS else {"manifest", "inherited", "private_ws"}
+    assert set(rows) == expected_routes
+    assert "sibling_mismatch" not in rows
     assert rows["manifest"]["openapi"] is False
     assert rows["manifest"]["parameterTypes"] == {"item_id": "number"}
     assert rows["manifest"]["queryParameters"] == {"revision": "number | undefined"}
@@ -1340,7 +1352,7 @@ def test_mixed_http_and_websocket_route_name_collision_fails() -> None:
         generate_routes_json(Litestar([events, stream_events]))
 
 
-def test_hidden_route_opt_in_rejects_controller_and_app_layer_declarations() -> None:
+def test_hidden_route_opt_in_layer_inheritance_behavior() -> None:
     class HiddenController(Controller):
         path = "/ctrl"
         include_in_schema = False
@@ -1350,12 +1362,20 @@ def test_hidden_route_opt_in_rejects_controller_and_app_layer_declarations() -> 
         async def from_controller(self) -> dict[str, str]:
             return {}
 
+        @get("/other", name="other_controller_item")
+        async def other_controller_item(self) -> dict[str, str]:
+            return {}
+
     @get("/app-hidden", name="from_app", include_in_schema=False)
     async def from_app() -> dict[str, str]:
         return {}
 
     ctrl_routes = generate_routes_json(Litestar([HiddenController]))["routes"]
-    assert "from_controller" not in ctrl_routes
+    assert "other_controller_item" not in ctrl_routes
+    if HAS_OWNERSHIP_LAYERS:
+        assert "from_controller" not in ctrl_routes
+    else:
+        assert "from_controller" in ctrl_routes
 
     app_routes = generate_routes_json(Litestar([from_app], opt={"litestar_vite_route": "from_app"}))["routes"]
     assert "from_app" not in app_routes

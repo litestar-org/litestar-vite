@@ -66,13 +66,23 @@ def _run_isolated(
 def test_bare_runtime_import_without_cli_dependencies(raise_in_find_spec: bool) -> None:
     script = """
 import litestar_vite
+from litestar import Litestar
 from litestar_vite import ViteConfig, VitePlugin, _compat
 
 plugin = VitePlugin(ViteConfig())
-assert plugin is not None
+app = Litestar(plugins=[plugin])
+assert app is not None
 assert isinstance(_compat.console, _compat._FallbackConsole)
 
-forbidden = ("click", "rich", "rich_click", "litestar.cli", "litestar_vite.cli", "litestar_vite.doctor")
+forbidden = (
+    "click",
+    "rich",
+    "rich_click",
+    "litestar.cli",
+    "litestar_vite._cli_compat",
+    "litestar_vite.cli",
+    "litestar_vite.doctor",
+)
 loaded = [
     name
     for name in sys.modules
@@ -87,13 +97,23 @@ assert loaded == [], f"Unexpected optional modules loaded: {loaded}"
 def test_runtime_import_defers_optional_cli_modules_even_when_installed() -> None:
     script = """
 import litestar_vite
+from litestar import Litestar
 from litestar_vite import ViteConfig, VitePlugin, _compat
 
 plugin = VitePlugin(ViteConfig())
-assert plugin is not None
+app = Litestar(plugins=[plugin])
+assert app is not None
 assert isinstance(_compat.console, _compat._LazyConsole)
 
-forbidden = ("click", "rich", "rich_click", "litestar.cli", "litestar_vite.cli", "litestar_vite.doctor")
+forbidden = (
+    "click",
+    "rich",
+    "rich_click",
+    "litestar.cli",
+    "litestar_vite._cli_compat",
+    "litestar_vite.cli",
+    "litestar_vite.doctor",
+)
 loaded = [
     name
     for name in sys.modules
@@ -137,15 +157,15 @@ with tempfile.TemporaryDirectory() as tmp:
 def test_cli_module_raises_missing_dependency_without_click() -> None:
     script = """
 import importlib
-from litestar.exceptions import MissingDependencyException
+from litestar_vite.exceptions import MissingDependencyError
 
 try:
     importlib.import_module("litestar_vite.cli")
-except MissingDependencyException as exc:
-    assert "litestar[cli]" in str(exc), f"Missing extra hint in message: {exc}"
+except MissingDependencyError as exc:
+    assert "litestar-vite[cli]" in str(exc), f"Missing extra hint in message: {exc}"
     assert isinstance(exc.__cause__, ImportError), f"Expected chained ImportError, got {exc.__cause__!r}"
 else:
-    raise AssertionError("Expected MissingDependencyException")
+    raise AssertionError("Expected MissingDependencyError")
 """
     result = _run_isolated(script)
     assert result.returncode == 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
