@@ -24,6 +24,7 @@ References:
 - ``.agents/specs/inertia-async-connection-fix/spec.md`` §1.1
 """
 
+import threading
 from collections.abc import AsyncGenerator
 from typing import Any
 
@@ -32,10 +33,17 @@ from litestar.di import NamedDependency
 from litestar.middleware.session.server_side import ServerSideSessionConfig
 from litestar.stores.memory import MemoryStore
 from litestar.template.config import TemplateConfig
-from litestar.testing import create_test_client  # pyright: ignore[reportUnknownVariableType]
+from litestar.testing import RequestFactory, create_test_client  # pyright: ignore[reportUnknownVariableType]
 
 from litestar_vite.inertia import InertiaHeaders, InertiaPlugin
 from litestar_vite.inertia.helpers import defer, optional, share
+from litestar_vite.inertia.middleware import find_request_in_args
+from litestar_vite.inertia.state import (
+    _PROP_CACHE_SCOPE_KEY,
+    _TRANSIENT_STATE_SCOPE_KEY,
+    consume_shared,
+    get_prop_eval_cache,
+)
 from litestar_vite.plugin import VitePlugin
 from tests.conftest import provide_dependency
 
@@ -277,3 +285,61 @@ async def test_sync_to_thread_false_handler_still_works_with_inertia_wrapper(
         response = client.get("/", headers=_inertia_partial_headers(key="value"))
         assert response.status_code == 200, response.text
         assert response.json()["props"]["value"] == "ok"
+
+
+def test_inertia_transient_state_lives_in_scope_state() -> None:
+    """Transient Inertia state and prop cache live under scope['state'] without replacing existing keys."""
+    request = RequestFactory().get("/")
+    request.scope["state"] = {"existing": "keep"}
+
+    share(request, "user", "ada")
+    eval_cache = get_prop_eval_cache(request)
+    eval_cache[1] = ("obj", "cached")
+
+    assert _TRANSIENT_STATE_SCOPE_KEY not in request.scope
+    assert _PROP_CACHE_SCOPE_KEY not in request.scope
+    assert request.scope["state"]["existing"] == "keep"
+    assert _TRANSIENT_STATE_SCOPE_KEY in request.scope["state"]
+    assert _PROP_CACHE_SCOPE_KEY in request.scope["state"]
+    assert consume_shared(request) == {"user": "ada"}
+    assert _TRANSIENT_STATE_SCOPE_KEY not in request.scope["state"]
+    assert request.scope["state"]["existing"] == "keep"
+
+
+async def test_sync_to_thread_true_handler_runs_off_event_loop_thread(
+    inertia_plugin: InertiaPlugin,
+    vite_plugin: VitePlugin,
+    template_config: TemplateConfig,  # pyright: ignore[reportUnknownParameterType,reportMissingTypeArgument]
+) -> None:
+    """Inertia handler wrapping preserves Litestar's worker-thread dispatch for sync_to_thread=True handlers."""
+    loop_thread_ids: list[int] = []
+
+    async def capture_loop_thread() -> int:
+        ident = threading.get_ident()
+        loop_thread_ids.append(ident)
+        return ident
+
+    @get(
+        "/",
+        component="Home",
+        sync_to_thread=True,
+        dependencies={"loop_tid": provide_dependency("loop_tid", capture_loop_thread)},
+    )
+    def handler(loop_tid: NamedDependency[int]) -> "dict[str, Any]":
+        return {"same_thread": threading.get_ident() == loop_tid}
+
+    with create_test_client(
+        route_handlers=[handler], plugins=[inertia_plugin, vite_plugin], template_config=template_config
+    ) as client:
+        response = client.get("/", headers={InertiaHeaders.ENABLED.value: "true"})
+
+    assert response.status_code == 200, response.text
+    assert loop_thread_ids
+    assert response.json()["props"]["same_thread"] is False
+
+
+def test_find_request_in_args_finds_custom_named_request_kwarg() -> None:
+    """find_request_in_args locates Request values under non-'request' kwarg names."""
+    req = RequestFactory().get("/custom")
+    assert find_request_in_args((), {"req": req}) is req
+    assert find_request_in_args((req,), {}) is req

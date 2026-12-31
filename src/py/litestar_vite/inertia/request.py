@@ -7,14 +7,14 @@ from urllib.parse import unquote
 from litestar import Request
 from litestar.connection.base import AuthT, StateT, UserT, empty_receive, empty_send
 
+from litestar_vite._compat import get_plugin
 from litestar_vite.inertia._utils import InertiaHeaders
+from litestar_vite.inertia.plugin import InertiaPlugin
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
     from litestar.types import Receive, Scope, Send
-
-    from litestar_vite.inertia.plugin import InertiaPlugin
 
 __all__ = (
     "MAX_PARTIAL_KEYS",
@@ -105,12 +105,10 @@ class InertiaDetails:
         """
         rh = self.request.scope.get("route_handler")  # pyright: ignore[reportUnknownMemberType]
         if rh:
-            component_opt_keys: "tuple[str, ...]" = _DEFAULT_COMPONENT_OPT_KEYS
-            try:
-                inertia_plugin: "InertiaPlugin" = self.request.app.plugins.get("InertiaPlugin")
-                component_opt_keys = inertia_plugin.config.component_opt_keys
-            except KeyError:
-                pass
+            inertia_plugin = get_plugin(self.request.app, InertiaPlugin)
+            component_opt_keys: "tuple[str, ...]" = (
+                inertia_plugin.config.component_opt_keys if inertia_plugin is not None else _DEFAULT_COMPONENT_OPT_KEYS
+            )
 
             for key in component_opt_keys:
                 if (value := rh.opt.get(key)) is not None:

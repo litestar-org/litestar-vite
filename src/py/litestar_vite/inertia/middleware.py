@@ -1,18 +1,20 @@
 """ASGI middleware enforcing Inertia.js asset version checks and `409 Conflict` reloads."""
 
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
+from litestar import Request
 from litestar.enums import ScopeType
+from litestar.exceptions import ImproperlyConfiguredException
 from litestar.middleware import ASGIMiddleware
 
-from litestar_vite._compat import to_asgi_response
+from litestar_vite._compat import get_plugin, to_asgi_response
 from litestar_vite.inertia.request import InertiaRequest
 from litestar_vite.inertia.response import InertiaExternalRedirect
 from litestar_vite.plugin import VitePlugin
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Iterable, Mapping
 
     from litestar.types import ASGIApp, Receive, Scope, Send
 
@@ -27,6 +29,9 @@ class InertiaMiddleware(ASGIMiddleware):
     1. Detects version mismatches between client and server assets
     2. Returns 409 Conflict with X-Inertia-Location header when versions differ
     3. Triggers client-side hard refresh to reload the updated assets
+    4. Exposes the active ASGI scope via ``_current_inertia_scope`` strictly as a
+       fallback for wrapped Inertia and ``@precognition`` handlers that do not
+       declare a ``Request`` parameter.
     """
 
     scopes = (ScopeType.HTTP,)
@@ -67,6 +72,33 @@ def get_current_inertia_request() -> "InertiaRequest[Any, Any, Any] | None":
     return InertiaRequest(scope=scope) if scope is not None else None
 
 
+def find_request_in_args(args: tuple[Any, ...], kwargs: "Mapping[str, Any]") -> "Request[Any, Any, Any] | None":
+    """Locate a Litestar ``Request`` in handler arguments or fall back to middleware context.
+
+    Checks ``kwargs["request"]`` first, then scans remaining keyword values and
+    positional arguments so handlers using custom parameter names (such as
+    ``req: Request`` on Litestar 3) resolve directly without relying on the
+    middleware ``ContextVar``.
+
+    Args:
+        args: Positional arguments passed to the handler.
+        kwargs: Keyword arguments passed to the handler.
+
+    Returns:
+        The resolved ``Request`` instance, or ``None`` if unavailable.
+    """
+    request_arg = kwargs.get("request")
+    if isinstance(request_arg, Request):
+        return cast("Request[Any, Any, Any]", request_arg)
+    for value in kwargs.values():
+        if isinstance(value, Request):
+            return cast("Request[Any, Any, Any]", value)
+    for arg in args:
+        if isinstance(arg, Request):
+            return cast("Request[Any, Any, Any]", arg)
+    return get_current_inertia_request()
+
+
 def _is_inertia_request(scope_headers: "Iterable[tuple[bytes, bytes]]") -> bool:
     """Return ``True`` when this request explicitly identifies as an Inertia request."""
     return any(key == b"x-inertia" and value == b"true" for key, value in scope_headers)
@@ -92,7 +124,10 @@ def redirect_on_asset_version_mismatch(request: "InertiaRequest[Any, Any, Any]")
     if inertia_version is None:
         return None
 
-    vite_plugin = request.app.plugins.get(VitePlugin)
+    vite_plugin = get_plugin(request.app, VitePlugin)
+    if vite_plugin is None:
+        msg = "VitePlugin must be registered on the application to enforce Inertia version checks."
+        raise ImproperlyConfiguredException(msg)
     if inertia_version == vite_plugin.asset_loader.version_id:
         return None
 
