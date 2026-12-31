@@ -1,18 +1,24 @@
 """Feature-detected compatibility helpers for Litestar 2.25+ and Litestar 3.0."""
 
-import functools
-import importlib.util
+import importlib
 import inspect
 import re
 import sys
-from collections.abc import Awaitable, Callable, Iterable, Mapping, MutableMapping, Sequence
-from typing import TYPE_CHECKING, Any, ClassVar, cast
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, MutableMapping, Sequence
+from typing import TYPE_CHECKING, Any, ClassVar, TypeVar, cast
 
+from litestar import Controller, Router
 from litestar import di as litestar_di
 from litestar.dto import AbstractDTO
+from litestar.handlers import HTTPRouteHandler
 from litestar.handlers.base import BaseRouteHandler
 from litestar.response import Response
 from litestar.response.base import ASGIResponse
+from litestar.routes import HTTPRoute
+from litestar.template.base import csrf_token as litestar_csrf_token
+
+from litestar_vite._typing import module_installed
+from litestar_vite.exceptions import MissingDependencyError
 
 if TYPE_CHECKING:
     from litestar._openapi.schema_generation import SchemaCreator
@@ -24,19 +30,26 @@ if TYPE_CHECKING:
 
 __all__ = (
     "DTO_SCHEMA_TAKES_HANDLER",
-    "HAS_ENCODED_HEADERS",
     "HAS_OWNERSHIP_LAYERS",
     "HAS_V3_DI",
     "HAS_V3_RESPONSE",
+    "LitestarCLIPrimitives",
     "_FallbackConsole",
     "_LazyConsole",
-    "_TrackedOptDict",
+    "build_middleware_constraints",
     "console",
     "create_asgi_response",
     "create_dto_openapi_schema",
+    "create_openapi_parameters",
+    "get_csrf_token",
+    "get_openapi_context_types",
+    "get_plugin",
     "get_response_type_handler",
     "has_inherited_route_opt",
-    "install_inherited_opt_tracking",
+    "is_channels_plugin_ws_handler",
+    "iter_router_handlers",
+    "iter_router_http_paths",
+    "load_litestar_cli_primitives",
     "register_typed_provider",
     "resolve_include_in_schema",
     "resolve_return_dto",
@@ -48,16 +61,278 @@ __all__ = (
     "to_asgi_response",
 )
 
+PluginT = TypeVar("PluginT")
+
 HAS_V3_DI: bool = hasattr(litestar_di, "Provider")
 HAS_V3_RESPONSE: bool = (
     "app" not in inspect.signature(cast("Callable[..., Any]", cast("Any", Response).to_asgi_response)).parameters
 )
-HAS_ENCODED_HEADERS: bool = "encoded_headers" in inspect.signature(ASGIResponse.__init__).parameters
 DTO_SCHEMA_TAKES_HANDLER: bool = "route_handler" in inspect.signature(AbstractDTO.create_openapi_schema).parameters
 HAS_OWNERSHIP_LAYERS: bool = hasattr(BaseRouteHandler, "ownership_layers")
 
-_EMPTY_KEYS: frozenset[str] = frozenset()
 _RICH_MARKUP_RE: re.Pattern[str] = re.compile(r"\[(?:/[^\]]*|[a-zA-Z#@][^\]]*)\]")
+
+
+class LitestarCLIPrimitives:
+    """Resolved Litestar CLI exception, environment, and group classes."""
+
+    __slots__ = ("cli_exception", "env", "group")
+
+    def __init__(self, *, cli_exception: Any, env: Any, group: Any) -> None:
+        self.cli_exception = cli_exception
+        self.env = env
+        self.group = group
+
+
+def get_plugin(app: Any, plugin_type: type[PluginT]) -> PluginT | None:
+    """Return a registered plugin instance by class (or subclass), or ``None`` when absent.
+
+    Args:
+        app: Litestar application instance (or object exposing ``plugins``).
+        plugin_type: Plugin class to look up in the application's plugin registry.
+
+    Returns:
+        The registered plugin instance, or ``None`` if not registered.
+    """
+    plugins = getattr(app, "plugins", None)
+    if plugins is None:
+        return None
+    getter = getattr(plugins, "get", None)
+    if callable(getter):
+        try:
+            return cast("PluginT | None", getter(plugin_type))
+        except KeyError:
+            pass
+    if isinstance(plugins, Iterable):
+        for plugin in cast("Iterable[Any]", plugins):
+            if isinstance(plugin, plugin_type):
+                return plugin
+    return None
+
+
+def get_csrf_token(request: Any) -> str:
+    """Read the active CSRF token for ``request`` using Litestar's public helper.
+
+    Args:
+        request: Active ``Request`` or ``ASGIConnection`` instance.
+
+    Returns:
+        The CSRF token string, or ``""`` when CSRF middleware did not set one.
+    """
+    return litestar_csrf_token({"request": request})
+
+
+def build_middleware_constraints(*, before: Sequence[Any] = ()) -> Any:
+    """Build a Litestar 3 ``MiddlewareConstraints`` instance when supported.
+
+    Args:
+        before: Middlewares this middleware must run before.
+
+    Returns:
+        A configured ``MiddlewareConstraints`` instance, or ``None`` on Litestar 2.
+    """
+    try:
+        constraints_module = importlib.import_module("litestar.middleware.constraints")
+    except ImportError:
+        return None
+    constraints_cls = getattr(constraints_module, "MiddlewareConstraints", None)
+    if constraints_cls is None:
+        return None
+    constraints: Any = constraints_cls()
+    for target in before:
+        constraints = constraints.apply_before(target)
+    return constraints
+
+
+def iter_router_handlers(router: Any) -> Iterator[Any]:
+    """Yield route handlers registered on a ``Router`` across Litestar 2 and 3.
+
+    Litestar 2 stores compiled routes on ``Router.routes`` and does not expose
+    ``Router.route_handlers``; Litestar 3 exposes ``Router.route_handlers`` and
+    removes ``Router.routes``.
+
+    Args:
+        router: Litestar ``Router`` instance.
+
+    Yields:
+        Route handler instances registered on ``router`` (including nested routers).
+    """
+    if hasattr(router, "routes"):
+        for route in router.routes:
+            route_handlers = getattr(route, "route_handlers", None)
+            if route_handlers is not None:
+                yield from route_handlers
+            else:
+                route_handler = getattr(route, "route_handler", None)
+                if route_handler is not None:
+                    yield route_handler
+        return
+
+    for item in getattr(router, "route_handlers", ()):
+        if isinstance(item, Router):
+            yield from iter_router_handlers(item)
+        else:
+            yield item
+
+
+def iter_router_http_paths(router: Any, prefix: str = "") -> Iterator[str]:
+    """Yield HTTP route paths defined under a router, controller, or handler across Litestar 2 and 3.
+
+    Args:
+        router: Litestar ``Router``, ``Controller`` subclass, or ``HTTPRouteHandler``.
+        prefix: Optional ancestor path prefix to prepend.
+
+    Yields:
+        Combined HTTP route path strings.
+    """
+    if isinstance(router, HTTPRouteHandler):
+        for path in router.paths:
+            yield prefix.rstrip("/") + "/" + path.lstrip("/")
+        return
+
+    if isinstance(router, type) and issubclass(router, Controller):
+        ctrl_path_attr = getattr(router, "path", "")
+        ctrl_path = ctrl_path_attr if isinstance(ctrl_path_attr, str) else ""
+        ctrl_prefix = prefix.rstrip("/") + "/" + ctrl_path.lstrip("/")
+        for _, member in inspect.getmembers(router):
+            if isinstance(member, HTTPRouteHandler):
+                for path in member.paths:
+                    yield ctrl_prefix.rstrip("/") + "/" + path.lstrip("/")
+        return
+
+    target: Any = cast("Any", router)
+    if hasattr(target, "routes"):
+        for route in target.routes:
+            if isinstance(route, HTTPRoute):
+                yield prefix.rstrip("/") + "/" + route.path.lstrip("/")
+        return
+
+    router_path = getattr(target, "path", "")
+    router_prefix = prefix.rstrip("/") + "/" + (router_path if isinstance(router_path, str) else "").lstrip("/")
+    for item in getattr(target, "route_handlers", ()):
+        if isinstance(item, (HTTPRouteHandler, Router)) or (isinstance(item, type) and issubclass(item, Controller)):
+            yield from iter_router_http_paths(item, router_prefix)
+
+
+def is_channels_plugin_ws_handler(route_handler: Any, app: Any) -> bool:
+    """Return whether ``route_handler`` was generated by Litestar's ``ChannelsPlugin``.
+
+    Args:
+        route_handler: WebSocket route handler to inspect.
+        app: Active Litestar application instance.
+
+    Returns:
+        ``True`` when ``route_handler`` belongs to an installed ``ChannelsPlugin``.
+    """
+    channels_module = sys.modules.get("litestar.channels")
+    channels_plugin_cls = getattr(channels_module, "ChannelsPlugin", None) if channels_module is not None else None
+    if channels_plugin_cls is None:
+        return False
+
+    channels_plugin = get_plugin(app, channels_plugin_cls)
+    if channels_plugin is None:
+        return False
+
+    fn: Any = getattr(route_handler, "fn", None)
+    inner: Any = getattr(fn, "_fn", fn)
+    if hasattr(inner, "func"):
+        inner = inner.func
+
+    ws_handler_func = getattr(channels_plugin_cls, "_ws_handler_func", None)
+    if (
+        ws_handler_func is not None
+        and getattr(inner, "__self__", None) is channels_plugin
+        and getattr(inner, "__func__", None) is ws_handler_func
+    ):
+        return True
+
+    closure = getattr(inner, "__closure__", None)
+    code = getattr(inner, "__code__", None)
+    factory_code = getattr(getattr(channels_plugin_cls, "_create_ws_handler_func", None), "__code__", None)
+    if closure is None or code is None or factory_code is None or code not in factory_code.co_consts:
+        return False
+    for cell in closure:
+        try:
+            if cell.cell_contents is channels_plugin:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def get_openapi_context_types() -> tuple[type[Any], type[Any]]:
+    """Resolve ``OpenAPIContext`` and ``SchemaCreator``, trying public ``litestar.openapi`` first.
+
+    Returns:
+        Tuple of ``(OpenAPIContext, SchemaCreator)`` classes.
+    """
+    public_openapi = importlib.import_module("litestar.openapi")
+    context_cls = getattr(public_openapi, "OpenAPIContext", None)
+    creator_cls = getattr(public_openapi, "SchemaCreator", None)
+    if context_cls is not None and creator_cls is not None:
+        return cast("type[Any]", context_cls), cast("type[Any]", creator_cls)
+
+    datastructures = importlib.import_module("litestar._openapi.datastructures")
+    schema_generation = importlib.import_module("litestar._openapi.schema_generation")
+    return cast("type[Any]", datastructures.OpenAPIContext), cast("type[Any]", schema_generation.SchemaCreator)
+
+
+def create_openapi_parameters(openapi_context: Any, route_handler: Any, path_parameters: Any) -> Any:
+    """Call Litestar's ``create_parameters_for_handler``, trying public ``litestar.openapi`` first.
+
+    Args:
+        openapi_context: Active Litestar ``OpenAPIContext``.
+        route_handler: Route handler whose parameters are extracted.
+        path_parameters: Route path parameter definitions.
+
+    Returns:
+        Sequence of OpenAPI parameter objects.
+    """
+    public_openapi = importlib.import_module("litestar.openapi")
+    helper = getattr(public_openapi, "create_parameters_for_handler", None)
+    if helper is None:
+        parameters_module = importlib.import_module("litestar._openapi.parameters")
+        helper = parameters_module.create_parameters_for_handler
+    return helper(openapi_context, route_handler, path_parameters)
+
+
+def load_litestar_cli_primitives() -> LitestarCLIPrimitives:
+    """Resolve Litestar CLI base classes, preferring public ``litestar.cli`` exports.
+
+    Checks ``litestar.cli`` first for forward compatibility with public CLI re-exports,
+    then falls back to ``litestar.cli._utils`` for Litestar 2.25+.
+
+    Raises:
+        MissingDependencyError: When Litestar CLI dependencies are unavailable.
+
+    Returns:
+        Resolved ``LitestarCLIException``, ``LitestarEnv``, and ``LitestarGroup`` classes.
+    """
+    last_error: ImportError | None = None
+    for module_name in ("litestar.cli", "litestar.cli._utils"):
+        try:
+            cli_module = importlib.import_module(module_name)
+        except ImportError as exc:
+            last_error = exc
+            continue
+
+        exc_cls = getattr(cli_module, "LitestarCLIException", None)
+        env_cls = getattr(cli_module, "LitestarEnv", None)
+        group_cls = getattr(cli_module, "LitestarGroup", None)
+        if exc_cls is not None and env_cls is not None and group_cls is not None:
+            return LitestarCLIPrimitives(cli_exception=exc_cls, env=env_cls, group=group_cls)
+
+    missing_name = getattr(last_error, "name", None) if last_error is not None else None
+    if not missing_name and last_error is not None:
+        missing_name = getattr(getattr(last_error, "__cause__", None), "name", None)
+    package = (
+        missing_name
+        if isinstance(missing_name, str) and missing_name and not missing_name.startswith("litestar")
+        else "click"
+    )
+    if last_error is not None:
+        raise MissingDependencyError(package=package, extra="cli") from last_error
+    raise MissingDependencyError(package=package, extra="cli")
 
 
 def resolve_to_asgi_request(app: Any = None, request: Any = None) -> "Request[Any, Any, Any]":
@@ -84,10 +359,10 @@ def resolve_to_asgi_request(app: Any = None, request: Any = None) -> "Request[An
 def to_asgi_response(target: Any, request: Any, **kwargs: Any) -> ASGIResponse:
     """Invoke ``to_asgi_response`` across Litestar 2 and Litestar 3 signatures.
 
-    Litestar 2.25 emits a deprecation warning when ``app`` is omitted or non-``None``,
-    so the v2 branch always passes ``app=None``. Litestar 3 drops both ``app`` and
-    ``encoded_headers``; any non-empty ``encoded_headers`` are decoded as Latin-1 and
-    merged into a copy of ``headers`` without overwriting case-insensitive matches.
+    Litestar 2.25 emits deprecation warnings when ``app`` is non-``None`` or when
+    ``encoded_headers`` is passed, and Litestar 3 drops both parameters. Any
+    non-empty ``encoded_headers`` are decoded as Latin-1 and merged into a copy of
+    ``headers`` without overwriting case-insensitive matches before forwarding.
 
     Args:
         target: A ``Response`` instance or a bound ``to_asgi_response`` callable.
@@ -98,21 +373,21 @@ def to_asgi_response(target: Any, request: Any, **kwargs: Any) -> ASGIResponse:
         The resulting ``ASGIResponse`` instance.
     """
     fn: Callable[..., Any] = cast("Any", target).to_asgi_response if isinstance(target, Response) else target
+    raw_encoded_headers = kwargs.pop("encoded_headers", None)
+    if raw_encoded_headers is not None:
+        encoded_items = list(raw_encoded_headers)
+        if encoded_items:
+            existing = kwargs.get("headers")
+            merged_headers: dict[str, Any] = dict(existing) if existing is not None else {}
+            existing_lower = {str(name).lower() for name in merged_headers}
+            for key_bytes, value_bytes in encoded_items:
+                header_name = key_bytes.decode("latin-1")
+                lower_name = header_name.lower()
+                if lower_name not in existing_lower:
+                    merged_headers[header_name] = value_bytes.decode("latin-1")
+                    existing_lower.add(lower_name)
+            kwargs["headers"] = merged_headers
     if HAS_V3_RESPONSE:
-        raw_encoded_headers = kwargs.pop("encoded_headers", None)
-        if raw_encoded_headers is not None:
-            encoded_items = list(raw_encoded_headers)
-            if encoded_items:
-                existing = kwargs.get("headers")
-                merged_headers: dict[str, Any] = dict(existing) if existing is not None else {}
-                existing_lower = {str(name).lower() for name in merged_headers}
-                for key_bytes, value_bytes in encoded_items:
-                    header_name = key_bytes.decode("latin-1")
-                    lower_name = header_name.lower()
-                    if lower_name not in existing_lower:
-                        merged_headers[header_name] = value_bytes.decode("latin-1")
-                        existing_lower.add(lower_name)
-                kwargs["headers"] = merged_headers
         return cast("ASGIResponse", fn(request=request, **kwargs))
     return cast("ASGIResponse", fn(app=None, request=request, **kwargs))
 
@@ -130,12 +405,12 @@ def create_asgi_response(
     media_type: Any = None,
     status_code: int | None = None,
 ) -> ASGIResponse:
-    """Construct an ``ASGIResponse`` while preserving raw Latin-1 headers on Litestar 3.
+    """Construct an ``ASGIResponse`` while preserving raw Latin-1 headers across Litestar 2 and 3.
 
-    When ``encoded_headers`` is unsupported, decoded Latin-1 pairs are placed before
-    caller-supplied ``headers`` in a ``list[tuple[str, str]]`` so repeated header
-    names (such as ``Set-Cookie`` or ``Link``) are preserved without mutating the
-    caller's mapping.
+    Decoded Latin-1 pairs from ``encoded_headers`` are placed before caller-supplied
+    ``headers`` in a ``list[tuple[str, str]]`` so repeated header names (such as
+    ``Set-Cookie`` or ``Link``) are preserved without mutating the caller's mapping
+    or passing the deprecated/removed ``encoded_headers`` argument to ``ASGIResponse``.
 
     Args:
         background: Optional background task or tasks.
@@ -152,20 +427,6 @@ def create_asgi_response(
     Returns:
         A configured ``ASGIResponse`` instance.
     """
-    if HAS_ENCODED_HEADERS:
-        return ASGIResponse(
-            background=background,
-            body=body,
-            content_length=content_length,
-            cookies=cookies,
-            encoded_headers=encoded_headers,
-            encoding=encoding,
-            headers=headers,
-            is_head_response=is_head_response,
-            media_type=media_type,
-            status_code=status_code,
-        )
-
     resolved_headers: dict[str, Any] | Iterable[tuple[str, str]] | None = headers
     if encoded_headers is not None:
         encoded_items = list(encoded_headers)
@@ -233,65 +494,12 @@ def set_response_type_handler(handler: Any, converter: Callable[..., Awaitable[A
         handler._response_type_handler = converter
 
 
-class _TrackedOptDict(dict[str, Any]):
-    """Dictionary subclass recording ancestor-layer ``opt`` keys in a slot.
-
-    Litestar 3 removes ``ownership_layers`` and uses slotted route handlers without
-    ``__weakref__``. Storing inherited key names in ``_inherited_keys`` keeps dict
-    equality, iteration, and serialized keys identical to a plain ``dict`` while
-    avoiding memory leaks or ``id()`` reuse bugs.
-    """
-
-    __slots__ = ("_inherited_keys",)
-
-    def __init__(self, data: Mapping[str, Any] | None = None, inherited_keys: frozenset[str] = frozenset()) -> None:
-        if data is None:
-            super().__init__()
-        else:
-            super().__init__(data)
-        self._inherited_keys: frozenset[str] = inherited_keys
-
-    def copy(self) -> "_TrackedOptDict":
-        """Return a shallow copy preserving inherited key tracking."""
-        return _TrackedOptDict(self, self._inherited_keys)
-
-
-def install_inherited_opt_tracking() -> None:
-    """Wrap ``BaseRouteHandler.merge`` on Litestar 3 to track inherited ``opt`` keys.
-
-    No-op when ``HAS_OWNERSHIP_LAYERS`` is true, when ``BaseRouteHandler`` has no
-    ``merge`` method, or when the wrapper has already been installed.
-    """
-    if HAS_OWNERSHIP_LAYERS:
-        return
-    original_merge = getattr(BaseRouteHandler, "merge", None)
-    if original_merge is None or getattr(original_merge, "_litestar_vite_opt_tracked", False):
-        return
-
-    @functools.wraps(original_merge)
-    def tracked_merge(self: Any, *others: Any) -> Any:
-        merged = original_merge(self, *others)
-        inherited: set[str] = set()
-        self_opt = getattr(self, "opt", None)
-        if isinstance(self_opt, _TrackedOptDict):
-            inherited.update(cast("frozenset[str]", getattr(self_opt, "_inherited_keys", _EMPTY_KEYS)))
-        for other in others:
-            other_opt = getattr(other, "opt", None)
-            if isinstance(other_opt, _TrackedOptDict):
-                inherited.update(cast("frozenset[str]", getattr(other_opt, "_inherited_keys", _EMPTY_KEYS)))
-            if isinstance(other_opt, Mapping):
-                inherited.update(str(key) for key in cast("Mapping[Any, Any]", other_opt))
-        merged_opt = getattr(merged, "opt", None)
-        if inherited and isinstance(merged_opt, Mapping):
-            merged.opt = _TrackedOptDict(cast("Mapping[str, Any]", merged_opt), frozenset(inherited))
-        return merged
-
-    setattr(tracked_merge, "_litestar_vite_opt_tracked", True)
-    setattr(BaseRouteHandler, "merge", tracked_merge)
-
-
 def has_inherited_route_opt(handler: Any, key: str, *, app: Any = None) -> bool:
     """Return whether ``key`` was set on an ancestor layer rather than only on ``handler``.
+
+    On Litestar 2 (where ``ownership_layers`` is present), checks every ancestor layer
+    excluding ``handler`` itself. On Litestar 3 (where ``ownership_layers`` was removed),
+    checks ``app.opt`` when ``app`` is provided.
 
     Args:
         handler: Route handler instance.
@@ -303,11 +511,6 @@ def has_inherited_route_opt(handler: Any, key: str, *, app: Any = None) -> bool:
     """
     if HAS_OWNERSHIP_LAYERS and hasattr(handler, "ownership_layers"):
         return any(key in (layer.opt or {}) for layer in handler.ownership_layers[:-1])
-    handler_opt = getattr(handler, "opt", None)
-    if isinstance(handler_opt, _TrackedOptDict) and key in cast(
-        "frozenset[str]", getattr(handler_opt, "_inherited_keys", _EMPTY_KEYS)
-    ):
-        return True
     if app is not None:
         app_opt = getattr(app, "opt", None)
         if isinstance(app_opt, Mapping) and key in app_opt:
@@ -456,16 +659,8 @@ def strip_rich_markup(text: str) -> str:
     return _RICH_MARKUP_RE.sub("", text)
 
 
-def _module_available(name: str) -> bool:
-    """Return whether ``name`` can be imported without loading it."""
-    try:
-        return importlib.util.find_spec(name) is not None
-    except (ImportError, ValueError):
-        return False
-
-
 class _FallbackConsole:
-    """Plain stdout console fallback used when ``litestar[cli]`` / ``rich`` is absent."""
+    """Plain stdout console fallback used when ``litestar-vite[cli]`` or ``rich`` is absent."""
 
     __slots__ = ()
 
@@ -540,6 +735,4 @@ class _LazyConsole:
         return get_console()
 
 
-console: Any = _LazyConsole() if _module_available("rich") else _FallbackConsole()
-
-install_inherited_opt_tracking()
+console: Any = _LazyConsole() if module_installed("rich") else _FallbackConsole()

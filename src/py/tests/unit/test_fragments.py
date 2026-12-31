@@ -545,11 +545,10 @@ def test_component_response_preserves_htmx_headers(tmp_path: Path) -> None:
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("call_shape", ["v2_positional", "v3_positional", "v3_keyword"])
-@pytest.mark.parametrize("has_encoded_headers", [True, False])
 async def test_component_response_to_asgi_response_v2_and_v3_call_shapes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, call_shape: str, has_encoded_headers: bool
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, call_shape: str
 ) -> None:
-    """ComponentResponse accepts v2 and v3 call shapes and avoids encoded_headers on v3."""
+    """ComponentResponse accepts v2 and v3 call shapes and never forwards encoded_headers."""
     from litestar.datastructures import Cookie
     from litestar.response.base import ASGIResponse
     from litestar.testing import RequestFactory
@@ -568,24 +567,7 @@ async def test_component_response_to_asgi_response_v2_and_v3_call_shapes(
             raise TypeError(msg)
         return real_asgi_response(*args, **kwargs)
 
-    real_has_encoded_headers = _compat.HAS_ENCODED_HEADERS
-    monkeypatch.setattr(_compat, "HAS_ENCODED_HEADERS", has_encoded_headers)
-    if not has_encoded_headers:
-        monkeypatch.setattr(_compat, "ASGIResponse", v3_only_asgi_response)
-    elif not real_has_encoded_headers:
-
-        def v2_compat_asgi_response(*args: Any, encoded_headers: Any = None, **kwargs: Any) -> ASGIResponse:
-            merged: list[tuple[str, str]] = []
-            existing = kwargs.pop("headers", None)
-            if isinstance(existing, dict):
-                merged.extend((str(k), str(v)) for k, v in existing.items())
-            elif existing is not None:
-                merged.extend((str(k), str(v)) for k, v in existing)
-            if encoded_headers:
-                merged.extend((k.decode("latin-1"), v.decode("latin-1")) for k, v in encoded_headers)
-            return real_asgi_response(*args, headers=merged, **kwargs)
-
-        monkeypatch.setattr(_compat, "ASGIResponse", v2_compat_asgi_response)
+    monkeypatch.setattr(_compat, "ASGIResponse", v3_only_asgi_response)
 
     response = ComponentResponse(
         component="components/Card.vue",

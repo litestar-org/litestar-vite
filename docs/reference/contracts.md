@@ -112,7 +112,7 @@ When `TypeGenConfig` is enabled (`ViteConfig(types=True)` or `ViteConfig(types=T
 
 ### `routes.json`
 
-Contains registered HTTP and WebSocket routes and their parameter types. Schema-hidden routes are omitted by default. Set `opt={"litestar_vite_route": "manifest"}` on an individual handler with `name="manifest"` to export its URL while retaining its schema visibility. This option is reserved for handlers. `TypeGenConfig.only_routes` and `TypeGenConfig.exclude_routes` apply after eligibility.
+Contains registered HTTP and WebSocket routes and their parameter types. Schema-hidden routes are omitted by default. Set `opt={"litestar_vite_route": "manifest"}` on an individual handler with `name="manifest"` to export its URL while retaining its schema visibility. On Litestar 2, this option is accepted only on handlers (router, controller, and app declarations are ignored). On Litestar 3, where Litestar merges layer `opt` onto handlers without `ownership_layers`, a `Router` or `Controller` declaration matching the handler name is also accepted while `app.opt` declarations are still ignored. `TypeGenConfig.only_routes` and `TypeGenConfig.exclude_routes` apply after eligibility.
 
 Both Python and the Vite plugin use this metadata for route generation. An opted-in hidden route has `openapi: false`, which excludes it from the SDK operation mappings in `schemas.ts`. Its URL remains available through `route()` or `wsRoute()`, and WebSocket entries can still carry an AsyncAPI `channel_key`. The metadata is sent to the frontend and route guards remain responsible for authorization.
 

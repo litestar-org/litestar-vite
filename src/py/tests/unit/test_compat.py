@@ -1,40 +1,50 @@
 """Unit tests for litestar_vite._compat Litestar 2/3 compatibility seam."""
 
-import importlib.util
+import importlib
 import inspect
 import sys
 import warnings
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable
 from types import MappingProxyType, ModuleType, SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from litestar import Controller, Litestar, Response, Router, get
+from litestar import Controller, Litestar, Response, Router, get, websocket
 from litestar import di as litestar_di
+from litestar.channels import ChannelsPlugin
+from litestar.channels.backends.memory import MemoryChannelsBackend
 from litestar.config.app import AppConfig
+from litestar.config.csrf import CSRFConfig
+from litestar.connection import Request, WebSocket
 from litestar.dto import AbstractDTO
 from litestar.handlers.base import BaseRouteHandler
+from litestar.plugins import InitPlugin
 from litestar.response.base import ASGIResponse
-from litestar.routes import HTTPRoute
+from litestar.routes import HTTPRoute, WebSocketRoute
 from litestar.testing import RequestFactory, TestClient
 from litestar.typing import FieldDefinition
 
 from litestar_vite import _compat
 from litestar_vite._compat import (
     DTO_SCHEMA_TAKES_HANDLER,
-    HAS_ENCODED_HEADERS,
     HAS_OWNERSHIP_LAYERS,
     HAS_V3_DI,
     HAS_V3_RESPONSE,
     _FallbackConsole,
     _LazyConsole,
-    _TrackedOptDict,
+    build_middleware_constraints,
     console,
     create_asgi_response,
     create_dto_openapi_schema,
+    create_openapi_parameters,
+    get_csrf_token,
+    get_openapi_context_types,
+    get_plugin,
     get_response_type_handler,
     has_inherited_route_opt,
-    install_inherited_opt_tracking,
+    is_channels_plugin_ws_handler,
+    iter_router_handlers,
+    iter_router_http_paths,
     register_typed_provider,
     resolve_include_in_schema,
     resolve_return_dto,
@@ -45,22 +55,30 @@ from litestar_vite._compat import (
     strip_rich_markup,
     to_asgi_response,
 )
+from litestar_vite._typing import module_installed
 
 EXPECTED_EXPORTS = (
     "DTO_SCHEMA_TAKES_HANDLER",
-    "HAS_ENCODED_HEADERS",
     "HAS_OWNERSHIP_LAYERS",
     "HAS_V3_DI",
     "HAS_V3_RESPONSE",
+    "LitestarCLIPrimitives",
     "_FallbackConsole",
     "_LazyConsole",
-    "_TrackedOptDict",
+    "build_middleware_constraints",
     "console",
     "create_asgi_response",
     "create_dto_openapi_schema",
+    "create_openapi_parameters",
+    "get_csrf_token",
+    "get_openapi_context_types",
+    "get_plugin",
     "get_response_type_handler",
     "has_inherited_route_opt",
-    "install_inherited_opt_tracking",
+    "is_channels_plugin_ws_handler",
+    "iter_router_handlers",
+    "iter_router_http_paths",
+    "load_litestar_cli_primitives",
     "register_typed_provider",
     "resolve_include_in_schema",
     "resolve_return_dto",
@@ -105,7 +123,6 @@ def test_compat_exports_all_required_symbols() -> None:
 def test_feature_flags_match_live_litestar_signatures() -> None:
     assert HAS_V3_DI is hasattr(litestar_di, "Provider")
     assert HAS_V3_RESPONSE is ("app" not in inspect.signature(Response.to_asgi_response).parameters)
-    assert HAS_ENCODED_HEADERS is ("encoded_headers" in inspect.signature(ASGIResponse.__init__).parameters)
     assert DTO_SCHEMA_TAKES_HANDLER is (
         "route_handler" in inspect.signature(AbstractDTO.create_openapi_schema).parameters
     )
@@ -141,7 +158,7 @@ def test_to_asgi_response_live_no_deprecation_warning() -> None:
     assert asgi_response.body == b'{"ok":true}'
 
 
-def test_to_asgi_response_v2_path_passes_app_none(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_to_asgi_response_v2_path_passes_app_none_and_merges_encoded_headers(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict[str, Any] = {}
 
     def spy_to_asgi_response(*, app: Any, request: Any, **kwargs: Any) -> ASGIResponse:
@@ -150,12 +167,20 @@ def test_to_asgi_response_v2_path_passes_app_none(monkeypatch: pytest.MonkeyPatc
         captured["kwargs"] = kwargs
         return ASGIResponse(body=b"ok", status_code=200)
 
+    original_headers = {"X-Test": "1"}
     monkeypatch.setattr(_compat, "HAS_V3_RESPONSE", False)
-    result = to_asgi_response(spy_to_asgi_response, "req", headers={"x-test": "1"})
+    result = to_asgi_response(
+        spy_to_asgi_response,
+        "req",
+        headers=original_headers,
+        encoded_headers=[(b"x-test", b"override"), (b"x-latin", b"latin-\xe9"), (b"x-latin", b"duplicate")],
+    )
     assert result.status_code == 200
     assert captured["app"] is None
     assert captured["request"] == "req"
-    assert captured["kwargs"] == {"headers": {"x-test": "1"}}
+    assert "encoded_headers" not in captured["kwargs"]
+    assert original_headers == {"X-Test": "1"}
+    assert captured["kwargs"] == {"headers": {"X-Test": "1", "x-latin": "latin-\xe9"}}
 
 
 def test_to_asgi_response_v3_path_strips_app_and_merges_encoded_headers(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -195,27 +220,7 @@ def test_to_asgi_response_v3_path_empty_encoded_headers_keeps_headers(monkeypatc
     assert captured["kwargs"]["headers"] is original_headers
 
 
-@pytest.mark.parametrize("has_encoded", [True, False])
-def test_create_asgi_response_live_and_without_encoded_headers(
-    monkeypatch: pytest.MonkeyPatch, has_encoded: bool
-) -> None:
-    real_has_encoded = _compat.HAS_ENCODED_HEADERS
-    real_asgi_response = ASGIResponse
-    if has_encoded and not real_has_encoded:
-
-        def v2_compat_asgi_response(*args: Any, encoded_headers: Any = None, **kwargs: Any) -> ASGIResponse:
-            merged: list[tuple[str, str]] = []
-            existing = kwargs.pop("headers", None)
-            if isinstance(existing, Mapping):
-                merged.extend((str(k), str(v)) for k, v in existing.items())
-            elif existing is not None:
-                merged.extend((str(k), str(v)) for k, v in existing)
-            if encoded_headers:
-                merged.extend((k.decode("latin-1"), v.decode("latin-1")) for k, v in encoded_headers)
-            return real_asgi_response(*args, headers=merged, **kwargs)
-
-        monkeypatch.setattr(_compat, "ASGIResponse", v2_compat_asgi_response)
-    monkeypatch.setattr(_compat, "HAS_ENCODED_HEADERS", has_encoded)
+def test_create_asgi_response_merges_encoded_headers_without_warning() -> None:
     caller_headers = {"x-other": "2"}
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
@@ -226,9 +231,8 @@ def test_create_asgi_response_live_and_without_encoded_headers(
             media_type="text/plain",
             status_code=200,
         )
-    if not has_encoded:
-        deprecation_warnings = [item for item in caught if issubclass(item.category, DeprecationWarning)]
-        assert deprecation_warnings == []
+    deprecation_warnings = [item for item in caught if issubclass(item.category, DeprecationWarning)]
+    assert deprecation_warnings == []
     assert caller_headers == {"x-other": "2"}
     assert response.headers.getall("link") == ["</a.css>; rel=preload", "</b.css>; rel=preload"]
     assert response.headers.get("x-other") == "2"
@@ -242,10 +246,7 @@ def test_create_asgi_response_live_and_without_encoded_headers(
         ([("x-dup", "1"), ("x-dup", "2")], [("x-dup", "1"), ("x-dup", "2")]),
     ],
 )
-def test_create_asgi_response_v3_header_shapes(
-    monkeypatch: pytest.MonkeyPatch, headers: Any, expected_other: list[tuple[str, str]]
-) -> None:
-    monkeypatch.setattr(_compat, "HAS_ENCODED_HEADERS", False)
+def test_create_asgi_response_header_shapes(headers: Any, expected_other: list[tuple[str, str]]) -> None:
     response = create_asgi_response(
         body=b"ok", headers=headers, encoded_headers=[(b"x-enc", b"latin-\xe9")], status_code=200
     )
@@ -307,65 +308,6 @@ def test_handler_fn_and_converter_helpers_on_live_handler() -> None:
     assert get_response_type_handler(registered) is wrapped_converter
 
 
-def test_tracked_opt_dict_preserves_dict_semantics() -> None:
-    empty = _TrackedOptDict()
-    assert empty == {}
-    assert empty._inherited_keys == frozenset()
-
-    tracked = _TrackedOptDict({"a": 1}, frozenset({"inherited_flag"}))
-    assert tracked == {"a": 1}
-    assert dict(tracked) == {"a": 1}
-    assert list(tracked.keys()) == ["a"]
-    copied = tracked.copy()
-    assert isinstance(copied, _TrackedOptDict)
-    assert copied == {"a": 1}
-    assert copied._inherited_keys == frozenset({"inherited_flag"})
-
-
-def test_install_inherited_opt_tracking_noop_when_ownership_layers_present(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(_compat, "HAS_OWNERSHIP_LAYERS", True)
-    original_merge = getattr(BaseRouteHandler, "merge", None)
-    install_inherited_opt_tracking()
-    assert getattr(BaseRouteHandler, "merge", None) is original_merge
-
-
-def test_install_inherited_opt_tracking_wraps_nested_merges_idempotently(monkeypatch: pytest.MonkeyPatch) -> None:
-    class _MergeLayer:
-        __slots__ = ("opt",)
-
-        def __init__(self, opt: dict[str, Any]) -> None:
-            self.opt = opt
-
-    def fake_merge(self: Any, *others: Any) -> Any:
-        combined: dict[str, Any] = {}
-        for other in others:
-            combined.update(other.opt)
-        combined.update(self.opt)
-        return _MergeLayer(combined)
-
-    monkeypatch.setattr(_compat, "HAS_OWNERSHIP_LAYERS", False)
-    monkeypatch.setattr(BaseRouteHandler, "merge", fake_merge, raising=False)
-
-    install_inherited_opt_tracking()
-    first_wrapped = getattr(BaseRouteHandler, "merge")
-    assert getattr(first_wrapped, "_litestar_vite_opt_tracked", False) is True
-    install_inherited_opt_tracking()
-    assert getattr(BaseRouteHandler, "merge") is first_wrapped
-
-    handler = _MergeLayer({"local": 1})
-    router = _MergeLayer({"from_router": True})
-    app_layer = _MergeLayer({"from_app": True})
-    merged_router = first_wrapped(handler, router)
-    merged_app = first_wrapped(merged_router, app_layer)
-
-    assert isinstance(merged_app.opt, _TrackedOptDict)
-    assert merged_app.opt == {"from_app": True, "from_router": True, "local": 1}
-    assert dict(merged_app.opt) == {"from_app": True, "from_router": True, "local": 1}
-    assert has_inherited_route_opt(merged_app, "from_router") is True
-    assert has_inherited_route_opt(merged_app, "from_app") is True
-    assert has_inherited_route_opt(merged_app, "local") is False
-
-
 def test_has_inherited_route_opt_live_layers_and_v3_app_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     class _DemoController(Controller):
         path = "/ctrl"
@@ -383,17 +325,18 @@ def test_has_inherited_route_opt_live_layers_and_v3_app_fallback(monkeypatch: py
             for route in app.routes
             if isinstance(route, HTTPRoute) and route.path == "/r/ctrl/item"
         )
-        assert has_inherited_route_opt(handler, "app_opt") is True
-        assert has_inherited_route_opt(handler, "router_opt") is True
-        assert has_inherited_route_opt(handler, "ctrl_opt") is True
-        assert has_inherited_route_opt(handler, "handler_opt") is False
+        assert has_inherited_route_opt(handler, "app_opt", app=app) is True
+        if HAS_OWNERSHIP_LAYERS:
+            assert has_inherited_route_opt(handler, "router_opt", app=app) is True
+            assert has_inherited_route_opt(handler, "ctrl_opt", app=app) is True
+        assert has_inherited_route_opt(handler, "handler_opt", app=app) is False
 
     monkeypatch.setattr(_compat, "HAS_OWNERSHIP_LAYERS", False)
-    v3_handler = SimpleNamespace(opt=_TrackedOptDict({"local": 1, "ancestor": 2}, frozenset({"ancestor"})))
+    v3_handler = SimpleNamespace(opt={"local": 1})
     v3_app = SimpleNamespace(opt={"app_only": True})
-    assert has_inherited_route_opt(v3_handler, "ancestor", app=v3_app) is True
     assert has_inherited_route_opt(v3_handler, "app_only", app=v3_app) is True
     assert has_inherited_route_opt(v3_handler, "local", app=v3_app) is False
+    assert has_inherited_route_opt(v3_handler, "app_only", app=None) is False
 
 
 def test_resolve_helpers_live_and_v3_direct_attributes(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -563,14 +506,151 @@ def test_strip_rich_markup(raw: str, expected: str) -> None:
 
 
 @pytest.mark.parametrize("error_type", [ImportError, ValueError])
-def test_module_available_handles_find_spec_errors(
+def test_module_installed_handles_find_spec_errors(
     monkeypatch: pytest.MonkeyPatch, error_type: type[Exception]
 ) -> None:
     def _boom(name: str) -> Any:
         raise error_type(name)
 
-    monkeypatch.setattr(importlib.util, "find_spec", _boom)
-    assert _compat._module_available("rich") is False
+    monkeypatch.setattr("litestar_vite._typing.find_spec", _boom)
+    assert module_installed("rich") is False
+
+
+def test_get_plugin_returns_instance_or_none() -> None:
+    class _RegisteredPlugin(InitPlugin):
+        pass
+
+    class _SubclassPlugin(_RegisteredPlugin):
+        pass
+
+    class _MissingPlugin(InitPlugin):
+        pass
+
+    plugin = _RegisteredPlugin()
+    app = Litestar(plugins=[plugin])
+    assert get_plugin(app, _RegisteredPlugin) is plugin
+    assert get_plugin(app, _MissingPlugin) is None
+    assert get_plugin(None, _RegisteredPlugin) is None
+
+    sub_plugin = _SubclassPlugin()
+    sub_app = Litestar(plugins=[sub_plugin])
+    assert get_plugin(sub_app, _RegisteredPlugin) is sub_plugin
+
+
+def test_get_csrf_token_live_and_absent() -> None:
+    @get("/token", sync_to_thread=False)
+    def read_token(request: Request[Any, Any, Any]) -> dict[str, str]:
+        return {"token": get_csrf_token(request)}
+
+    app_with_csrf = Litestar(route_handlers=[read_token], csrf_config=CSRFConfig(secret="test-secret-value"))
+    with TestClient(app=app_with_csrf) as client:
+        response = client.get("/token")
+        assert response.status_code == 200
+        assert isinstance(response.json()["token"], str)
+        assert response.json()["token"] != ""
+
+    app_without_csrf = Litestar(route_handlers=[read_token])
+    with TestClient(app=app_without_csrf) as client:
+        response = client.get("/token")
+        assert response.status_code == 200
+        assert response.json()["token"] == ""
+
+
+def test_build_middleware_constraints_when_unavailable_and_available(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(importlib, "import_module", lambda _name: (_ for _ in ()).throw(ModuleNotFoundError("missing")))
+    assert build_middleware_constraints(before=(object,)) is None
+
+    class _FakeConstraints:
+        def __init__(self, before: tuple[Any, ...] = ()) -> None:
+            self.before = before
+
+        def apply_before(self, target: Any) -> "_FakeConstraints":
+            return _FakeConstraints((*self.before, target))
+
+    fake_mod = ModuleType("litestar.middleware.constraints")
+    setattr(fake_mod, "MiddlewareConstraints", _FakeConstraints)
+    monkeypatch.setattr(importlib, "import_module", lambda _name: fake_mod)
+
+    target_before = object()
+    built = build_middleware_constraints(before=(target_before,))
+    assert built.before == (target_before,)
+
+
+def test_iter_router_handlers_and_http_paths_v2_and_v3() -> None:
+    class _NestedCtrl(Controller):
+        path = "/ctrl"
+
+        @get("/nested", sync_to_thread=False)
+        def nested(self) -> str:
+            return "ok"
+
+    @get("/", sync_to_thread=False)
+    def root() -> str:
+        return "ok"
+
+    router = Router(path="/api", route_handlers=[root, _NestedCtrl])
+    handlers = list(iter_router_handlers(router))
+    assert len(handlers) >= 2
+    paths = list(iter_router_http_paths(router))
+    assert "/api" in paths or "/api/" in paths
+    assert "/api/ctrl/nested" in paths
+    assert list(iter_router_http_paths(root)) == ["/"]
+    assert list(iter_router_http_paths(_NestedCtrl)) == ["/ctrl/nested"]
+
+    v3_nested = SimpleNamespace(path="/inner", route_handlers=[root])
+    v3_router = SimpleNamespace(path="/v3", route_handlers=[root, _NestedCtrl, v3_nested])
+    assert root in list(iter_router_handlers(v3_router))
+    v3_paths = list(iter_router_http_paths(v3_router))
+    assert "/v3/" in v3_paths
+    assert "/v3/ctrl/nested" in v3_paths
+
+
+@pytest.mark.parametrize("arbitrary", [True, False])
+def test_is_channels_plugin_ws_handler_detects_channels_and_ignores_user_ws(arbitrary: bool) -> None:
+    @websocket("/custom")
+    async def ws_handler_func(socket: WebSocket[Any, Any, Any]) -> None:
+        await socket.accept()
+
+    plugin = ChannelsPlugin(
+        backend=MemoryChannelsBackend(),
+        channels=None if arbitrary else ["updates"],
+        arbitrary_channels_allowed=arbitrary,
+        create_ws_route_handlers=True,
+        ws_handler_base_path="/ws",
+    )
+    app = Litestar(route_handlers=[ws_handler_func], plugins=[plugin])
+    ws_routes = {route.path: route.route_handler for route in app.routes if isinstance(route, WebSocketRoute)}
+
+    assert is_channels_plugin_ws_handler(ws_routes["/custom"], app) is False
+    generated_path = "/ws/{channel_name:str}" if arbitrary else "/ws/updates"
+    assert is_channels_plugin_ws_handler(ws_routes[generated_path], app) is True
+
+    app_without_channels = Litestar(route_handlers=[ws_handler_func])
+    plain_ws = next(route.route_handler for route in app_without_channels.routes if isinstance(route, WebSocketRoute))
+    assert is_channels_plugin_ws_handler(plain_ws, app_without_channels) is False
+
+
+def test_openapi_compat_helpers_prefer_public_exports_and_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    context_cls, creator_cls = get_openapi_context_types()
+    assert context_cls.__name__ == "OpenAPIContext"
+    assert creator_cls.__name__ == "SchemaCreator"
+
+    public_context = type("PublicOpenAPIContext", (), {})
+    public_creator = type("PublicSchemaCreator", (), {})
+    sentinel_params = [object()]
+
+    def public_create_params(ctx: Any, handler: Any, path_params: Any) -> Any:
+        del ctx, handler, path_params
+        return sentinel_params
+
+    public_mod = ModuleType("litestar.openapi")
+    setattr(public_mod, "OpenAPIContext", public_context)
+    setattr(public_mod, "SchemaCreator", public_creator)
+    setattr(public_mod, "create_parameters_for_handler", public_create_params)
+
+    monkeypatch.setattr(importlib, "import_module", lambda name: public_mod if name == "litestar.openapi" else None)
+    assert get_openapi_context_types() == (public_context, public_creator)
+    assert create_openapi_parameters(None, None, ()) is sentinel_params
 
 
 def test_fallback_console_strips_markup_and_ignores_kwargs(capsys: pytest.CaptureFixture[str]) -> None:

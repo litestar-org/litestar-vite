@@ -186,6 +186,90 @@ jobs:
       # ensure optional deps like sniffio are present for Litestar
       timeout: 60
 
+  test_bare_import:
+    name: "test (python 3.12, bare import, ${{ matrix.label }})"
+    runs-on: ubuntu-latest
+    continue-on-error: ${{ matrix.continue-on-error }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: "litestar v2"
+            install-extra: ""
+            uninstall-cli: true
+            continue-on-error: false
+          - label: "litestar v3"
+            install-extra: '--prerelease=allow "litestar @ git+https://github.com/litestar-org/litestar.git@main"'
+            uninstall-cli: false
+            continue-on-error: true
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Bare import smoke test without CLI extras
+        run: |
+          trap 'rm -rf .venv-bare' EXIT
+          uv venv .venv-bare --python 3.12
+          LITESTAR_VITE_SKIP_JS_BUILD=1 uv pip install --python .venv-bare/bin/python . ${{ matrix.install-extra }}
+          if [[ "${{ matrix.uninstall-cli }}" == "true" ]]; then
+            uv pip uninstall --python .venv-bare/bin/python click rich rich-click
+          fi
+          .venv-bare/bin/python - <<'PY'
+          import importlib
+          from pathlib import Path
+          import sys
+          import tempfile
+
+          import litestar_vite
+          import litestar_vite._compat
+
+          assert "click" not in sys.modules, "click should not be imported on bare import"
+          assert "rich" not in sys.modules, "rich should not be imported on bare import"
+          assert "litestar_vite._cli_compat" not in sys.modules, "_cli_compat should not be imported on bare import"
+
+          from litestar import Litestar
+          from litestar_vite import PathConfig, ViteConfig, VitePlugin
+          from litestar_vite.exceptions import MissingDependencyError
+
+          app = Litestar(plugins=[VitePlugin(ViteConfig())])
+          assert app is not None
+          assert "click" not in sys.modules, "click should not be imported during app construction"
+          assert "rich" not in sys.modules, "rich should not be imported during app construction"
+          assert "rich_click" not in sys.modules, "rich_click should not be imported during app construction"
+          assert "litestar.cli" not in sys.modules, "litestar.cli should not be imported during app construction"
+          assert "litestar_vite._cli_compat" not in sys.modules, "_cli_compat should not be imported during app construction"
+          assert isinstance(
+              litestar_vite._compat.console,
+              litestar_vite._compat._FallbackConsole,
+          )
+
+          from litestar_vite.doctor import ViteDoctor
+
+          with tempfile.TemporaryDirectory() as tmp:
+              root = Path(tmp)
+              (root / "vite.config.ts").write_text("export default { plugins: [litestar({ input: ['src/main.ts'] })] }")
+              doctor = ViteDoctor(ViteConfig(paths=PathConfig(root=root)))
+              doctor.run(show_config=True)
+
+          try:
+              importlib.import_module("litestar_vite.cli")
+          except MissingDependencyError as exc:
+              assert "litestar-vite[cli]" in str(exc), f"Unexpected error for litestar_vite.cli: {exc}"
+          else:
+              raise AssertionError("Expected MissingDependencyError importing litestar_vite.cli")
+          PY
+          rm -rf .venv-bare
+
   test_python_litestar_v3:
     name: "test (python 3.12, litestar v3)"
     runs-on: ubuntu-latest
@@ -203,56 +287,6 @@ jobs:
 
       - name: Set up Python
         run: uv python install 3.12
-
-      - name: Bare import smoke test without litestar[cli]
-        run: |
-          trap 'rm -rf .venv-bare' EXIT
-          uv venv .venv-bare --python 3.12
-          LITESTAR_VITE_SKIP_JS_BUILD=1 uv pip install --python .venv-bare/bin/python --prerelease=allow . "litestar @ git+https://github.com/litestar-org/litestar.git@main"
-          .venv-bare/bin/python - <<'PY'
-          import importlib
-          import sys
-
-          import litestar_vite
-          import litestar_vite._compat
-
-          assert "click" not in sys.modules, "click should not be imported on bare import"
-          assert "rich" not in sys.modules, "rich should not be imported on bare import"
-
-          from litestar import Litestar
-          from litestar.exceptions import MissingDependencyException
-          from litestar_vite import PathConfig, ViteConfig, VitePlugin
-
-          app = Litestar(plugins=[VitePlugin(ViteConfig())])
-          assert app is not None
-          assert "click" not in sys.modules, "click should not be imported during app construction"
-          assert "rich" not in sys.modules, "rich should not be imported during app construction"
-          assert "rich_click" not in sys.modules, "rich_click should not be imported during app construction"
-          assert "litestar.cli" not in sys.modules, "litestar.cli should not be imported during app construction"
-          assert isinstance(
-              litestar_vite._compat.console,
-              litestar_vite._compat._FallbackConsole,
-          )
-
-          from pathlib import Path
-          import tempfile
-
-          from litestar_vite.doctor import ViteDoctor
-
-          with tempfile.TemporaryDirectory() as tmp:
-              root = Path(tmp)
-              (root / "vite.config.ts").write_text("export default { plugins: [litestar({ input: ['src/main.ts'] })] }")
-              doctor = ViteDoctor(ViteConfig(paths=PathConfig(root=root)))
-              doctor.run(show_config=True)
-
-          try:
-              importlib.import_module("litestar_vite.cli")
-          except MissingDependencyException as exc:
-              assert "litestar[cli]" in str(exc), f"Unexpected error for litestar_vite.cli: {exc}"
-          else:
-              raise AssertionError("Expected MissingDependencyException importing litestar_vite.cli")
-          PY
-          rm -rf .venv-bare
 
       - name: Install dependencies
         run: uv sync --all-extras --dev

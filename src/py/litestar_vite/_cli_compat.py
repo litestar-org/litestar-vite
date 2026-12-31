@@ -5,9 +5,8 @@ import sys
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
-from litestar.exceptions import MissingDependencyException
-
-from litestar_vite._compat import strip_rich_markup
+from litestar_vite._compat import LitestarCLIPrimitives, load_litestar_cli_primitives, strip_rich_markup
+from litestar_vite.exceptions import MissingDependencyError
 
 __all__ = (
     "RICH_INSTALLED",
@@ -46,22 +45,11 @@ class ClickPrimitives:
         self.using_rich_click = using_rich_click
 
 
-class LitestarCLIPrimitives:
-    """Resolved Litestar CLI exception, environment, and group classes."""
-
-    __slots__ = ("cli_exception", "env", "group")
-
-    def __init__(self, *, cli_exception: Any, env: Any, group: Any) -> None:
-        self.cli_exception = cli_exception
-        self.env = env
-        self.group = group
-
-
 def load_click_primitives() -> ClickPrimitives:
     """Resolve Click decorators and types, preferring ``rich_click`` over plain ``click``.
 
     Raises:
-        MissingDependencyException: When neither ``rich_click`` nor ``click`` is installed.
+        MissingDependencyError: When neither ``rich_click`` nor ``click`` is installed.
 
     Returns:
         Resolved Click primitives along with whether ``rich_click`` was selected.
@@ -83,7 +71,7 @@ def load_click_primitives() -> ClickPrimitives:
     try:
         click_module: Any = importlib.import_module("click")
     except ImportError as exc:
-        raise MissingDependencyException(package="click", extra="cli") from exc
+        raise MissingDependencyError(package="click", extra="cli") from exc
 
     return ClickPrimitives(
         choice=click_module.Choice,
@@ -93,45 +81,6 @@ def load_click_primitives() -> ClickPrimitives:
         option=click_module.option,
         using_rich_click=False,
     )
-
-
-def load_litestar_cli_primitives() -> LitestarCLIPrimitives:
-    """Resolve Litestar CLI base classes, preferring public ``litestar.cli`` exports.
-
-    Checks ``litestar.cli`` first for forward compatibility with public CLI re-exports,
-    then falls back to ``litestar.cli._utils`` for Litestar 2.25+.
-
-    Raises:
-        MissingDependencyException: When Litestar CLI dependencies are unavailable.
-
-    Returns:
-        Resolved ``LitestarCLIException``, ``LitestarEnv``, and ``LitestarGroup`` classes.
-    """
-    last_error: ImportError | None = None
-    for module_name in ("litestar.cli", "litestar.cli._utils"):
-        try:
-            cli_module = importlib.import_module(module_name)
-        except ImportError as exc:
-            last_error = exc
-            continue
-
-        exc_cls = getattr(cli_module, "LitestarCLIException", None)
-        env_cls = getattr(cli_module, "LitestarEnv", None)
-        group_cls = getattr(cli_module, "LitestarGroup", None)
-        if exc_cls is not None and env_cls is not None and group_cls is not None:
-            return LitestarCLIPrimitives(cli_exception=exc_cls, env=env_cls, group=group_cls)
-
-    if isinstance(last_error, MissingDependencyException):
-        raise last_error
-    missing_name = getattr(last_error, "name", None) if last_error is not None else None
-    package = (
-        missing_name
-        if isinstance(missing_name, str) and missing_name and not missing_name.startswith("litestar")
-        else "click"
-    )
-    if last_error is not None:
-        raise MissingDependencyException(package=package, extra="cli") from last_error
-    raise MissingDependencyException(package=package, extra="cli")
 
 
 def _load_optional_click() -> Any:
