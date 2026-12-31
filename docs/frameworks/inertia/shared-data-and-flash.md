@@ -72,6 +72,16 @@ def save_settings(request: Request[Any, Any, Any]) -> InertiaRedirect:
     return InertiaRedirect(request, redirect_to="/settings")
 ```
 
+### How Flash & Validation State Crosses Redirects
+
+`flash()`, `error()`, `share()`, and `clear_history()` always stage into request `scope["state"]`, so same-request Inertia responses work with no session middleware or store. When a handler returns `InertiaRedirect` or `InertiaBack`:
+
+- **Signed redirect cookie (`InertiaConfig(redirect_cookie_secret=...)`)**: Serializes pending flash messages, validation errors, `clear_history`, and small JSON-serializable shared props into an HMAC-SHA256 signed, 60-second `HttpOnly; SameSite=Lax` cookie (`_inertia_state`, `Secure` on HTTPS). The next Inertia response reads and clears it without touching non-Inertia API requests or writing to a server-side session store.
+- **Litestar session middleware (`CookieBackendConfig` or `ServerSideSessionConfig`)**: Used automatically when `redirect_cookie_secret` is not set. Apps that use Litestar's `FlashPlugin` also continue to work because Inertia reads `_messages` from `request.session` without mutating clean sessions.
+
+!!! note
+    Use a stable shared secret across workers (for example from an environment variable) when configuring `redirect_cookie_secret`. Cookie payloads stay under browser limits (3,800 bytes); oversized or non-JSON-serializable `share()` entries are dropped with a warning while flash messages and validation errors are kept.
+
 ### Reading Flash Messages on the Client
 
 When `TypeGenConfig` runs (with `InertiaTypeGenConfig(include_default_flash=True)`), Litestar Vite generates `src/generated/inertia.d.ts` augmenting Inertia's `FlashDataType` with `FlashMessages` (`success?: string[]`, `error?: string[]`, `info?: string[]`, `warning?: string[]`):

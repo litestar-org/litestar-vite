@@ -50,7 +50,13 @@ from litestar_vite.inertia.helpers import (
 )
 from litestar_vite.inertia.plugin import InertiaPlugin
 from litestar_vite.inertia.request import InertiaDetails, InertiaRequest
-from litestar_vite.inertia.state import consume_clear_history, get_prop_eval_cache, persist_transient_state_for_redirect
+from litestar_vite.inertia.state import (
+    consume_clear_history,
+    consume_redirect_cookie_clear,
+    consume_redirect_cookie_clear_history,
+    get_prop_eval_cache,
+    persist_transient_state_for_redirect,
+)
 from litestar_vite.inertia.types import InertiaHeaderType, PageProps, ScrollPropsConfig
 from litestar_vite.loader import EarlyHintsASGIResponse, resolve_context_csp_nonce
 from litestar_vite.plugin import VitePlugin
@@ -732,6 +738,9 @@ class InertiaResponse(Response[T]):
                 route_component=inertia_info.route_component,
             )
         )
+        clear_cookie = consume_redirect_cookie_clear(resolved_request)
+        if clear_cookie is not None:
+            cookies = itertools.chain(cookies, (clear_cookie,))
 
         if inertia_info.is_inertia:
             resolved_media_type = get_enum_string_value(self.media_type or media_type or MediaType.JSON)
@@ -811,7 +820,7 @@ class InertiaExternalRedirect(Response[Any]):
             redirect_to: The URL to redirect to (can be external).
             **kwargs: Additional keyword arguments passed to the Response constructor.
         """
-        persist_transient_state_for_redirect(request)
+        persistence = persist_transient_state_for_redirect(request)
         location = quote(redirect_to, safe="/#%[]=:;$&()+,!?*@'~")
         if bool(InertiaDetails(request)):
             super().__init__(
@@ -824,6 +833,8 @@ class InertiaExternalRedirect(Response[Any]):
                 headers={"Location": location},
                 **kwargs,
             )
+        if persistence.cookie is not None:
+            self.set_cookie(persistence.cookie)
 
 
 class InertiaRedirect(Redirect):
@@ -845,7 +856,7 @@ class InertiaRedirect(Redirect):
             redirect_to: The URL to redirect to. Must be same-origin or relative.
             **kwargs: Additional keyword arguments passed to the Redirect constructor.
         """
-        persist_transient_state_for_redirect(request)
+        persistence = persist_transient_state_for_redirect(request)
         safe_url = _get_redirect_url(request, redirect_to)
         if _should_use_fragment_redirect(request, safe_url):
             self._uses_inertia_fragment_redirect = True
@@ -863,6 +874,8 @@ class InertiaRedirect(Redirect):
                 status_code=HTTP_307_TEMPORARY_REDIRECT if request.method == "GET" else HTTP_303_SEE_OTHER,
                 **kwargs,
             )
+        if persistence.cookie is not None:
+            self.set_cookie(persistence.cookie)
 
     def to_asgi_response(
         self,
@@ -1209,13 +1222,13 @@ def _resolve_encrypt_history(encrypt_history: "bool | None", inertia_plugin: "In
 
 def _resolve_clear_history(clear_history: bool, request: "Request[Any, Any, Any]") -> bool:
     local_clear_history = consume_clear_history(request)
+    cookie_clear_history = consume_redirect_cookie_clear_history(request)
     session_clear_history = False
     with contextlib.suppress(AttributeError, ImproperlyConfiguredException):
-        session_clear_history = cast(
-            "bool",
-            request.session.pop("_inertia_clear_history", False),  # pyright: ignore[reportUnknownMemberType,reportAttributeAccessIssue]
-        )
-    return clear_history or local_clear_history or session_clear_history
+        session = request.session
+        if "_inertia_clear_history" in session:
+            session_clear_history = bool(session.pop("_inertia_clear_history"))
+    return clear_history or local_clear_history or cookie_clear_history or session_clear_history
 
 
 def _merge_deferred_props(target: "dict[str, list[str]]", source: "Mapping[str, list[str]]") -> None:

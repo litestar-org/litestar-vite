@@ -4,6 +4,10 @@ Notable changes to this project are documented in this file.
 
 ## Unreleased
 
+### Added
+
+- Added `InertiaConfig.redirect_cookie_secret` to persist Inertia redirect state (`flash`, `errors`, `clear_history`, and JSON-serializable `share()` props) in an HMAC-SHA256 signed, 60-second `HttpOnly; SameSite=Lax` cookie (`_inertia_state`) without requiring Litestar session middleware or a server-side store; when configured, redirect writes use the cookie instead of `request.session` while still reading `request.session["_messages"]` when present.
+
 ### Changed
 
 - Removed import-time `BaseRouteHandler.merge` monkey-patching (`install_inherited_opt_tracking()` and `_TrackedOptDict`) from `litestar_vite._compat`; on Litestar 3, `litestar_vite_route` declarations on a `Router` or `Controller` that match a hidden handler's name now export that route (while `app.opt` declarations remain ignored and Litestar 2 keeps handler-only `ownership_layers` checks). ([#406](https://github.com/litestar-org/litestar-vite/issues/406))

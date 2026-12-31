@@ -960,6 +960,20 @@ def test_inertia_config_extra_static_page_props_rejects_nested_dynamic_props(
     assert "share()" in message
 
 
+@pytest.mark.parametrize("secret", ["super-secret", b"byte-secret"])
+def test_inertia_config_redirect_cookie_secret_hidden_from_repr(secret: str | bytes) -> None:
+    cfg = InertiaConfig(redirect_cookie_secret=secret)
+    assert cfg.redirect_cookie_secret == secret
+    assert "super-secret" not in repr(cfg)
+    assert "byte-secret" not in repr(cfg)
+
+
+@pytest.mark.parametrize("empty_secret", ["", b""])
+def test_inertia_config_redirect_cookie_secret_rejects_empty(empty_secret: str | bytes) -> None:
+    with pytest.raises(ValueError, match="redirect_cookie_secret"):
+        InertiaConfig(redirect_cookie_secret=empty_secret)
+
+
 def test_validate_mode_rejects_negative_ssr_timeout() -> None:
     ssr = InertiaSSRConfig(timeout=1.0)
     ssr.timeout = -1.0
