@@ -22,7 +22,7 @@ When `ViteConfig(types=True)` (or `TypeGenConfig(...)`) is enabled, Litestar Vit
 
 On application startup (or when running `litestar assets generate-types`), Litestar Vite inspects the initialized `Litestar` instance:
 
-- **OpenAPI Schema (`codegen/_openapi.py`)**: Confines all Litestar OpenAPI access (`OpenAPISupport`, `SchemaCreator`, `build_schema_name_map`) to a single private seam, serializing a deterministic OpenAPI 3.1 document with sorted keys.
+- **OpenAPI Schema (`codegen/_openapi.py`)**: Confines all Litestar OpenAPI access (`OpenAPISupport`, `SchemaCreator`) to a single private seam, serializing a deterministic OpenAPI 3.1 document with sorted keys.
 - **Route Metadata (`codegen/_routes.py`)**: Extracts HTTP and WebSocket routes (`extract_route_metadata`), typed path and query parameters, `operationId` links, and Inertia `component` annotations while excluding internal proxy/HMR endpoints.
 - **Inertia Page Metadata (`codegen/_inertia.py`)**: Maps every route with `component="..."` to its return-type schema reference or inline TypeScript type, plus registered `InertiaConfig` shared props.
 - **AsyncAPI 3.0 Channels (`generate_asyncapi_schema`)**: When `litestar-asyncapi` (`AsyncAPIPlugin`) or `ChannelsPlugin` is registered, exports WebSocket and pub/sub channel payloads to `asyncapi.json` (and unlinks stale `asyncapi.json` / `channels.ts` files if the plugin is removed).

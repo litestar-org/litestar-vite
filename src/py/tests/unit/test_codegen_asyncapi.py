@@ -1,7 +1,7 @@
 """Unit tests for AsyncAPI plugin discovery, normalization, and export."""
 
 import importlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +13,6 @@ from litestar.channels.backends.memory import MemoryChannelsBackend
 from litestar.config.app import AppConfig
 from litestar.handlers import websocket_listener
 from litestar.params import FromPath
-from litestar.plugins import InitPlugin
 from litestar.response import ServerSentEvent
 from litestar_asyncapi import AsyncAPIConfig, ChannelDefinition, DocsConfig, MessageDefinition, OperationDefinition
 from litestar_asyncapi import AsyncAPIPlugin as RealAsyncAPIPlugin
@@ -49,18 +48,8 @@ _SKIP_ASYNCAPI_V3 = pytest.mark.skipif(
 )
 
 
-@dataclass
-class _FakeDocsConfig:
-    path: str = "/asyncapi"
-
-
-@dataclass
-class _FakeAsyncAPIConfig:
-    docs: _FakeDocsConfig = field(default_factory=_FakeDocsConfig)
-
-
-class AsyncAPIPlugin(InitPlugin):
-    """Test double for duck-typed litestar-asyncapi plugin."""
+class AsyncAPIPlugin(RealAsyncAPIPlugin):
+    """Test double subclassing litestar-asyncapi's AsyncAPIPlugin."""
 
     def __init__(
         self,
@@ -70,18 +59,21 @@ class AsyncAPIPlugin(InitPlugin):
         raise_err: bool = False,
         json_bytes: bytes | None = None,
     ) -> None:
+        super().__init__(config=AsyncAPIConfig(docs=DocsConfig(path=docs_path)))
         self.doc = doc
-        self.config = _FakeAsyncAPIConfig(docs=_FakeDocsConfig(path=docs_path))
         self.raise_err = raise_err
         self.json_bytes = json_bytes
 
     def on_app_init(self, app_config: AppConfig) -> AppConfig:
         return app_config
 
-    def get_asyncapi_schema(self, app: Any) -> Any:
+    def get_asyncapi_document(self, app: Any) -> Any:
         if self.raise_err:
             raise TypeError("Simulated plugin exception")
         return self.doc
+
+    def get_asyncapi_schema(self, app: Any) -> Any:
+        return self.get_asyncapi_document(app)
 
     def get_asyncapi_json(self, app: Any) -> bytes:
         if self.json_bytes is not None:

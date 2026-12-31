@@ -8,10 +8,14 @@ Notable changes to this project are documented in this file.
 
 - Removed import-time `BaseRouteHandler.merge` monkey-patching (`install_inherited_opt_tracking()` and `_TrackedOptDict`) from `litestar_vite._compat`; on Litestar 3, `litestar_vite_route` declarations on a `Router` or `Controller` that match a hidden handler's name now export that route (while `app.opt` declarations remain ignored and Litestar 2 keeps handler-only `ownership_layers` checks). ([#406](https://github.com/litestar-org/litestar-vite/issues/406))
 - Declared direct runtime dependencies `anyio>=4.0` and `msgspec>=0.18.0` in `pyproject.toml` and removed unused `typing_extensions`. ([#406](https://github.com/litestar-org/litestar-vite/issues/406))
-- Updated `llms.txt` and `llms-full.txt` to reflect current dependencies and `litestar.plugins.jinja` / `litestar_htmx` imports.
+- Updated `llms.txt`, `llms-full.txt`, and `docs/architecture/codegen-pipeline.md` to reflect current dependencies, `litestar.plugins.jinja` / `litestar_htmx` imports, and `codegen/_openapi.py` exports.
+- Preferred `AsyncAPIPlugin.get_asyncapi_document()` (`litestar-asyncapi>=0.5.0`, falling back to `get_asyncapi_schema()`), switched runtime plugin lookups in `loader`, `plugin`, `fragments`, and `codegen` to `isinstance`-based `get_plugin()`, detected `ChannelsPlugin` WebSocket handlers by identity rather than handler name, and validated hot-file targets strictly as bare HTTP(S) origins in `ViteAssetLoader._read_hot_target()`. ([#406](https://github.com/litestar-org/litestar-vite/issues/406))
+- Attached Litestar 3 `MiddlewareConstraints` to `ProxyHeadersMiddleware` (before `ViteProxyMiddleware`) and added async base HTML helpers (`needs_async_html_load()`, `get_base_html()`, and `render_with_base_html()`) to `AppHandler`. ([#406](https://github.com/litestar-org/litestar-vite/issues/406))
 
 ### Fixed
 
+- Fixed `_get_vite_plugin()` in `litestar_vite.loader` to return `None` via `get_plugin()` instead of raising `KeyError` when `VitePlugin` is not registered. ([#406](https://github.com/litestar-org/litestar-vite/issues/406))
+- Updated `VitePlugin.on_app_init()` to use `signature_namespace.setdefault(...)` and dropped the redundant `Request` entry so user-provided signature namespace entries are preserved. ([#406](https://github.com/litestar-org/litestar-vite/issues/406))
 - Updated `load_click_primitives()` in `litestar_vite._cli_compat` and `load_litestar_cli_primitives()` in `litestar_vite._compat` to raise `litestar_vite.exceptions.MissingDependencyError` naming `litestar-vite[cli]` instead of `litestar[cli]`. ([#406](https://github.com/litestar-org/litestar-vite/issues/406))
 - Normalized `encoded_headers` into `headers` unconditionally in `to_asgi_response()` and `create_asgi_response()` in `litestar_vite._compat`, eliminating Litestar 2.25 deprecation warnings (duplicate header names in `encoded_headers` fold to the first value on `to_asgi_response()`). ([#406](https://github.com/litestar-org/litestar-vite/issues/406))
 

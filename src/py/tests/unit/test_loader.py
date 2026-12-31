@@ -426,3 +426,12 @@ def test_vite_asset_loader_post_transform_index_sync_proxy_token_header(
         assert captured[0].headers.get("x-litestar-proxy-token") == proxy_token
     else:
         assert "x-litestar-proxy-token" not in captured[0].headers
+
+
+def test_template_callables_return_empty_when_vite_plugin_unregistered() -> None:
+    """Template callables return empty output instead of raising KeyError when VitePlugin is absent."""
+    app = Litestar(route_handlers=[])
+    req = RequestFactory(app=app).get("/")
+
+    assert render_hmr_client({"request": req}) == markupsafe.Markup("")
+    assert render_asset_tag({"request": req}, "src/main.ts") == markupsafe.Markup("")

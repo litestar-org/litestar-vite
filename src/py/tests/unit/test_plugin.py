@@ -1,6 +1,7 @@
 """Tests for VitePlugin functionality and integration."""
 
 import gc
+import importlib
 import logging
 import signal
 import subprocess
@@ -3015,3 +3016,44 @@ def test_template_mode_preserves_default_litestar_json_404(tmp_path: Path) -> No
     assert response.status_code == 404
     assert response.headers["content-type"] == "application/json"
     assert response.json() == {"status_code": 404, "detail": "Not Found"}
+
+
+def test_vite_plugin_preserves_existing_signature_namespace_and_omits_request(tmp_path: Path) -> None:
+    """VitePlugin uses setdefault for signature_namespace entries and does not inject Request."""
+    custom_response = object()
+    custom_config = object()
+    cfg = ViteConfig(
+        mode="template",
+        dev_mode=False,
+        paths=PathConfig(root=tmp_path, bundle_dir=tmp_path),
+        runtime=RuntimeConfig(set_static_folders=False, set_environment=False),
+    )
+    plugin = VitePlugin(config=cfg)
+    app_config = AppConfig(signature_namespace={"Response": custom_response, "ViteConfig": custom_config})
+
+    plugin.on_app_init(app_config)
+
+    assert app_config.signature_namespace["Response"] is custom_response
+    assert app_config.signature_namespace["ViteConfig"] is custom_config
+    assert "Request" not in app_config.signature_namespace
+
+
+def test_proxy_headers_middleware_constraints_enforces_order_on_v3(tmp_path: Path) -> None:
+    """ProxyHeadersMiddleware enforces ordering before ViteProxyMiddleware on Litestar 3 and stays None on v2."""
+    try:
+        constraints_mod = importlib.import_module("litestar.middleware.constraints")
+    except ImportError:
+        assert ProxyHeadersMiddleware.constraints is None
+        return
+
+    assert ProxyHeadersMiddleware.constraints is not None
+    hotfile = tmp_path / "hot"
+    hotfile.write_text("http://127.0.0.1:5173")
+    proxy_mw = ViteProxyMiddleware(hotfile_path=hotfile)
+    headers_mw = ProxyHeadersMiddleware(trusted_hosts="127.0.0.1")
+
+    valid_app = Litestar(route_handlers=[], middleware=[headers_mw, proxy_mw])
+    assert valid_app is not None
+
+    with pytest.raises(constraints_mod.ConstraintViolationError):
+        Litestar(route_handlers=[], middleware=[proxy_mw, headers_mw])

@@ -41,7 +41,7 @@ import httpx2
 from litestar import MediaType, Response
 from litestar.config.csrf import CSRFConfig
 
-from litestar_vite._compat import console
+from litestar_vite._compat import console, get_plugin
 from litestar_vite.codegen import asyncapi_docs_paths
 from litestar_vite.config import InertiaConfig, TypeGenConfig
 from litestar_vite.utils import read_bridge_config
@@ -813,12 +813,8 @@ def get_litestar_route_prefixes(app: "Litestar") -> tuple[str, ...]:
     """
     from litestar_vite.plugin._core import VitePlugin
 
-    try:
-        plugin = app.plugins.get(VitePlugin)
-    except (AttributeError, KeyError):
-        result = build_litestar_route_prefixes(app)
-    else:
-        result = plugin.get_route_prefixes(app)
+    plugin = get_plugin(app, VitePlugin)
+    result = build_litestar_route_prefixes(app) if plugin is None else plugin.get_route_prefixes(app)
 
     if is_proxy_debug():
         console.print(f"[dim][route-detection] Cached prefixes: {result}[/]")

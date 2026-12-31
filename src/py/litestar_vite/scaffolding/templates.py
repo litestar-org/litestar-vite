@@ -3,13 +3,8 @@
 This module defines the available framework templates and their configurations.
 """
 
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from enum import StrEnum
-
-
-def _str_list_factory() -> list[str]:
-    return []
 
 
 class FrameworkType(StrEnum):
@@ -36,9 +31,6 @@ class FrameworkType(StrEnum):
     HTMX_NO_JINJA = "htmx-no-jinja"
     ANGULAR = "angular"
     ANGULAR_CLI = "angular-cli"
-
-
-_ListStrFactory: Callable[[], list[str]] = _str_list_factory
 
 
 CURRENT_NPM_VERSION_RANGES: dict[str, str] = {
@@ -107,11 +99,11 @@ class FrameworkTemplate:
     """Concise description shown in the CLI template selector."""
     vite_plugin: "str | None" = None
     """Vite framework plugin package name imported in `vite.config.ts`, if any."""
-    dependencies: list[str] = field(default_factory=_ListStrFactory)
+    dependencies: list[str] = field(default_factory=list[str])
     """Runtime NPM package names added to `package.json` `dependencies`."""
-    dev_dependencies: list[str] = field(default_factory=_ListStrFactory)
+    dev_dependencies: list[str] = field(default_factory=list[str])
     """Development NPM package names added to `package.json` `devDependencies`."""
-    files: list[str] = field(default_factory=_ListStrFactory)
+    files: list[str] = field(default_factory=list[str])
     """Relative file paths rendered by `generate_project` for this template."""
     uses_typescript: bool = True
     """Whether the template uses TypeScript by default."""

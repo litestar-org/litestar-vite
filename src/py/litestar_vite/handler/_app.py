@@ -19,9 +19,8 @@ import httpx2
 from litestar import get
 from litestar.exceptions import ImproperlyConfiguredException, SerializationException
 from litestar.serialization import decode_json, encode_json
-from litestar.utils.empty import value_or_default
-from litestar.utils.scope.state import ScopeState
 
+from litestar_vite._compat import get_csrf_token
 from litestar_vite.config import InertiaConfig
 from litestar_vite.handler._routing import spa_cache_key_builder, spa_handler_dev, spa_handler_prod
 from litestar_vite.html_transform import (
@@ -32,8 +31,7 @@ from litestar_vite.html_transform import (
     set_data_attribute,
     transform_asset_urls,
 )
-from litestar_vite.loader import ViteAssetLoader
-from litestar_vite.plugin._utils import get_bridge_proxy_token
+from litestar_vite.loader import ViteAssetLoader, post_vite_transform_index_sync
 from litestar_vite.utils import get_static_resource_path, read_hotfile_url
 
 if TYPE_CHECKING:
@@ -247,6 +245,15 @@ class AppHandler:
         """
         return self._shell_cache_expires_at is not None and time.monotonic() >= self._shell_cache_expires_at
 
+    def _apply_loaded_index_html(self, raw_bytes: bytes) -> None:
+        """Decode, transform, and store loaded ``index.html`` bytes."""
+        html = self._transform_asset_urls_in_html(raw_bytes.decode("utf-8"))
+        self._cached_html = html
+        self._cached_bytes = html.encode("utf-8")
+        self._cached_transformed_html = None
+        self._preload_headers = None
+        self._update_shell_cache_expiry()
+
     async def _load_index_html_async(self) -> None:
         """Load and cache index.html asynchronously."""
         resolved_path: anyio.Path | None = None
@@ -259,15 +266,7 @@ class AppHandler:
         if resolved_path is None:
             self._raise_index_not_found()
 
-        raw_bytes = await resolved_path.read_bytes()
-        html = raw_bytes.decode("utf-8")
-        html = self._transform_asset_urls_in_html(html)
-
-        self._cached_html = html
-        self._cached_bytes = html.encode("utf-8")
-        self._cached_transformed_html = None
-        self._preload_headers = None
-        self._update_shell_cache_expiry()
+        self._apply_loaded_index_html(await resolved_path.read_bytes())
 
     def _load_index_html_sync(self) -> None:
         """Load and cache index.html synchronously."""
@@ -281,15 +280,7 @@ class AppHandler:
         if resolved_path is None:
             self._raise_index_not_found()
 
-        raw_bytes = resolved_path.read_bytes()
-        html = raw_bytes.decode("utf-8")
-        html = self._transform_asset_urls_in_html(html)
-
-        self._cached_html = html
-        self._cached_bytes = html.encode("utf-8")
-        self._cached_transformed_html = None
-        self._preload_headers = None
-        self._update_shell_cache_expiry()
+        self._apply_loaded_index_html(resolved_path.read_bytes())
 
     def _raise_index_not_found(self) -> NoReturn:
         """Raise an exception when index.html is not found.
@@ -314,33 +305,34 @@ class AppHandler:
         """
         return self._config.resolve_manifest_path()
 
+    def _parse_manifest_bytes(self, content: bytes) -> None:
+        """Decode raw Vite manifest JSON bytes into ``self._manifest``."""
+        try:
+            self._manifest = decode_json(content)
+        except SerializationException as exc:
+            logger.warning("Failed to parse Vite manifest JSON: %s", exc)
+
     async def _load_manifest_async(self) -> None:
         """Asynchronously load the Vite manifest for asset URL transformation."""
         manifest_path = anyio.Path(self._get_manifest_path())
         try:
             if await manifest_path.exists():
-                content = await manifest_path.read_bytes()
-                self._manifest = decode_json(content)
+                self._parse_manifest_bytes(await manifest_path.read_bytes())
             else:
                 self._manifest = {}
         except OSError as exc:
             logger.warning("Failed to read Vite manifest file: %s", exc)
-        except SerializationException as exc:
-            logger.warning("Failed to parse Vite manifest JSON: %s", exc)
 
     def _load_manifest_sync(self) -> None:
         """Synchronously load the Vite manifest for asset URL transformation."""
         manifest_path = self._get_manifest_path()
         try:
             if manifest_path.exists():
-                content = manifest_path.read_bytes()
-                self._manifest = decode_json(content)
+                self._parse_manifest_bytes(manifest_path.read_bytes())
             else:
                 self._manifest = {}
         except OSError as exc:
             logger.warning("Failed to read Vite manifest file: %s", exc)
-        except SerializationException as exc:
-            logger.warning("Failed to parse Vite manifest JSON: %s", exc)
 
     def _transform_asset_urls_in_html(self, html: str) -> str:
         """Transform source asset URLs to production hashed URLs using manifest.
@@ -426,16 +418,6 @@ class AppHandler:
         )
 
     @staticmethod
-    def _post_vite_json_sync(endpoint: str, payload: dict[str, Any]) -> str:
-        """Transform HTML through the Vite development server."""
-        headers = {"X-Litestar-Proxy-Token": token} if (token := get_bridge_proxy_token()) else None
-        client = httpx2.Client(timeout=5.0, trust_env=False)
-        with client:
-            response = client.post(endpoint, json=payload, headers=headers)
-            response.raise_for_status()
-            return response.text
-
-    @staticmethod
     def _fetch_vite_url_sync(target_url: str) -> str:
         """Fetch HTML from Vite, following its development redirects."""
         client = httpx2.Client(timeout=5.0, trust_env=False)
@@ -454,7 +436,7 @@ class AppHandler:
             msg = "Vite URL not resolved. Ensure initialize_async() was called for dev mode."
             raise ImproperlyConfiguredException(msg)
         endpoint = f"{self._vite_url.rstrip('/')}/__litestar__/transform-index"
-        return await anyio.to_thread.run_sync(self._post_vite_json_sync, endpoint, {"url": url, "html": html})
+        return await anyio.to_thread.run_sync(post_vite_transform_index_sync, endpoint, {"url": url, "html": html})
 
     def _transform_html_with_vite_sync(self, html: str, url: str) -> str:
         """Transform HTML using the Vite dev server pipeline (sync).
@@ -469,7 +451,7 @@ class AppHandler:
             msg = "Vite URL not resolved. Ensure initialize_sync() was called for dev mode."
             raise ImproperlyConfiguredException(msg)
         endpoint = f"{self._vite_url.rstrip('/')}/__litestar__/transform-index"
-        return self._post_vite_json_sync(endpoint, {"url": url, "html": html})
+        return post_vite_transform_index_sync(endpoint, {"url": url, "html": html})
 
     async def _get_dev_html(self, request: "Request[Any, Any, Any]") -> str:
         """Resolve dev HTML for SPA or hybrid modes.
@@ -481,7 +463,9 @@ class AppHandler:
             if self._cached_html is None:
                 await self._load_index_html_async()
             base_html = self._cached_html or ""
-            request_url = request.url.path or "/"
+            path = request.url.path or "/"
+            query = getattr(request.url, "query", None)
+            request_url = f"{path}?{query}" if isinstance(query, str) and query else path
             try:
                 return await self._transform_html_with_vite(base_html, request_url)
             except Exception as exc:  # noqa: BLE001
@@ -507,16 +491,69 @@ class AppHandler:
                 return self._inject_dev_scripts(base_html)
         return self._proxy_to_dev_server_sync()
 
-    def _get_csrf_token(self, request: "Request[Any, Any, Any]") -> "str | None":
-        """Extract CSRF token from the request scope.
+    def _sync_csrf_config_from_request(self, request: "Request[Any, Any, Any]") -> None:
+        """Populate cached CSRF cookie/header names from ``request.app.csrf_config``."""
+        if (self._csrf_cookie_name is None or self._csrf_header_name is None) and hasattr(request, "app"):
+            app_csrf = getattr(request.app, "csrf_config", None)
+            if (
+                app_csrf is not None
+                and hasattr(app_csrf, "cookie_name")
+                and hasattr(app_csrf, "header_name")
+                and type(app_csrf).__name__ not in ("Mock", "MagicMock", "AsyncMock")
+            ):
+                if self._csrf_cookie_name is None:
+                    self._csrf_cookie_name = getattr(app_csrf, "cookie_name", None)
+                if self._csrf_header_name is None:
+                    self._csrf_header_name = getattr(app_csrf, "header_name", None)
+
+    def needs_async_html_load(self) -> bool:
+        """Return whether loading the base SPA HTML requires async I/O.
+
+        Returns:
+            True when uninitialized, in dev hot-reload mode, or the cached HTML
+            shell is missing or expired.
+        """
+        return (
+            not self._initialized
+            or (self._config.is_dev_mode and self._config.hot_reload)
+            or self._cached_html is None
+            or self._is_shell_cache_expired()
+        )
+
+    async def get_base_html(self, request: "Request[Any, Any, Any]") -> str:
+        """Asynchronously load the base SPA HTML shell without injecting page data.
 
         Args:
             request: Incoming request.
 
         Returns:
-            The CSRF token, or None if not present.
+            Base SPA HTML string ready for synchronous transformation.
         """
-        return value_or_default(ScopeState.from_scope(request.scope).csrf_token, None)
+        if not self._initialized:
+            await self.initialize_async()
+        self._sync_csrf_config_from_request(request)
+        if self._config.is_dev_mode and self._config.hot_reload:
+            return await self._get_dev_html(request)
+        if self._cached_html is None or self._is_shell_cache_expired():
+            await self._load_index_html_async()
+        return self._cached_html or ""
+
+    def render_with_base_html(
+        self, base_html: str, *, page_data: "dict[str, Any] | None" = None, csrf_token: "str | None" = None
+    ) -> str:
+        """Transform a pre-loaded base HTML shell synchronously without I/O.
+
+        Args:
+            base_html: Pre-loaded SPA HTML shell.
+            page_data: Optional page data to inject (e.g., Inertia page props).
+            csrf_token: Optional CSRF token to inject.
+
+        Returns:
+            The rendered HTML string.
+        """
+        if self._spa_config is None and page_data is None:
+            return base_html
+        return self._transform_html(base_html, page_data, csrf_token)
 
     async def get_html(self, request: "Request[Any, Any, Any]", *, page_data: "dict[str, Any] | None" = None) -> str:
         """Get the HTML for the SPA with optional transformations.
@@ -537,36 +574,14 @@ class AppHandler:
 
         needs_transform = self._spa_config is not None or page_data is not None
         needs_csrf = self._spa_config is not None and self._spa_config.inject_csrf
-        csrf_token = self._get_csrf_token(request) if needs_csrf else None
+        csrf_token = (get_csrf_token(request) or None) if needs_csrf else None
 
-        if (self._csrf_cookie_name is None or self._csrf_header_name is None) and hasattr(request, "app"):
-            app_csrf = getattr(request.app, "csrf_config", None)
-            if (
-                app_csrf is not None
-                and hasattr(app_csrf, "cookie_name")
-                and hasattr(app_csrf, "header_name")
-                and type(app_csrf).__name__ not in ("Mock", "MagicMock", "AsyncMock")
-            ):
-                if self._csrf_cookie_name is None:
-                    self._csrf_cookie_name = getattr(app_csrf, "cookie_name", None)
-                if self._csrf_header_name is None:
-                    self._csrf_header_name = getattr(app_csrf, "header_name", None)
-
-        if self._config.is_dev_mode and self._config.hot_reload:
-            html = await self._get_dev_html(request)
-            if needs_transform:
-                html = self._transform_html(html, page_data, csrf_token)
-            return html
-
-        if self._cached_html is None or self._is_shell_cache_expired():
-            await self._load_index_html_async()
-
-        base_html = self._cached_html or ""
+        base_html = await self.get_base_html(request)
 
         if not needs_transform:
             return base_html
 
-        if page_data is not None or csrf_token is not None:
+        if (self._config.is_dev_mode and self._config.hot_reload) or page_data is not None or csrf_token is not None:
             return self._transform_html(base_html, page_data, csrf_token)
 
         if self._spa_config is not None and self._spa_config.cache_transformed_html:
