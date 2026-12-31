@@ -1,13 +1,13 @@
 """AsyncAPI plugin discovery and document normalization for Litestar."""
 
-import contextlib
 import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import unquote
 
-import msgspec
+from litestar.serialization import decode_json
 
+from litestar_vite._compat import get_plugin
 from litestar_vite.typing import ASYNCAPI_INSTALLED
 
 if TYPE_CHECKING:
@@ -55,9 +55,6 @@ def channel_key_base(normalized_address: str) -> str:
     return "__".join(segments) or "root"
 
 
-_channel_key_base = channel_key_base
-
-
 @dataclass(slots=True)
 class ChannelKeyAllocator:
     """Allocate collision-safe channel keys across realtime sources."""
@@ -94,9 +91,6 @@ class ChannelKeyAllocator:
         self.taken.add(candidate)
         self.assigned[pair] = candidate
         return candidate
-
-
-_ChannelKeyAllocator = ChannelKeyAllocator
 
 
 def _unescape_json_pointer(segment: str) -> str:
@@ -138,15 +132,9 @@ def find_asyncapi_plugin(app: "Litestar") -> Any | None:
     if not ASYNCAPI_INSTALLED:
         return None
 
-    plugins = getattr(app, "plugins", None)
-    if plugins is not None and hasattr(plugins, "get"):
-        with contextlib.suppress(KeyError, AttributeError):
-            from litestar_asyncapi import AsyncAPIPlugin
+    from litestar_asyncapi import AsyncAPIPlugin
 
-            return plugins.get(AsyncAPIPlugin)
-        with contextlib.suppress(KeyError, AttributeError):
-            return plugins.get("AsyncAPIPlugin")
-    return None
+    return get_plugin(app, AsyncAPIPlugin)
 
 
 def asyncapi_docs_paths(app: "Litestar") -> tuple[str, ...]:
@@ -241,12 +229,12 @@ def _matches_channel_ref(ch_ref: Any, old_key: str) -> bool:
 
 
 def _prepare_channels(
-    raw_channels: dict[str, Any], raw_operations: dict[str, Any], allocator: _ChannelKeyAllocator
+    raw_channels: dict[str, Any], raw_operations: dict[str, Any], allocator: ChannelKeyAllocator
 ) -> tuple[dict[str, dict[str, Any]], dict[str, str]]:
     """Normalize and re-key channels with collision-safe names.
 
     Iterates each raw channel, associates matching operations, derives protocol bindings
-    if absent, and allocates a deterministic channel key using _ChannelKeyAllocator.
+    if absent, and allocates a deterministic channel key using ChannelKeyAllocator.
 
     Args:
         raw_channels: Dictionary of raw channels from the source document.
@@ -465,7 +453,7 @@ def normalize_asyncapi_document(document: dict[str, Any]) -> dict[str, Any]:
 
     1. The asyncapi version string is present (defaults to '3.1.0' when absent).
     2. Channels are re-keyed into collision-safe litestar-vite format using
-       _ChannelKeyAllocator with protocol-aware source selection.
+       ChannelKeyAllocator with protocol-aware source selection.
     3. Every channel has an explicit bindings dictionary with protocol markers.
     4. Operation, reply, channel message/payload, and component $ref pointers match
        the allocated channel keys.
@@ -488,7 +476,7 @@ def normalize_asyncapi_document(document: dict[str, Any]) -> dict[str, Any]:
         cast("dict[str, Any]", document.get("operations")) if isinstance(document.get("operations"), dict) else {}
     )
 
-    allocator = _ChannelKeyAllocator()
+    allocator = ChannelKeyAllocator()
     prepared_channels, old_to_new_keys = _prepare_channels(raw_channels, raw_operations, allocator)
     normalized["channels"] = _rewrite_channel_pointers(prepared_channels, old_to_new_keys)
     normalized["operations"] = _rewrite_operation_references(raw_operations, old_to_new_keys)
@@ -503,8 +491,9 @@ def resolve_asyncapi_document(
     """Resolve and normalize the AsyncAPI document from a registered AsyncAPIPlugin.
 
     Queries the Litestar application for a registered ``AsyncAPIPlugin`` via
-    ``find_asyncapi_plugin``. When present, retrieves the schema from the plugin
-    via ``get_asyncapi_schema`` (or ``get_asyncapi_json`` if a non-dict is returned)
+    ``find_asyncapi_plugin``. When present, retrieves the document from the plugin
+    via ``get_asyncapi_document`` (falling back to ``get_asyncapi_schema`` on older
+    ``litestar-asyncapi`` releases, or ``get_asyncapi_json`` if a non-dict is returned)
     and normalizes channel keys and operation references for frontend code generation.
     When no ``AsyncAPIPlugin`` is registered, returns ``None``.
 
@@ -522,13 +511,17 @@ def resolve_asyncapi_document(
         return None
 
     try:
-        raw_schema: Any = plugin.get_asyncapi_schema(app)
+        raw_schema: Any = (
+            plugin.get_asyncapi_document(app)
+            if hasattr(plugin, "get_asyncapi_document")
+            else plugin.get_asyncapi_schema(app)
+        )
         schema: dict[str, Any] | None = None
         if isinstance(raw_schema, dict):
             schema = cast("dict[str, Any]", raw_schema)
         elif hasattr(plugin, "get_asyncapi_json"):
             raw_json: Any = plugin.get_asyncapi_json(app)
-            decoded: Any = msgspec.json.decode(raw_json)
+            decoded: Any = decode_json(raw_json)
             if isinstance(decoded, dict):
                 schema = cast("dict[str, Any]", decoded)
         if schema is not None:

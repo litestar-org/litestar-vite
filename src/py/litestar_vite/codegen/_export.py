@@ -178,8 +178,6 @@ def export_integration_assets(
     Returns:
         ExportResult with lists of exported and unchanged files.
     """
-    from litestar._openapi.plugin import OpenAPIPlugin
-
     from litestar_vite.codegen._asyncapi import find_asyncapi_plugin, resolve_asyncapi_document
     from litestar_vite.codegen._inertia import generate_inertia_pages_json
     from litestar_vite.codegen._routes import extract_route_metadata
@@ -194,17 +192,7 @@ def export_integration_assets(
     if not typegen_outputs_requested(types_config):
         return result
 
-    from litestar.exceptions import ImproperlyConfiguredException
-
-    plugins = getattr(app, "plugins", ())
-    openapi_plugin = next((p for p in plugins if isinstance(p, OpenAPIPlugin)), None)
-    has_openapi = False
-    if openapi_plugin is not None:
-        try:
-            _ = openapi_plugin.openapi_config
-            has_openapi = True
-        except ImproperlyConfiguredException:
-            has_openapi = False
+    has_openapi = getattr(app, "openapi_config", None) is not None
 
     has_asyncapi = find_asyncapi_plugin(app) is not None
     if not has_openapi:

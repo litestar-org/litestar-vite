@@ -2,12 +2,15 @@
 
 import contextlib
 import hashlib
-import json
 import os
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
+
+import msgspec
+from litestar.exceptions import SerializationException
+from litestar.serialization import decode_json, encode_json
 
 
 def deep_sort_dict(obj: Any) -> Any:
@@ -41,10 +44,13 @@ def strip_timestamp_for_comparison(content: bytes) -> bytes:
         JSON content with timestamp fields removed, sorted keys.
     """
     try:
-        data = json.loads(content)
-        data.pop("generatedAt", None)
-        return json.dumps(data, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    except (json.JSONDecodeError, TypeError, AttributeError):
+        data = decode_json(content)
+        if not isinstance(data, dict):
+            return content
+        data_dict = cast("dict[str, Any]", data)
+        data_dict.pop("generatedAt", None)
+        return encode_json(deep_sort_dict(data_dict))
+    except (SerializationException, TypeError, ValueError, AttributeError):
         return content
 
 
@@ -137,9 +143,6 @@ def encode_deterministic_json(
     Returns:
         Formatted JSON bytes with sorted keys.
     """
-    import msgspec
-    from litestar.serialization import encode_json
-
     sorted_data = deep_sort_dict(data)
     if serializer is not None:
         content = msgspec.json.format(serializer(sorted_data), indent=indent)

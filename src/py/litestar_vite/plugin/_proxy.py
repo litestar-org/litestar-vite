@@ -17,6 +17,7 @@ from litestar.enums import ScopeType
 from litestar.exceptions import WebSocketDisconnect
 from litestar.middleware import ASGIMiddleware
 
+from litestar_vite._compat import build_middleware_constraints
 from litestar_vite.plugin._utils import (
     check_h2_available,
     console,
@@ -113,9 +114,7 @@ _HOP_BY_HOP_HEADERS = frozenset({
     "content-length",
 })
 
-_REQUEST_SKIP_HEADERS = _HOP_BY_HOP_HEADERS
-
-_WS_REQUEST_SKIP_HEADERS = _REQUEST_SKIP_HEADERS | {
+_WS_REQUEST_SKIP_HEADERS = _HOP_BY_HOP_HEADERS | {
     "authorization",
     "cookie",
     "host",
@@ -270,7 +269,7 @@ def _extract_request_headers(headers: Any, extra_skip_headers: "frozenset[str] |
     if not headers:
         return []
 
-    skip = extra_skip_headers if extra_skip_headers is not None else _REQUEST_SKIP_HEADERS
+    skip = extra_skip_headers if extra_skip_headers is not None else _HOP_BY_HOP_HEADERS
 
     connection_tokens = _collect_connection_tokens(headers)
     hop_by_hop: "frozenset[str] | set[str]" = skip | connection_tokens if connection_tokens else skip
@@ -498,6 +497,7 @@ class ProxyHeadersMiddleware(ASGIMiddleware):
     """
 
     scopes = (ScopeType.HTTP, ScopeType.WEBSOCKET, ScopeType.ASGI)
+    constraints: Any = None
 
     def __init__(self, trusted_hosts: "list[str] | str" = "127.0.0.1", handle_forwarded_host: bool = True) -> None:
         """Initialize the proxy headers middleware.
@@ -730,30 +730,64 @@ class ViteProxyMiddleware(ASGIMiddleware):
             await next_app(cast("Scope", scope), receive, send)
             return
 
-        method = scope.get("method", "GET")
         raw_path = scope.get("raw_path", b"").decode()
-        query_string = scope.get("query_string", b"").decode()
         proxied_path = raw_path
         if self.asset_prefix != "/" and not raw_path.startswith(self.asset_prefix):
             proxied_path = f"{self.asset_prefix.rstrip('/')}{raw_path}"
 
-        url = f"{target_base_url}{proxied_path}"
-        if query_string:
-            url = f"{url}?{query_string}"
-
-        headers = _filter_hop_by_hop_headers(scope.get("headers", []))
-        request_body = _stream_request_body(receive) if method in _BODY_METHODS else None
-
-        await _proxy_http_request(
-            url=url,
-            method=method,
-            headers=headers,
-            request_body=request_body,
+        await _proxy_http_scope(
+            scope=scope,
+            receive=receive,
             send=send,
+            target_base_url=target_base_url,
+            path_override=proxied_path,
             timeout_duration=10.0,
             client=self._plugin.proxy_client if self._plugin is not None else None,
             http2=self.http2,
         )
+
+
+ProxyHeadersMiddleware.constraints = build_middleware_constraints(before=(ViteProxyMiddleware,))
+
+
+async def _proxy_http_scope(
+    *,
+    scope: dict[str, Any],
+    receive: Any,
+    send: Any,
+    target_base_url: str,
+    timeout_duration: float,
+    client: "httpx2.AsyncClient | None",
+    http2: bool,
+    path_override: str | None = None,
+    error_status: int = 502,
+    error_message: str | None = None,
+    debug_prefix: str | None = None,
+) -> None:
+    """Forward an ASGI HTTP scope to ``target_base_url`` using ``build_proxy_url``."""
+    method = scope.get("method", "GET")
+    raw_path = scope.get("raw_path", b"").decode()
+    query_string = scope.get("query_string", b"").decode()
+    url = build_proxy_url(target_base_url, path_override if path_override is not None else raw_path, query_string)
+
+    if debug_prefix is not None and is_proxy_debug():
+        console.print(f"[dim][{debug_prefix}] {method} {raw_path} → {url}[/]")
+
+    headers = _filter_hop_by_hop_headers(scope.get("headers", []))
+    request_body = _stream_request_body(receive) if method in _BODY_METHODS else None
+
+    await _proxy_http_request(
+        url=url,
+        method=method,
+        headers=headers,
+        request_body=request_body,
+        send=send,
+        timeout_duration=timeout_duration,
+        error_status=error_status,
+        error_message=error_message,
+        client=client,
+        http2=http2,
+    )
 
 
 def build_hmr_target_url(hotfile_path: Path, scope: dict[str, Any], hmr_path: str, asset_url: str) -> "str | None":
@@ -1388,29 +1422,17 @@ class SSRProxyMiddleware(ASGIMiddleware):
         await self._proxy_http(scope_dict, receive, send, target_base_url)
 
     async def _proxy_http(self, scope: dict[str, Any], receive: Any, send: Any, target_base_url: str) -> None:
-        method = scope.get("method", "GET")
-        raw_path = scope.get("raw_path", b"").decode()
-        query_string = scope.get("query_string", b"").decode()
-
-        url = build_proxy_url(target_base_url, raw_path, query_string)
-
-        if is_proxy_debug():
-            console.print(f"[dim][ssr-proxy] {method} {raw_path} → {url}[/]")
-
-        headers = _filter_hop_by_hop_headers(scope.get("headers", []))
-        request_body = _stream_request_body(receive) if method in _BODY_METHODS else None
-
-        await _proxy_http_request(
-            url=url,
-            method=method,
-            headers=headers,
-            request_body=request_body,
+        await _proxy_http_scope(
+            scope=scope,
+            receive=receive,
             send=send,
+            target_base_url=target_base_url,
             timeout_duration=30.0,
             error_status=503,
             error_message=f"SSR server not running at {target_base_url}",
             client=self._plugin.proxy_client if self._plugin is not None else None,
             http2=self._http2,
+            debug_prefix="ssr-proxy",
         )
 
 

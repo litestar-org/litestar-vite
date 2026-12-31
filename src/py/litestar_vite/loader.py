@@ -28,10 +28,11 @@ from litestar.connection import Request
 from litestar.exceptions import ImproperlyConfiguredException, SerializationException
 from litestar.serialization import decode_json, encode_json, get_serializer
 
+from litestar_vite._compat import get_plugin
 from litestar_vite.codegen import generate_routes_json
 from litestar_vite.exceptions import AssetNotFoundError, HTMLEntryResolutionError, ManifestNotFoundError
 from litestar_vite.html_transform import escape_json_for_html, extract_asset_crossorigin_modes
-from litestar_vite.utils import read_bridge_config
+from litestar_vite.utils import read_bridge_config, read_hotfile_url
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -76,11 +77,13 @@ def _get_vite_plugin(context: "Mapping[str, Any]") -> "VitePlugin | None":
     Returns:
         The VitePlugin instance, or None if not registered.
     """
+    from litestar_vite.plugin import VitePlugin
+
     request = _get_request_from_context(context)
-    return request.app.plugins.get("VitePlugin")
+    return get_plugin(request.app, VitePlugin)
 
 
-def _resolve_context_csp_nonce(context: "Mapping[str, Any]", explicit_nonce: "str | None" = None) -> "str | None":
+def resolve_context_csp_nonce(context: "Mapping[str, Any]", explicit_nonce: "str | None" = None) -> "str | None":
     """Resolve a per-request CSP nonce from explicit argument, template context, or request state.
 
     Args:
@@ -104,6 +107,29 @@ def _resolve_context_csp_nonce(context: "Mapping[str, Any]", explicit_nonce: "st
     return None
 
 
+def post_vite_transform_index_sync(endpoint: str, payload: dict[str, Any]) -> str:
+    """POST a JSON payload to the Vite ``/__litestar__/transform-index`` endpoint.
+
+    Imports ``get_bridge_proxy_token`` lazily to avoid a
+    ``plugin._core -> loader -> plugin._utils`` import cycle.
+
+    Args:
+        endpoint: Full URL for the Vite transform-index endpoint.
+        payload: JSON-serializable request payload.
+
+    Returns:
+        Transformed HTML text returned by Vite.
+    """
+    from litestar_vite.plugin._utils import get_bridge_proxy_token
+
+    headers = {"X-Litestar-Proxy-Token": token} if (token := get_bridge_proxy_token()) else None
+    client = httpx2.Client(timeout=5.0, trust_env=False)
+    with client:
+        response = client.post(endpoint, json=payload, headers=headers)
+        response.raise_for_status()
+        return response.text
+
+
 def render_hmr_client(context: "Mapping[str, Any]", /, *, csp_nonce: "str | None" = None) -> "markupsafe.Markup":
     """Render the HMR client script tag.
 
@@ -121,7 +147,7 @@ def render_hmr_client(context: "Mapping[str, Any]", /, *, csp_nonce: "str | None
     vite_plugin = _get_vite_plugin(context)
     if vite_plugin is None:
         return markupsafe.Markup("")
-    resolved_nonce = _resolve_context_csp_nonce(context, csp_nonce)
+    resolved_nonce = resolve_context_csp_nonce(context, csp_nonce)
     return vite_plugin.asset_loader.render_hmr_client(csp_nonce=resolved_nonce)
 
 
@@ -156,7 +182,7 @@ def render_asset_tag(
     vite_plugin = _get_vite_plugin(context)
     if vite_plugin is None:
         return markupsafe.Markup("")
-    resolved_nonce = _resolve_context_csp_nonce(context, csp_nonce)
+    resolved_nonce = resolve_context_csp_nonce(context, csp_nonce)
     return vite_plugin.asset_loader.render_asset_tag(path, scripts_attrs, csp_nonce=resolved_nonce)
 
 
@@ -220,7 +246,7 @@ def render_routes(
 
     vite_plugin = _get_vite_plugin(context)
     default_nonce = vite_plugin.config.csp_nonce if vite_plugin is not None else None
-    resolved_nonce = _resolve_context_csp_nonce(context, csp_nonce) or default_nonce
+    resolved_nonce = resolve_context_csp_nonce(context, csp_nonce) or default_nonce
     nonce_attr = f' nonce="{html.escape(resolved_nonce, quote=True)}"' if resolved_nonce else ""
 
     routes_data = generate_routes_json(app, only=only, exclude=exclude, include_components=include_components)
@@ -313,14 +339,10 @@ class ViteAssetLoader:
     def _read_hot_target(self) -> str | None:
         """Read and validate the current hot-file target without caching it."""
         try:
-            value = self._get_hot_file_path().read_text(encoding="utf-8").strip()
-            parsed = urlsplit(value)
-            if parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.query or parsed.fragment:
-                return None
-            _ = parsed.hostname
-        except (OSError, UnicodeDecodeError, ValueError):
+            value = read_hotfile_url(self._get_hot_file_path())
+        except OSError:
             return None
-        return value.rstrip("/")
+        return value or None
 
     def _resolve_production_path(self, production_path: Path | str) -> Path:
         """Resolve a production path safely handling multi-drive Windows paths.
@@ -398,20 +420,9 @@ class ViteAssetLoader:
 
     @staticmethod
     def _post_transform_index_sync(endpoint: str, payload: dict[str, Any], entry: str, hot_target: str) -> str:
-        """Resolve an HTML entry through the Vite transform endpoint.
-
-        Imports ``get_bridge_proxy_token`` lazily inside the method to avoid a
-        ``plugin._core -> loader -> plugin._utils`` import cycle.
-        """
-        from litestar_vite.plugin._utils import get_bridge_proxy_token
-
-        headers = {"X-Litestar-Proxy-Token": token} if (token := get_bridge_proxy_token()) else None
+        """Resolve an HTML entry through the Vite transform endpoint."""
         try:
-            client = httpx2.Client(timeout=5.0, trust_env=False)
-            with client:
-                response = client.post(endpoint, json=payload, headers=headers)
-                response.raise_for_status()
-                return response.text
+            return post_vite_transform_index_sync(endpoint, payload)
         except httpx2.HTTPError as exc:
             status = exc.response.status_code if isinstance(exc, httpx2.HTTPStatusError) else None
             raise HTMLEntryResolutionError(entry, development_url=hot_target, status_code=status, cause=exc) from exc

@@ -1,18 +1,21 @@
 """Route metadata extraction and Ziggy-compatible generation."""
 
-import contextlib
+import logging
 import re
 from collections.abc import Generator, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from litestar import Litestar
-from litestar._openapi.datastructures import OpenAPIContext  # pyright: ignore[reportPrivateUsage]
-from litestar._openapi.parameters import create_parameters_for_handler  # pyright: ignore[reportPrivateUsage,reportPrivateImportUsage]
 from litestar.handlers import HTTPRouteHandler, WebsocketRouteHandler
 from litestar.routes import HTTPRoute, WebSocketRoute
 
-from litestar_vite._compat import has_inherited_route_opt, resolve_include_in_schema
+from litestar_vite._compat import (
+    create_openapi_parameters,
+    has_inherited_route_opt,
+    is_channels_plugin_ws_handler,
+    resolve_include_in_schema,
+)
 from litestar_vite.codegen._asyncapi import ChannelKeyAllocator, extract_ws_server_url, resolve_asyncapi_document
 from litestar_vite.codegen._openapi import inline_schema_refs, openapi_components_schemas, try_create_openapi_context
 from litestar_vite.codegen._refs import extract_schema_ref_name, resolve_component_schema_name
@@ -23,7 +26,11 @@ from litestar_vite.codegen._ts import (
     ts_string_literal,
     ts_type_from_openapi,
 )
-from litestar_vite.typing import ASYNCAPI_INSTALLED
+
+if TYPE_CHECKING:
+    from litestar._openapi.datastructures import OpenAPIContext
+
+logger = logging.getLogger("litestar_vite")
 
 _PATH_PARAM_EXTRACT_PATTERN = re.compile(r"\{([^:}]+)(?::([^}]+))?\}")
 
@@ -68,15 +75,6 @@ _TS_SEMANTIC_ALIASES: dict[str, tuple[str, str]] = {
     "IPv4": ("IPv4 address string", "string"),
     "IPv6": ("IPv6 address string", "string"),
 }
-
-
-def str_dict_factory() -> dict[str, str]:
-    """Return an empty ``dict[str, str]`` (typed for pyright).
-
-    Returns:
-        An empty dictionary.
-    """
-    return {}
 
 
 def _resolve_component_schema(ref: str, components_schemas: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -137,9 +135,9 @@ class RouteMetadata:
     """HTTP methods (`['GET', 'POST', ...]`) supported by the route."""
     method: str
     """Primary HTTP method (`'get'`, `'post'`, etc.) for the route."""
-    params: dict[str, str] = field(default_factory=str_dict_factory)
+    params: dict[str, str] = field(default_factory=dict[str, str])
     """Mapping of URL path parameter names to TypeScript type strings."""
-    query_params: dict[str, str] = field(default_factory=str_dict_factory)
+    query_params: dict[str, str] = field(default_factory=dict[str, str])
     """Mapping of query parameter names to TypeScript type strings."""
     component: "str | None" = None
     """Associated Inertia page component name when the route is an Inertia handler."""
@@ -192,16 +190,6 @@ _INTERNAL_WS_HANDLER_NAMES: frozenset[str] = frozenset({
 })
 
 
-def _is_channels_plugin_ws_handler(route_handler: WebsocketRouteHandler, app: Litestar) -> bool:
-    """Return True when a WebSocketRoute handler is an internal ChannelsPlugin handler."""
-    if ASYNCAPI_INSTALLED:
-        with contextlib.suppress(ImportError):
-            from litestar_asyncapi._compat import generated_channels_mode
-
-            return generated_channels_mode(route_handler, app) is not None
-    return getattr(route_handler, "handler_name", None) == "ws_handler_func"
-
-
 def route_is_schema_visible(handler: HTTPRouteHandler | WebsocketRouteHandler) -> bool:
     """Check the schema visibility used by frontend route discovery."""
     if isinstance(handler, HTTPRouteHandler) and resolve_include_in_schema(handler) is False:
@@ -210,7 +198,12 @@ def route_is_schema_visible(handler: HTTPRouteHandler | WebsocketRouteHandler) -
 
 
 def route_codegen_enabled(handler: HTTPRouteHandler | WebsocketRouteHandler, *, app: Litestar | None = None) -> bool:
-    """Allow schema-hidden routes only with an explicit registration-local marker."""
+    """Allow schema-hidden routes when explicitly opted in via ``litestar_vite_route``.
+
+    On Litestar 2 (with ``ownership_layers``), inherited router, controller, and app
+    declarations are rejected so only handler-level markers apply. On Litestar 3,
+    ``app.opt`` declarations are rejected while merged ``handler.opt`` values are honored.
+    """
     if route_is_schema_visible(handler):
         return True
     marker = (handler.opt or {}).get(_ROUTE_CODEGEN_OPT)
@@ -241,7 +234,7 @@ def iter_route_handlers(
             )
         elif isinstance(route, WebSocketRoute):
             ws_handler = route.route_handler
-            if _is_channels_plugin_ws_handler(ws_handler, app):
+            if is_channels_plugin_ws_handler(ws_handler, app):
                 continue
             if _resolve_handler_name(ws_handler) in _INTERNAL_WS_HANDLER_NAMES:
                 continue
@@ -254,7 +247,7 @@ def iter_route_handlers(
 def extract_params_from_litestar(
     handler: HTTPRouteHandler | WebsocketRouteHandler,
     http_route: "HTTPRoute | WebSocketRoute",
-    openapi_context: OpenAPIContext | None,
+    openapi_context: "OpenAPIContext | None",
     components_schemas: dict[str, Any] | None = None,
     *,
     inline_refs: bool = False,
@@ -279,7 +272,7 @@ def extract_params_from_litestar(
 
     try:
         route_path_params = http_route.path_parameters
-        params = create_parameters_for_handler(openapi_context, handler, route_path_params)
+        params = create_openapi_parameters(openapi_context, handler, route_path_params)
         if inline_refs:
             registry = openapi_context.schema_registry
             components_schemas = {
@@ -313,8 +306,8 @@ def extract_params_from_litestar(
                 case _:
                     pass
 
-    except (AttributeError, TypeError, ValueError, KeyError):
-        pass
+    except (AttributeError, ImportError, TypeError, ValueError, KeyError) as exc:
+        logger.debug("Skipping OpenAPI parameter extraction for route %s: %s", http_route.path, exc)
 
     return path_params, query_params
 
@@ -486,12 +479,16 @@ def extract_route_metadata(
     channel_allocator = ChannelKeyAllocator()
 
     if openapi_schema is None and app.openapi_config is not None:
-        with contextlib.suppress(Exception):
+        try:
             openapi_schema = app.openapi_schema.to_schema()
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Skipping automatic OpenAPI schema extraction for routes: %s", exc)
 
     if asyncapi_schema is None:
-        with contextlib.suppress(Exception):
+        try:
             asyncapi_schema = resolve_asyncapi_document(app)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Skipping automatic AsyncAPI schema extraction for routes: %s", exc)
 
     components_schemas = openapi_components_schemas(openapi_schema)
     openapi_context, _ = try_create_openapi_context(app)
@@ -577,8 +574,10 @@ def generate_routes_json(
         A Ziggy-compatible routes payload as a dictionary with sorted keys.
     """
     if asyncapi_schema is None:
-        with contextlib.suppress(Exception):
+        try:
             asyncapi_schema = resolve_asyncapi_document(app)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Skipping automatic AsyncAPI schema extraction for routes JSON: %s", exc)
 
     routes_metadata = (
         routes_metadata
@@ -781,8 +780,10 @@ def generate_routes_ts(
         The generated TypeScript source.
     """
     if asyncapi_schema is None:
-        with contextlib.suppress(Exception):
+        try:
             asyncapi_schema = resolve_asyncapi_document(app)
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("Skipping automatic AsyncAPI schema extraction for routes TS: %s", exc)
 
     routes_metadata = (
         routes_metadata

@@ -1,6 +1,5 @@
 """ComponentResponse for server-rendered UI component fragments."""
 
-import contextlib
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from litestar.enums import MediaType
@@ -8,7 +7,7 @@ from litestar.exceptions import ImproperlyConfiguredException
 from litestar.response.base import ASGIResponse, Response
 from litestar.status_codes import HTTP_200_OK
 
-from litestar_vite._compat import create_asgi_response, resolve_to_asgi_request
+from litestar_vite._compat import create_asgi_response, get_plugin, resolve_to_asgi_request
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -102,14 +101,7 @@ class ComponentResponse(Response[str]):
         resolved_status = status_code if status_code is not None else self.status_code
 
         async def asgi_app(scope: Any, receive: Any, send: Any) -> None:
-            plugins: Any = getattr(resolved_request.app, "plugins", None)
-            vite_plugin: Any = None
-            if plugins is not None:
-                with contextlib.suppress(KeyError, AttributeError):
-                    vite_plugin = plugins.get(VitePlugin)
-                if vite_plugin is None:
-                    with contextlib.suppress(KeyError, AttributeError):
-                        vite_plugin = plugins.get("VitePlugin")
+            vite_plugin: Any = get_plugin(resolved_request.app, VitePlugin)
             if vite_plugin is None:
                 msg = "VitePlugin must be registered on the application to render ComponentResponse."
                 raise ImproperlyConfiguredException(msg)

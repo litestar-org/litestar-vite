@@ -1,16 +1,14 @@
 """OpenAPI integration helpers for code generation.
 
-This module centralizes Litestar private OpenAPI API usage so that the rest of
-the codegen logic can remain stable and easier to reason about.
+This module centralizes OpenAPI schema resolution so that the rest of
+the codegen logic stays clean across Litestar 2 and 3.
 """
 
-import contextlib
 import inspect
+import logging
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Union, cast
 
-from litestar._openapi.datastructures import OpenAPIContext  # pyright: ignore[reportPrivateUsage]
-from litestar._openapi.schema_generation import SchemaCreator  # pyright: ignore[reportPrivateUsage]
 from litestar.handlers import HTTPRouteHandler
 from litestar.openapi.config import OpenAPIConfig
 from litestar.openapi.spec import Reference, Schema
@@ -20,21 +18,19 @@ from litestar.response.base import ASGIResponse
 from litestar.types.builtin_types import NoneType
 from litestar.typing import FieldDefinition
 
-from litestar_vite._compat import create_dto_openapi_schema, resolve_return_dto
+from litestar_vite._compat import create_dto_openapi_schema, get_openapi_context_types, resolve_return_dto
 
 if TYPE_CHECKING:
     from litestar import Litestar
+    from litestar._openapi.datastructures import OpenAPIContext
+    from litestar._openapi.schema_generation import SchemaCreator
 
-_OPENAPI_CONTEXT_TAKES_TYPE_PLUGINS: bool = "type_plugins" in inspect.signature(OpenAPIContext.__init__).parameters
-
-
-class _SchemaRegistryEntry(Protocol):
-    key: tuple[str, ...]
+logger = logging.getLogger("litestar_vite")
 
 
 @dataclass(slots=True)
 class OpenAPISupport:
-    """Best-effort access to Litestar OpenAPI internals.
+    """Best-effort access to Litestar OpenAPI context and schema creator.
 
     Attributes:
         openapi_schema: Exported OpenAPI schema dict (optional).
@@ -43,8 +39,8 @@ class OpenAPISupport:
     """
 
     openapi_schema: dict[str, Any] | None
-    context: OpenAPIContext | None
-    schema_creator: SchemaCreator | None
+    context: "OpenAPIContext | None"
+    schema_creator: "SchemaCreator | None"
 
     @classmethod
     def from_app(
@@ -75,11 +71,11 @@ class OpenAPISupport:
 
 def try_create_openapi_context(
     app: "Litestar", *, allow_default_config: bool = False
-) -> tuple[OpenAPIContext | None, SchemaCreator | None]:
+) -> "tuple[OpenAPIContext | None, SchemaCreator | None]":
     """Create OpenAPIContext and SchemaCreator if available.
 
-    This mirrors Litestar's internal OpenAPI setup but is tolerant of missing
-    configuration or internal API changes.
+    This mirrors Litestar's OpenAPI setup while tolerating missing
+    configuration or internal API differences.
 
     Args:
         app: Litestar application instance.
@@ -94,14 +90,16 @@ def try_create_openapi_context(
             return None, None
         openapi_config = OpenAPIConfig(title="Page props", version="1")
 
-    with contextlib.suppress(AttributeError, TypeError, ValueError):
+    try:
+        context_cls, creator_cls = get_openapi_context_types()
         context_kwargs: dict[str, Any] = {"openapi_config": openapi_config, "plugins": app.plugins.openapi}
-        if _OPENAPI_CONTEXT_TAKES_TYPE_PLUGINS:
+        if "type_plugins" in inspect.signature(context_cls.__init__).parameters:
             context_kwargs["type_plugins"] = getattr(app.plugins, "type", ())
-        openapi_context = OpenAPIContext(**context_kwargs)
-        return openapi_context, SchemaCreator.from_openapi_context(openapi_context)
-
-    return None, None
+        openapi_context = context_cls(**context_kwargs)
+        return openapi_context, creator_cls.from_openapi_context(openapi_context)
+    except (AttributeError, ImportError, TypeError, ValueError) as exc:
+        logger.debug("Could not initialize OpenAPI context for codegen: %s", exc)
+        return None, None
 
 
 def openapi_components_schemas(openapi_schema: dict[str, Any] | None) -> dict[str, Any]:
@@ -142,58 +140,6 @@ def merge_generated_components_into_openapi(
             schemas_dict[component_name] = schema.to_schema()
 
 
-def build_schema_name_map(schema_registry: Any) -> dict[tuple[str, ...], str]:
-    """Build a mapping of schema registry keys to final component names.
-
-    Supports both Litestar 2 (``_model_name_groups``) and Litestar 3 (#5237+),
-    where ``generate_components_schemas()`` updates each registered schema's
-    ``Reference.ref`` in place to ``#/components/schemas/<component_name>``.
-
-    Args:
-        schema_registry: Litestar schema registry.
-
-    Returns:
-        Mapping of schema keys to component names.
-    """
-    name_map: dict[tuple[str, ...], str] = {}
-    model_name_groups = getattr(schema_registry, "_model_name_groups", None)
-    if isinstance(model_name_groups, dict):
-        groups_dict = cast("dict[str, Any]", model_name_groups)
-        for name, group_any in groups_dict.items():
-            group = cast("list[Any]", group_any)
-            if len(group) == 1:
-                registered_schema: _SchemaRegistryEntry = group[0]
-                name_map[registered_schema.key] = name
-                continue
-
-            full_keys: list[tuple[str, ...]] = []
-            for registered_schema_any in group:
-                entry_key: _SchemaRegistryEntry = registered_schema_any
-                full_keys.append(entry_key.key)
-
-            shortened_keys: list[tuple[str, ...]] = list(schema_registry.remove_common_prefix(full_keys))
-            names = ["_".join(k) for k in shortened_keys]
-
-            for name_, registered_schema_any in zip(names, group, strict=False):
-                entry_name: _SchemaRegistryEntry = registered_schema_any
-                name_map[entry_name.key] = name_
-        return name_map
-
-    with contextlib.suppress(TypeError):
-        for registered_schema_any in schema_registry:
-            key = getattr(registered_schema_any, "key", None)
-            references = getattr(registered_schema_any, "references", ())
-            if not isinstance(key, tuple):
-                continue
-            for reference in references:
-                ref_value = getattr(reference, "ref", None)
-                if isinstance(ref_value, str) and ref_value.startswith("#/components/schemas/"):
-                    name_map[cast("tuple[str, ...]", key)] = schema_name_from_ref(ref_value)
-                    break
-
-    return name_map
-
-
 def schema_name_from_ref(ref: str) -> str:
     """Return the OpenAPI component name from a schema $ref string.
 
@@ -220,34 +166,37 @@ def inline_schema_refs(value: Any, components: dict[str, Any], visited: frozense
     return {key: inline_schema_refs(item, components, visited) for key, item in schema.items()}
 
 
-def _filter_response_types_from_union(field_definition: FieldDefinition) -> FieldDefinition | None:
-    """Filter out ASGIResponse subtypes from a union type.
+def filter_response_types_from_union(
+    field_definition: FieldDefinition, *, unwrap_response: bool = True
+) -> FieldDefinition | None:
+    """Filter out ``NoneType`` and ``ASGIResponse`` subtypes from a union type.
 
-    For union types like `InertiaRedirect | NoProps`, this filters out the response
-    types (InertiaRedirect) and returns only the props types (NoProps).
+    For union types like ``InertiaRedirect | NoProps``, removes response wrapper
+    members and returns the remaining props type. When ``unwrap_response`` is
+    ``True``, generic ``Response[T]`` members are unwrapped to their payload
+    type ``T``.
 
     Args:
         field_definition: The field definition to filter.
+        unwrap_response: Whether to unwrap ``Response[T]`` members to ``T``.
 
     Returns:
         Filtered FieldDefinition with response types removed, or None if all types are responses.
     """
-    from typing import Union
-
     if not field_definition.is_union:
         return field_definition
 
-    props_types: list[type] = []
+    props_types: list[type[Any]] = []
     for inner in field_definition.inner_types:
         if inner.is_subclass_of(NoneType):
             continue
-        if inner.is_subclass_of(LitestarResponse):
+        if unwrap_response and inner.is_subclass_of(LitestarResponse):
             if inner.inner_types:
-                props_types.append(inner.inner_types[0].annotation)
+                props_types.append(cast("type[Any]", inner.inner_types[0].annotation))
             continue
         if inner.is_subclass_of(ASGIResponse):
             continue
-        props_types.append(inner.annotation)
+        props_types.append(cast("type[Any]", inner.annotation))
 
     if not props_types:
         return None
@@ -261,7 +210,7 @@ def _filter_response_types_from_union(field_definition: FieldDefinition) -> Fiel
 
 
 def resolve_page_props_field_definition(
-    handler: HTTPRouteHandler, schema_creator: SchemaCreator
+    handler: HTTPRouteHandler, schema_creator: "SchemaCreator"
 ) -> tuple[FieldDefinition | None, Schema | Reference | None]:
     """Resolve FieldDefinition and schema result for a handler's response.
 
@@ -277,7 +226,7 @@ def resolve_page_props_field_definition(
     """
     original_field = handler.parsed_fn_signature.return_type
 
-    field_definition = _filter_response_types_from_union(original_field)
+    field_definition = filter_response_types_from_union(original_field)
     if field_definition is None:
         return None, None
 

@@ -1026,3 +1026,33 @@ def test_extract_inertia_pages_supports_return_dto(
     properties = openapi_schema["components"]["schemas"][schema_name]["properties"]
     assert "display_name" in properties
     assert "secret" not in properties
+
+
+def test_extract_inertia_pages_resolves_colliding_model_names_via_reference_ref() -> None:
+    """Colliding model names across scopes resolve from mutated Reference.ref without private registry internals."""
+
+    class _ScopeA:
+        class Payload(msgspec.Struct):
+            alpha: str
+
+    class _ScopeB:
+        class Payload(msgspec.Struct):
+            beta: int
+
+    @get("/a", opt={"component": "PageA"}, signature_namespace={"Payload": _ScopeA.Payload}, sync_to_thread=False)
+    def page_a() -> "_ScopeA.Payload":
+        return _ScopeA.Payload(alpha="x")
+
+    @get("/b", opt={"component": "PageB"}, signature_namespace={"Payload": _ScopeB.Payload}, sync_to_thread=False)
+    def page_b() -> "_ScopeB.Payload":
+        return _ScopeB.Payload(beta=1)
+
+    app = Litestar([page_a, page_b], signature_namespace={"_ScopeA": _ScopeA, "_ScopeB": _ScopeB})
+    openapi_schema = app.openapi_schema.to_schema()
+    pages = {page.component: page for page in extract_inertia_pages(app, openapi_schema=openapi_schema)}
+
+    assert pages["PageA"].props_type is not None
+    assert pages["PageB"].props_type is not None
+    assert pages["PageA"].props_type != pages["PageB"].props_type
+    assert pages["PageA"].props_type in openapi_schema["components"]["schemas"]
+    assert pages["PageB"].props_type in openapi_schema["components"]["schemas"]

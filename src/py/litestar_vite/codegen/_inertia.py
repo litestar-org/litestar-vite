@@ -1,5 +1,6 @@
 """Inertia page-props metadata extraction and export."""
 
+import logging
 import re
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
@@ -7,7 +8,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast, get_origin
 
-from litestar._openapi.datastructures import _get_normalized_schema_key  # pyright: ignore[reportPrivateUsage]
 from litestar.handlers import HTTPRouteHandler
 from litestar.openapi.spec import Reference, Schema
 from litestar.response.base import ASGIResponse
@@ -17,14 +17,14 @@ from litestar.typing import FieldDefinition
 
 from litestar_vite.codegen._openapi import (
     OpenAPISupport,
-    build_schema_name_map,
+    filter_response_types_from_union,
     inline_schema_refs,
     merge_generated_components_into_openapi,
     openapi_components_schemas,
     resolve_page_props_field_definition,
     schema_name_from_ref,
 )
-from litestar_vite.codegen._routes import route_codegen_enabled, route_is_schema_visible
+from litestar_vite.codegen._routes import iter_route_handlers, route_is_schema_visible
 from litestar_vite.codegen._ts import collect_ref_names, normalize_path, python_type_to_typescript, ts_type_from_openapi
 
 if TYPE_CHECKING:
@@ -32,16 +32,8 @@ if TYPE_CHECKING:
 
     from litestar_vite.config import InertiaConfig, TypeGenConfig
 
+logger = logging.getLogger("litestar_vite")
 _TYPE_OPERATOR_RE = re.compile(r"(\s*[|&]\s*)")
-
-
-def str_list_factory() -> list[str]:
-    """Return an empty ``list[str]`` (typed for pyright).
-
-    Returns:
-        An empty list.
-    """
-    return []
 
 
 def _pick_inertia_method(http_methods: "set[Any] | frozenset[Any] | None") -> str:
@@ -143,7 +135,7 @@ class InertiaPageMetadata:
     """Python function or method name of the route handler."""
     ts_type: str | None = None
     """Direct TypeScript type expression for inline or non-OpenAPI return types."""
-    custom_types: list[str] = field(default_factory=str_list_factory)
+    custom_types: list[str] = field(default_factory=list[str])
     """Custom schema/type names referenced by the handler's return annotation."""
     wrap_with_content: bool = False
     """Whether the prop payload is wrapped inside a top-level `content` property."""
@@ -174,31 +166,6 @@ def get_return_type_name(handler: HTTPRouteHandler) -> "str | None":
     return str(raw)
 
 
-def _filter_page_props_response_types(field_definition: FieldDefinition) -> FieldDefinition | None:
-    """Filter response wrapper types out of a handler return annotation."""
-    from typing import Union
-
-    if not field_definition.is_union:
-        return field_definition
-
-    props_types: list[type[Any]] = []
-    for inner in field_definition.inner_types:
-        if inner.is_subclass_of(NoneType):
-            continue
-        if inner.is_subclass_of(ASGIResponse):
-            continue
-        props_types.append(cast("type[Any]", inner.annotation))
-
-    if not props_types:
-        return None
-    if len(props_types) == 1:
-        return FieldDefinition.from_annotation(props_types[0])
-
-    props_types.sort(key=lambda t: getattr(t, "__qualname__", str(t)))
-    union_type = Union[tuple(props_types)]  # type: ignore[valid-type] # noqa: UP007
-    return FieldDefinition.from_annotation(union_type)
-
-
 def should_wrap_page_props_with_content(handler: HTTPRouteHandler) -> bool:
     """Return whether generated props should stay nested under ``content``.
 
@@ -206,7 +173,7 @@ def should_wrap_page_props_with_content(handler: HTTPRouteHandler) -> bool:
     keep non-mapping objects nested under ``content``. The generated metadata has
     to preserve that distinction so ``page-props.ts`` matches actual responses.
     """
-    field_definition = _filter_page_props_response_types(handler.parsed_fn_signature.return_type)
+    field_definition = filter_response_types_from_union(handler.parsed_fn_signature.return_type, unwrap_response=False)
     if field_definition is None:
         return False
     if field_definition.is_subclass_of((NoneType, ASGIResponse)):
@@ -245,18 +212,15 @@ def infer_inertia_props_type(
     component: str,
     handler: HTTPRouteHandler,
     schema_creator: Any,
-    page_schema_keys: dict[str, tuple[str, ...]],
+    page_schema_refs: dict[str, Reference],
     page_schema_dicts: dict[str, dict[str, Any]],
     *,
     fallback_type: str,
-    page_schema_refs: dict[str, Reference] | None = None,
 ) -> str | None:
     if schema_creator is not None:
         field_def, schema_result = resolve_page_props_field_definition(handler, schema_creator)
         if field_def is not None and isinstance(schema_result, Reference):
-            page_schema_keys[component] = _get_normalized_schema_key(field_def)
-            if page_schema_refs is not None:
-                page_schema_refs[component] = schema_result
+            page_schema_refs[component] = schema_result
             return None
         if isinstance(schema_result, Schema):
             schema_dict = schema_result.to_schema()
@@ -275,16 +239,14 @@ def finalize_inertia_pages(
     pages: list[InertiaPageMetadata],
     *,
     openapi_support: OpenAPISupport,
-    page_schema_keys: dict[str, tuple[str, ...]],
+    page_schema_refs: dict[str, Reference],
     page_schema_dicts: dict[str, dict[str, Any]],
-    page_schema_refs: dict[str, Reference] | None = None,
 ) -> None:
     context = openapi_support.context
     if context is None:
         return
 
     generated_components = context.schema_registry.generate_components_schemas()
-    name_map = build_schema_name_map(context.schema_registry)
     openapi_components = openapi_components_schemas(openapi_support.openapi_schema)
 
     openapi_schema_names: set[str] = set(openapi_components.keys())
@@ -294,16 +256,13 @@ def finalize_inertia_pages(
         merge_generated_components_into_openapi(openapi_support.openapi_schema, generated_components)
 
     for page in pages:
-        schema_key = page_schema_keys.get(page.component)
-        page_ref = page_schema_refs.get(page.component) if page_schema_refs is not None else None
+        page_ref = page_schema_refs.get(page.component)
 
         schema_name: str | None = None
         if page.schema_ref:
             schema_name = schema_name_from_ref(page.schema_ref)
         elif page_ref is not None and page_ref.ref.startswith("#/components/schemas/"):
             schema_name = schema_name_from_ref(page_ref.ref)
-        elif schema_key:
-            schema_name = name_map.get(schema_key)
 
         if schema_name:
             normalized_name = normalize_type_name(schema_name, openapi_schema_names)
@@ -326,12 +285,6 @@ def finalize_inertia_pages(
                 custom_types.update(collect_ref_names(page_schema_dict))
             elif schema_name and schema_name in generated_components:
                 custom_types.update(collect_ref_names(generated_components[schema_name].to_schema()))
-            elif schema_key:
-                registered = context.schema_registry._schema_key_map.get(  # pyright: ignore[reportPrivateUsage]
-                    schema_key
-                )
-                if registered:
-                    custom_types.update(collect_ref_names(registered.schema.to_schema()))
 
         page.custom_types = sorted(normalize_type_name(t, openapi_schema_names) for t in custom_types)
 
@@ -367,13 +320,15 @@ def extract_inertia_pages(
     if openapi_support is None:
         openapi_support = OpenAPISupport.from_app(app, openapi_schema)
 
-    page_schema_keys: dict[str, tuple[str, ...]] = {}
     page_schema_refs: dict[str, Reference] = {}
     page_schema_dicts: dict[str, dict[str, Any]] = {}
 
     for http_route, route_handler in iter_route_handlers(app):
-        component = extract_inertia_component(route_handler)
-        if not component:
+        if (
+            not isinstance(http_route, HTTPRoute)
+            or not isinstance(route_handler, HTTPRouteHandler)
+            or not (component := extract_inertia_component(route_handler))
+        ):
             continue
 
         route_name = route_handler.name or route_handler.handler_name or ""
@@ -407,10 +362,9 @@ def extract_inertia_pages(
                 component,
                 route_handler,
                 openapi_support.schema_creator,
-                page_schema_keys,
+                page_schema_refs,
                 page_schema_dicts,
                 fallback_type=fallback_type,
-                page_schema_refs=page_schema_refs,
             )
             method = _pick_inertia_method(route_handler.http_methods)
             page.schema_ref = get_openapi_schema_ref(route_handler, openapi_schema, normalized_path, method=str(method))
@@ -438,30 +392,11 @@ def extract_inertia_pages(
         finalize_inertia_pages(
             visible_pages,
             openapi_support=openapi_support,
-            page_schema_keys=page_schema_keys,
-            page_schema_dicts=page_schema_dicts,
             page_schema_refs=page_schema_refs,
+            page_schema_dicts=page_schema_dicts,
         )
 
     return pages
-
-
-def iter_route_handlers(app: "Litestar") -> "list[tuple[HTTPRoute, HTTPRouteHandler]]":
-    """Iterate over HTTP route handlers in an app.
-
-    Returns a deterministically sorted list to ensure consistent output
-    across multiple runs. Handlers are sorted by (route_path, handler_name).
-
-    Returns:
-        A list of (http_route, route_handler) tuples, sorted for determinism.
-    """
-    handlers: list[tuple[HTTPRoute, HTTPRouteHandler]] = []
-    for route in app.routes:
-        if isinstance(route, HTTPRoute):
-            handlers.extend(
-                (route, handler) for handler in route.route_handlers if route_codegen_enabled(handler, app=app)
-            )
-    return sorted(handlers, key=lambda x: (str(x[0].path), x[1].handler_name or x[1].name or ""))
 
 
 def get_fallback_ts_type(types_config: "TypeGenConfig | None") -> str:
@@ -494,14 +429,44 @@ def should_register_value_schema(value: Any) -> bool:
     return not isinstance(value, (bool, str, int, float, bytes, bytearray, Path, list, tuple, set, frozenset, dict))
 
 
+def _register_prop_annotation(
+    key: str,
+    annotation: Any,
+    shared_schema_refs: dict[str, Reference],
+    shared_schema_dicts: dict[str, dict[str, Any]],
+    openapi_support: OpenAPISupport,
+    fallback_ts_type: str,
+) -> str:
+    """Resolve and register an OpenAPI schema annotation for a shared prop."""
+    raw_name = getattr(annotation, "__name__", "")
+    default_type_name = (
+        python_type_to_typescript(raw_name, fallback=fallback_ts_type)[0] if raw_name else fallback_ts_type
+    )
+    if not (openapi_support.enabled and openapi_support.schema_creator):
+        return default_type_name
+    try:
+        field_def = FieldDefinition.from_annotation(annotation)
+        schema_result = openapi_support.schema_creator.for_field_definition(field_def)
+        if isinstance(schema_result, Reference):
+            shared_schema_refs[key] = schema_result
+            return default_type_name
+        if isinstance(annotation, type) and get_origin(annotation) is None:
+            return default_type_name
+        schema_dict = schema_result.to_schema()
+        shared_schema_dicts[key] = schema_dict
+        return ts_type_from_openapi(schema_dict)
+    except (AttributeError, TypeError, ValueError) as exc:
+        logger.debug("Skipping OpenAPI schema registration for shared prop %r: %s", key, exc)
+        return fallback_ts_type
+
+
 def process_session_props(
     session_props: "set[str] | dict[str, Any]",
     shared_props: dict[str, dict[str, Any]],
-    shared_schema_keys: dict[str, tuple[str, ...]],
+    shared_schema_refs: dict[str, Reference],
+    shared_schema_dicts: dict[str, dict[str, Any]],
     openapi_support: OpenAPISupport,
     fallback_ts_type: str,
-    shared_schema_dicts: dict[str, dict[str, Any]] | None = None,
-    shared_schema_refs: dict[str, Reference] | None = None,
 ) -> None:
     """Process session props and add them to shared_props.
 
@@ -511,31 +476,10 @@ def process_session_props(
         for key, prop_type_class in session_props.items():
             if not key:
                 continue
-            raw_name = getattr(prop_type_class, "__name__", "")
-            default_type_name = (
-                python_type_to_typescript(raw_name, fallback=fallback_ts_type)[0] if raw_name else fallback_ts_type
+            type_name = _register_prop_annotation(
+                key, prop_type_class, shared_schema_refs, shared_schema_dicts, openapi_support, fallback_ts_type
             )
-            if openapi_support.enabled and openapi_support.schema_creator:
-                try:
-                    field_def = FieldDefinition.from_annotation(prop_type_class)
-                    schema_result = openapi_support.schema_creator.for_field_definition(field_def)
-                    if isinstance(schema_result, Reference):
-                        shared_schema_keys[key] = _get_normalized_schema_key(field_def)
-                        if shared_schema_refs is not None:
-                            shared_schema_refs[key] = schema_result
-                        type_name = default_type_name
-                    elif isinstance(prop_type_class, type) and get_origin(prop_type_class) is None:
-                        type_name = default_type_name
-                    else:
-                        schema_dict = schema_result.to_schema()
-                        if shared_schema_dicts is not None:
-                            shared_schema_dicts[key] = schema_dict
-                        type_name = ts_type_from_openapi(schema_dict)
-                    shared_props.setdefault(key, {"type": type_name, "optional": True})
-                except (AttributeError, TypeError, ValueError):  # pragma: no cover - defensive
-                    shared_props.setdefault(key, {"type": fallback_ts_type, "optional": True})
-            else:
-                shared_props.setdefault(key, {"type": default_type_name, "optional": True})
+            shared_props.setdefault(key, {"type": type_name, "optional": True})
     else:
         for key in session_props:
             if not key:
@@ -546,11 +490,10 @@ def process_session_props(
 def process_shared_prop_types(
     shared_prop_types: "dict[str, Any]",
     shared_props: dict[str, dict[str, Any]],
-    shared_schema_keys: dict[str, tuple[str, ...]],
+    shared_schema_refs: dict[str, Reference],
     shared_schema_dicts: dict[str, dict[str, Any]],
     openapi_support: OpenAPISupport,
     fallback_ts_type: str,
-    shared_schema_refs: dict[str, Reference] | None = None,
 ) -> None:
     """Register declared ``share()`` prop annotations.
 
@@ -564,27 +507,9 @@ def process_shared_prop_types(
     for key, annotation in shared_prop_types.items():
         if not key:
             continue
-
-        raw_name = getattr(annotation, "__name__", "")
-        default_type_name = (
-            python_type_to_typescript(raw_name, fallback=fallback_ts_type)[0] if raw_name else fallback_ts_type
+        type_name = _register_prop_annotation(
+            key, annotation, shared_schema_refs, shared_schema_dicts, openapi_support, fallback_ts_type
         )
-        type_name = default_type_name
-        if openapi_support.enabled and openapi_support.schema_creator:
-            try:
-                field_def = FieldDefinition.from_annotation(annotation)
-                schema_result = openapi_support.schema_creator.for_field_definition(field_def)
-                if isinstance(schema_result, Reference):
-                    shared_schema_keys[key] = _get_normalized_schema_key(field_def)
-                    if shared_schema_refs is not None:
-                        shared_schema_refs[key] = schema_result
-                elif not (isinstance(annotation, type) and get_origin(annotation) is None):
-                    schema_dict = schema_result.to_schema()
-                    shared_schema_dicts[key] = schema_dict
-                    type_name = ts_type_from_openapi(schema_dict)
-            except (AttributeError, TypeError, ValueError):  # pragma: no cover - defensive
-                type_name = fallback_ts_type
-
         shared_props[key] = {"type": type_name, "optional": True}
 
 
@@ -623,8 +548,8 @@ def build_inertia_shared_props(
 
     if openapi_support is None:
         openapi_support = OpenAPISupport.from_app(app, openapi_schema)
-    shared_schema_keys: dict[str, tuple[str, ...]] = {}
     shared_schema_refs: dict[str, Reference] = {}
+    shared_schema_dicts: dict[str, dict[str, Any]] = {}
 
     for key, value in inertia_config.extra_static_page_props.items():
         if not key:
@@ -632,59 +557,53 @@ def build_inertia_shared_props(
 
         shared_props[key] = {"type": ts_type_from_value(value, fallback_ts_type=fallback_ts_type), "optional": True}
 
-        if openapi_support.enabled and isinstance(openapi_schema, dict) and should_register_value_schema(value):
+        if (
+            openapi_support.enabled
+            and openapi_support.schema_creator is not None
+            and isinstance(openapi_schema, dict)
+            and should_register_value_schema(value)
+        ):
             try:
                 field_def = FieldDefinition.from_annotation(value.__class__)
-                schema_result = openapi_support.schema_creator.for_field_definition(field_def)  # type: ignore[union-attr]
+                schema_result = openapi_support.schema_creator.for_field_definition(field_def)
                 if isinstance(schema_result, Reference):
-                    shared_schema_keys[key] = _get_normalized_schema_key(field_def)
                     shared_schema_refs[key] = schema_result
-            except (AttributeError, TypeError, ValueError):  # pragma: no cover - defensive
-                pass
+            except (AttributeError, TypeError, ValueError) as exc:
+                logger.debug("Skipping static shared prop schema registration for %r: %s", key, exc)
 
-    shared_schema_dicts: dict[str, dict[str, Any]] = {}
     process_session_props(
         inertia_config.extra_session_page_props,
         shared_props,
-        shared_schema_keys,
+        shared_schema_refs,
+        shared_schema_dicts,
         openapi_support,
         fallback_ts_type,
-        shared_schema_dicts,
-        shared_schema_refs,
     )
 
     if inertia_config.shared_page_prop_types:
         process_shared_prop_types(
             inertia_config.shared_page_prop_types,
             shared_props,
-            shared_schema_keys,
+            shared_schema_refs,
             shared_schema_dicts,
             openapi_support,
             fallback_ts_type,
-            shared_schema_refs,
         )
 
     if not (
         openapi_support.context
         and openapi_support.schema_creator
         and isinstance(openapi_schema, dict)
-        and (shared_schema_keys or shared_schema_dicts)
+        and (shared_schema_refs or shared_schema_dicts)
     ):
         return shared_props
 
     generated_components = openapi_support.context.schema_registry.generate_components_schemas()
-    name_map = build_schema_name_map(openapi_support.context.schema_registry)
     merge_generated_components_into_openapi(openapi_schema, generated_components)
 
-    for prop_name, schema_key in shared_schema_keys.items():
-        shared_ref = shared_schema_refs.get(prop_name)
-        type_name: str | None = None
-        if shared_ref is not None and shared_ref.ref.startswith("#/components/schemas/"):
-            type_name = schema_name_from_ref(shared_ref.ref)
-        else:
-            type_name = name_map.get(schema_key)
-        if type_name:
-            shared_props[prop_name]["type"] = type_name
+    for prop_name, shared_ref in shared_schema_refs.items():
+        if shared_ref.ref.startswith("#/components/schemas/"):
+            shared_props[prop_name]["type"] = schema_name_from_ref(shared_ref.ref)
 
     openapi_schema_names = set(openapi_components_schemas(openapi_schema)) | set(generated_components)
     for prop_name, schema_dict in shared_schema_dicts.items():

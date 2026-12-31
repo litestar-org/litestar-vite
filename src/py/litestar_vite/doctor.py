@@ -25,15 +25,6 @@ if TYPE_CHECKING:
     from litestar_vite.config import ViteConfig
 
 
-def _str_list_factory() -> list[str]:
-    """Return an empty ``list[str]`` (typed for pyright).
-
-    Returns:
-        An empty list.
-    """
-    return []
-
-
 _VITE_CONFIG_PATTERNS: dict[str, re.Pattern[str]] = {
     "asset_url": re.compile(r"""assetUrl\s*:\s*['"]([^'"]+)['"]"""),
     "bundle_dir": re.compile(r"""bundleDir\s*:\s*['"]([^'"]+)['"]"""),
@@ -174,7 +165,7 @@ class ParsedViteConfig:
     """Explicit `inertia` boolean parsed from `vite.config.*`, if present."""
     types_setting: Literal["auto"] | bool | None = None
     """Raw `types` option (`'auto'`, `True`, `False`, or `None`) parsed from `vite.config.*`."""
-    inputs: list[str] = field(default_factory=_str_list_factory)
+    inputs: list[str] = field(default_factory=list[str])
     """Entrypoint paths configured in the `input` option of `litestar({...})`."""
     types_enabled: bool | None = None
     """Whether TypeScript type generation is explicitly enabled in `vite.config.*`."""

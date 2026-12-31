@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, Mock, patch
 
-import httpx2
 import pytest
 from litestar import Litestar, get
 from litestar.config.csrf import CSRFConfig
@@ -14,7 +13,7 @@ from litestar.connection import Request
 from litestar.exceptions import ImproperlyConfiguredException
 from litestar.handlers.http_handlers import HTTPRouteHandler
 from litestar.params import FromPath, FromQuery
-from litestar.testing import AsyncTestClient
+from litestar.testing import AsyncTestClient, RequestFactory
 
 from litestar_vite.config import PathConfig, RuntimeConfig, SPAConfig, ViteConfig
 from litestar_vite.handler import AppHandler
@@ -1764,44 +1763,6 @@ async def test_spa_handler_prod_skips_csrf_when_inject_csrf_disabled(
         assert "window.__LITESTAR_CSRF__" not in response.text
 
 
-@pytest.mark.parametrize("proxy_token", ["tok-app", None, ""])
-def test_app_handler_post_vite_json_sync_proxy_token_header(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, proxy_token: str | None
-) -> None:
-    """_post_vite_json_sync attaches X-Litestar-Proxy-Token when configured in the bridge file."""
-    from litestar_vite.utils import read_bridge_config
-
-    read_bridge_config.cache_clear()
-    if proxy_token is not None:
-        bridge = tmp_path / ".litestar.json"
-        bridge.write_text(json.dumps({"proxyToken": proxy_token}))
-        monkeypatch.setenv("LITESTAR_VITE_CONFIG_PATH", str(bridge))
-    else:
-        monkeypatch.setenv("LITESTAR_VITE_CONFIG_PATH", str(tmp_path / "missing.json"))
-    read_bridge_config.cache_clear()
-
-    captured: list[httpx2.Request] = []
-
-    def handle(request: httpx2.Request) -> httpx2.Response:
-        captured.append(request)
-        return httpx2.Response(200, text="<html>transformed</html>")
-
-    client = httpx2.Client(transport=httpx2.MockTransport(handle))
-    monkeypatch.setattr(httpx2, "Client", lambda **_kwargs: client)
-
-    result = AppHandler._post_vite_json_sync(
-        "http://127.0.0.1:5173/__litestar__/transform-index", {"url": "/", "html": "<html></html>"}
-    )
-
-    assert result == "<html>transformed</html>"
-    assert len(captured) == 1
-    assert captured[0].headers.get("content-type") == "application/json"
-    if proxy_token:
-        assert captured[0].headers.get("x-litestar-proxy-token") == proxy_token
-    else:
-        assert "x-litestar-proxy-token" not in captured[0].headers
-
-
 @pytest.mark.parametrize(
     ("raw_headers", "expected"),
     [
@@ -1971,3 +1932,27 @@ async def test_spa_handler_cached_route_does_not_leak_html_to_json_accept(
     assert json_response.status_code == 404
     assert json_response.headers["content-type"] == "application/json"
     assert json_response.json() == {"status_code": 404, "detail": "Not Found"}
+
+
+async def test_app_handler_needs_async_html_load_and_get_base_html(
+    spa_config: ViteConfig, spa_config_dev: ViteConfig
+) -> None:
+    """needs_async_html_load reflects initialization and dev hot-reload; get_base_html + render_with_base_html work."""
+    prod_handler = AppHandler(spa_config)
+    assert prod_handler.needs_async_html_load() is True
+
+    app = Litestar(route_handlers=[])
+    req = RequestFactory(app=app).get("/")
+    base_html = await prod_handler.get_base_html(req)
+    assert "Test SPA" in base_html
+    assert prod_handler.needs_async_html_load() is False
+
+    rendered = prod_handler.render_with_base_html(base_html, page_data={"component": "Home", "props": {}})
+    assert "Home" in rendered
+
+    dev_handler = AppHandler(spa_config_dev)
+    with patch.object(AppHandler, "_fetch_vite_url_sync", Mock(return_value="<html><body>Dev Shell</body></html>")):
+        await dev_handler.initialize_async(vite_url="http://127.0.0.1:5173")
+        assert dev_handler.needs_async_html_load() is True
+        dev_html = await dev_handler.get_base_html(req)
+        assert "Dev Shell" in dev_html

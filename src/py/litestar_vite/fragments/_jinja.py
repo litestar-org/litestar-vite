@@ -10,7 +10,7 @@ from litestar.handlers import HTTPRouteHandler
 from litestar.response import Template
 from litestar.response.base import ASGIResponse
 
-from litestar_vite._compat import get_response_type_handler, set_response_type_handler
+from litestar_vite._compat import get_plugin, get_response_type_handler, set_response_type_handler
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -19,33 +19,6 @@ if TYPE_CHECKING:
     from litestar.types import ASGIApp, Receive, Scope, Send
 
 __all__ = ("render_fragment", "vite_fragment")
-
-
-def _resolve_vite_plugin(context: Mapping[str, Any]) -> Any:
-    """Resolve VitePlugin instance from template context.
-
-    Args:
-        context: The template context.
-
-    Returns:
-        The registered VitePlugin instance, or None.
-    """
-    from litestar_vite.plugin import VitePlugin
-
-    request = context.get("request")
-    if request is None:
-        return None
-    app = getattr(request, "app", None)
-    if app is None:
-        return None
-    try:
-        return app.plugins.get(VitePlugin)
-    except (KeyError, AttributeError):
-        pass
-    try:
-        return app.plugins.get("VitePlugin")
-    except (KeyError, AttributeError):
-        return None
 
 
 def vite_fragment(
@@ -74,7 +47,10 @@ def vite_fragment(
     Returns:
         Markup-safe rendered HTML string with scoped styles.
     """
-    vite_plugin = _resolve_vite_plugin(context)
+    from litestar_vite.plugin import VitePlugin
+
+    request = context.get("request")
+    vite_plugin = get_plugin(getattr(request, "app", None), VitePlugin)
     if vite_plugin is None:
         return markupsafe.Markup("")
     combined_props = {**(props or {}), **kwargs}
