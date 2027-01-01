@@ -602,9 +602,8 @@ def test_inertia_readme_and_llms_reference_stable_script_element_bootstrap() -> 
     """Ensure repo-level docs mention the paired server/client script-element setup."""
     doctor_docs = (ROOT / "docs" / "learn" / "doctor-and-troubleshooting.md").read_text()
     llms_summary = (ROOT / "llms.txt").read_text()
-    llms_full = (ROOT / "llms-full.txt").read_text()
 
-    for text in (doctor_docs, llms_summary, llms_full):
+    for text in (doctor_docs, llms_summary):
         assert "use_script_element" in text
         assert "useScriptElementForInitialPage" in text
 
@@ -612,12 +611,12 @@ def test_inertia_readme_and_llms_reference_stable_script_element_bootstrap() -> 
 def test_readme_and_llms_reference_docs_theme_structure() -> None:
     """Ensure repo-level and maintainer docs point to the correct documentation structure."""
     contributing = (ROOT / "CONTRIBUTING.rst").read_text()
+    docs_contributing = (ROOT / "docs" / "reference" / "contributing.md").read_text()
     llms_summary = (ROOT / "llms.txt").read_text()
-    llms_full = (ROOT / "llms-full.txt").read_text()
 
     theme_markers = ["zensical.toml", "docs/stylesheets/extra.css", "docs/assets/logo.svg", "docs/assets/favicon.svg"]
 
-    for text in (contributing, llms_summary, llms_full):
+    for text in (contributing, docs_contributing, llms_summary):
         for marker in theme_markers:
             assert marker in text, f"{marker} missing from docs/repo-level text"
 
