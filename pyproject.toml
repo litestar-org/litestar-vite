@@ -29,7 +29,7 @@ license = { text = "MIT" }
 name = "litestar-vite"
 readme = "README.md"
 requires-python = ">=3.11"
-version = "0.40.0"
+version = "0.39.0"
 
 [project.urls]
 Changelog = "https://litestar-org.github.io/litestar-vite/changelog/"
@@ -117,7 +117,7 @@ test = [
 allow_dirty = true
 commit = false
 commit_args = "--no-verify"
-current_version = "0.40.0"
+current_version = "0.39.0"
 ignore_missing_files = false
 ignore_missing_version = false
 message = "chore(release): bump to `v{new_version}`"

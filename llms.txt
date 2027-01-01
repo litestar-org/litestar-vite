@@ -7,7 +7,7 @@ Litestar Vite connects the Litestar backend to a Vite toolchain. It supports SPA
 ## Python Package
 
 - Package: `litestar-vite`
-- Version: 0.40.0
+- Version: 0.39.0
 - Python: >=3.11
 - Key dependencies: `litestar>=2.25.0`, `anyio>=4.0`, `markupsafe>=2.0`, `msgspec>=0.18.0`, `websockets>=12.0`
 - Optional extras: `cli` (`click`), `httpx` (`httpx>=0.28.0`), `httpx2` (`httpx2>=2.13.1`), `jinja` (`jinja2>=3.1.6`), `node` (`nodejs-wheel`), `bun` (`bun-wheel`), `deno` (`deno`), `wasm` (`quickjs`), `asyncapi` (`litestar-asyncapi`), `http2` (`h2`)
@@ -15,7 +15,7 @@ Litestar Vite connects the Litestar backend to a Vite toolchain. It supports SPA
 ## npm Package
 
 - Package: `litestar-vite-plugin`
-- Version: 0.40.0
+- Version: 0.39.0
 - Node: `>=22.12.0`
 - Peer dependency: `vite ^7.3.7 || >=8.3.3`
 - Exports: `.` (main plugin), `./helpers` (route/csrf/htmx/preload/channel helpers), `./inertia-helpers`, `./react`, `./vue`, `./svelte`, `./astro`, `./sveltekit`, `./nuxt`, `./inertia` (types), `./dev-ssr`, `./ssr-worker`, `./fragments`, `./fragments/client`, `./fragments/react`, `./fragments/vue`, `./fragments/svelte`, `./virtual` (virtual module types)
