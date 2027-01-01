@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn, overload
 
 import anyio
-from litestar import get
+from litestar import HttpMethod, get, route
 from litestar.exceptions import ImproperlyConfiguredException, NotFoundException, SerializationException
 from litestar.serialization import decode_json, encode_json
 
@@ -844,6 +844,8 @@ class AppHandler:
         opt: dict[str, Any] = {}
         if self._config.exclude_static_from_auth:
             opt["exclude_from_auth"] = True
+        if self._serve_root_static and self._static_files_config is not None and self._static_files_config.opt:
+            opt = {**opt, **self._static_files_config.opt}
         opt["_vite_spa_handler"] = self
 
         guards: "list[Guard] | None" = list(self._config.guards) if self._config.guards else None
@@ -876,6 +878,26 @@ class AppHandler:
             return get(path=paths, name="vite_spa", opt=opt, include_in_schema=False, guards=guards)(spa_handler_dev)
 
         cache_duration = self._spa_config.cache_duration if self._spa_config else 0
+        if self._serve_root_static:
+            if cache_duration > 0 and not self.inject_csrf:
+                return route(
+                    path=paths,
+                    http_method=[HttpMethod.GET, HttpMethod.HEAD],
+                    name="vite_spa",
+                    opt=opt,
+                    include_in_schema=False,
+                    cache=cache_duration,
+                    cache_key_builder=spa_cache_key_builder,
+                    guards=guards,
+                )(spa_handler_prod)
+            return route(
+                path=paths,
+                http_method=[HttpMethod.GET, HttpMethod.HEAD],
+                name="vite_spa",
+                opt=opt,
+                include_in_schema=False,
+                guards=guards,
+            )(spa_handler_prod)
         if cache_duration > 0 and not self.inject_csrf:
             return get(
                 path=paths,
