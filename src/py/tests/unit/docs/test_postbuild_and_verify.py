@@ -5,7 +5,7 @@ from __future__ import annotations
 import zlib
 from pathlib import Path
 
-from tools.docs.postbuild import LEGACY_REDIRECTS, compact_site_html, run_postbuild
+from tools.docs.postbuild import LEGACY_REDIRECTS, build_llms_files, compact_site_html, run_postbuild
 from tools.docs.verify_docs_artifacts import verify_docs_build
 
 
@@ -70,3 +70,21 @@ def test_verify_docs_artifacts_detects_missing_or_oversized_pages(tmp_path: Path
 
     errors = verify_docs_build(site_dir=site_dir, docs_dir=docs_dir, run_build=False)
     assert any("objects.inv" in err for err in errors)
+
+
+def test_build_llms_files_from_repo_docs_generates_complete_corpus(tmp_path: Path) -> None:
+    """Verify generated ``llms-full.txt`` expands snippets and includes current docs content."""
+    llms_txt_path, llms_full_path = build_llms_files(site_dir=tmp_path)
+
+    llms_txt = llms_txt_path.read_text(encoding="utf-8")
+    llms_full = llms_full_path.read_text(encoding="utf-8")
+
+    assert "https://litestar-org.github.io/litestar-vite/" in llms_txt
+    assert "--8<--" not in llms_full
+    assert "use_script_element" in llms_full
+    assert "useScriptElementForInitialPage" in llms_full
+    assert "redirect_cookie_secret" in llms_full
+    assert "zensical.toml" in llms_full
+    assert "docs/stylesheets/extra.css" in llms_full
+    assert "docs/assets/logo.svg" in llms_full
+    assert "docs/assets/favicon.svg" in llms_full
