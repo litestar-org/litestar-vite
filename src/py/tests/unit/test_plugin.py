@@ -3282,6 +3282,7 @@ def test_vite_plugin_root_asset_url_spa_serves_assets_and_blocks_metadata(tmp_pa
     outside_secret = tmp_path / "secret.txt"
     outside_secret.write_text("do-not-serve", encoding="utf-8")
     (bundle_dir / "leak.txt").symlink_to(outside_secret)
+    (bundle_dir / "app-alias.js").symlink_to(assets_dir / "app-abc12345.js")
 
     plugin = VitePlugin(
         config=ViteConfig(
@@ -3324,16 +3325,38 @@ def test_vite_plugin_root_asset_url_spa_serves_assets_and_blocks_metadata(tmp_pa
         missing_js = client.get("/assets/missing.js", headers={"Accept": "application/javascript"})
         assert missing_js.status_code == 404
 
+        alias_resp = client.get("/app-alias.js", headers={"Accept": "*/*"})
+        assert alias_resp.status_code == 200
+        assert alias_resp.text == "console.log('app');"
+
 
 @pytest.mark.parametrize(
-    "blocked_path", ["/manifest.json", "/.vite/manifest.json", "/.litestar.json", "/hot", "/.env", "/leak.txt"]
+    "blocked_path",
+    [
+        "/manifest.json",
+        "/.vite/manifest.json",
+        "/.litestar.json",
+        "/hot",
+        "/.env",
+        "/leak.txt",
+        "/public.json",
+        "/alias-manifest.json",
+        "/public-env.txt",
+        "/meta/manifest.json",
+        "/dangling-env.txt",
+        "/%00",
+        "/%2500",
+        "/foo%00bar",
+        "/.env%00",
+        "/%00%2f..",
+    ],
 )
 def test_vite_plugin_root_asset_url_spa_blocks_metadata_and_symlink_escapes(tmp_path: Path, blocked_path: str) -> None:
-    """Blocked metadata files, dotfiles, and external symlinks return 404 rather than SPA HTML."""
+    """Blocked metadata, dotfiles, NUL bytes, and unsafe symlinks return 404 rather than SPA HTML."""
     bundle_dir = tmp_path / "dist"
     (bundle_dir / ".vite").mkdir(parents=True)
-    (bundle_dir / "manifest.json").write_text("{}", encoding="utf-8")
-    (bundle_dir / ".vite" / "manifest.json").write_text("{}", encoding="utf-8")
+    (bundle_dir / "manifest.json").write_text('{"secret": 1}', encoding="utf-8")
+    (bundle_dir / ".vite" / "manifest.json").write_text('{"secret": 1}', encoding="utf-8")
     (bundle_dir / ".litestar.json").write_text("{}", encoding="utf-8")
     (bundle_dir / "hot").write_text("http://127.0.0.1:5173", encoding="utf-8")
     (bundle_dir / ".env").write_text("SECRET=1", encoding="utf-8")
@@ -3341,6 +3364,11 @@ def test_vite_plugin_root_asset_url_spa_blocks_metadata_and_symlink_escapes(tmp_
     outside_secret = tmp_path / "secret.txt"
     outside_secret.write_text("do-not-serve", encoding="utf-8")
     (bundle_dir / "leak.txt").symlink_to(outside_secret)
+    (bundle_dir / "public.json").symlink_to(bundle_dir / ".vite" / "manifest.json")
+    (bundle_dir / "alias-manifest.json").symlink_to(bundle_dir / "manifest.json")
+    (bundle_dir / "public-env.txt").symlink_to(bundle_dir / ".env")
+    (bundle_dir / "meta").symlink_to(bundle_dir / ".vite")
+    (bundle_dir / "dangling-env.txt").symlink_to(bundle_dir / ".missing-env")
 
     plugin = VitePlugin(
         config=ViteConfig(
@@ -3357,6 +3385,7 @@ def test_vite_plugin_root_asset_url_spa_blocks_metadata_and_symlink_escapes(tmp_
         assert "spa-root" not in resp.text
         assert "do-not-serve" not in resp.text
         assert "SECRET=1" not in resp.text
+        assert '"secret"' not in resp.text
 
 
 @pytest.mark.parametrize(

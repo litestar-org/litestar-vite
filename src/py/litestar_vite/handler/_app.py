@@ -150,16 +150,17 @@ class AppHandler:
     def resolve_root_static_file(self, request_path: str) -> "Path | None":
         """Resolve a safe static file under ``bundle_dir`` for root production SPA serving.
 
-        Enforces the same blocked metadata, dotfile, path-traversal, and symlink-escape
-        guards as the dedicated static files router so internal files never leak and
-        never fall back to ``index.html``.
+        Enforces the same blocked metadata, dotfile, NUL-byte, path-traversal, and symlink
+        guards as the dedicated static files router both before and after symlink resolution
+        so internal files never leak and never fall back to ``index.html``.
 
         Args:
             request_path: Incoming HTTP request path.
 
         Raises:
-            NotFoundException: When ``request_path`` targets a blocked metadata file,
-                dotfile, path traversal segment, or symlink escaping ``bundle_dir``.
+            NotFoundException: When ``request_path`` contains a NUL byte or targets a
+                blocked metadata file, dotfile, path traversal segment, or symlink escaping
+                ``bundle_dir`` or resolving to a blocked path inside ``bundle_dir``.
 
         Returns:
             Resolved file path inside ``bundle_dir``, or ``None`` when no static file
@@ -183,6 +184,9 @@ class AppHandler:
         candidate_raw = resolved_root / normalized
         candidate_resolved = candidate_raw.resolve(strict=False)
         if not candidate_resolved.is_relative_to(resolved_root):
+            raise NotFoundException
+        resolved_rel = candidate_resolved.relative_to(resolved_root).as_posix()
+        if _is_blocked_normalized_static_path(resolved_rel, self._blocked_static_paths):
             raise NotFoundException
         if candidate_resolved.is_file():
             return candidate_resolved
