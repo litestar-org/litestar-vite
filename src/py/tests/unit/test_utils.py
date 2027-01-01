@@ -410,13 +410,13 @@ class _SlottedMinimalApp:
 @pytest.mark.parametrize(
     ("env", "argv", "expected"),
     [
-        ({"LITESTAR_HOST": "127.0.0.5", "LITESTAR_PORT": "9090"}, ["litestar", "run"], ("127.0.0.5", "9090")),
-        ({}, ["litestar", "run", "--host", "0.0.0.0", "--port", "7123"], ("0.0.0.0", "7123")),
-        ({}, ["litestar", "run"], ("127.0.0.1", "8000")),
+        ({"LITESTAR_HOST": "127.0.0.5", "LITESTAR_PORT": "9090"}, ["litestar", "run"], ("127.0.0.5", "9090", "http")),
+        ({}, ["litestar", "run", "--host", "0.0.0.0", "--port", "7123"], ("0.0.0.0", "7123", "http")),
+        ({}, ["litestar", "run"], ("127.0.0.1", "8000", "http")),
     ],
 )
 def test_resolve_litestar_bind_without_click(
-    monkeypatch: pytest.MonkeyPatch, env: dict[str, str], argv: list[str], expected: tuple[str, str]
+    monkeypatch: pytest.MonkeyPatch, env: dict[str, str], argv: list[str], expected: tuple[str, str, str]
 ) -> None:
     monkeypatch.setattr(utils, "click", None)
     monkeypatch.delenv("LITESTAR_HOST", raising=False)
@@ -426,7 +426,7 @@ def test_resolve_litestar_bind_without_click(
         monkeypatch.setenv(key, value)
     monkeypatch.setattr(sys, "argv", argv)
 
-    assert utils._infer_bind_from_click_context() == (None, None)
+    assert utils._infer_bind_from_click_context() == (None, None, False)
     assert utils._resolve_litestar_bind() == expected
 
 
