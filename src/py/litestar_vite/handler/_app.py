@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, NoReturn, overload
 
 import anyio
 from litestar import get
-from litestar.exceptions import ImproperlyConfiguredException, SerializationException
+from litestar.exceptions import ImproperlyConfiguredException, NotFoundException, SerializationException
 from litestar.serialization import decode_json, encode_json
 
 from litestar_vite._compat import get_csrf_token
@@ -32,6 +32,11 @@ from litestar_vite.html_transform import (
     transform_asset_urls,
 )
 from litestar_vite.loader import ViteAssetLoader, post_vite_transform_index_sync
+from litestar_vite.plugin._static import (
+    _is_blocked_normalized_static_path,
+    _normalize_static_relative_path,
+    build_blocked_static_paths,
+)
 from litestar_vite.utils import get_static_resource_path, read_hotfile_url
 
 if TYPE_CHECKING:
@@ -44,6 +49,7 @@ if TYPE_CHECKING:
 
     from litestar_vite._http import HttpBackend
     from litestar_vite.config import SPAConfig, ViteConfig
+    from litestar_vite.plugin._static import StaticFilesConfig
 
 logger = logging.getLogger("litestar_vite")
 
@@ -83,6 +89,7 @@ class AppHandler:
     """Handler for serving SPA HTML in both dev and production modes."""
 
     __slots__ = (
+        "_blocked_static_paths",
         "_cached_bytes",
         "_cached_html",
         "_cached_transformed_html",
@@ -92,22 +99,40 @@ class AppHandler:
         "_initialized",
         "_manifest",
         "_preload_headers",
+        "_serve_root_static",
         "_shell_cache_expires_at",
         "_spa_config",
+        "_static_files_config",
         "_vite_url",
     )
 
-    def __init__(self, config: "ViteConfig", *, csrf_config: "CSRFConfig | None" = None) -> None:
+    def __init__(
+        self,
+        config: "ViteConfig",
+        *,
+        csrf_config: "CSRFConfig | None" = None,
+        serve_root_static: bool = False,
+        static_files_config: "StaticFilesConfig | None" = None,
+    ) -> None:
         """Initialize the SPA handler.
 
         Args:
             config: The Vite configuration.
             csrf_config: The app's Litestar CSRF configuration, if enabled.
+            serve_root_static: Serve matching production static files from ``bundle_dir``
+                inside ``spa_handler_prod`` when ``asset_url="/"`` skips mounting a duplicate
+                root static files router.
+            static_files_config: Optional static files configuration for root asset headers.
         """
         self._config = config
         self._spa_config: "SPAConfig | None" = config.spa_config
         self._csrf_cookie_name = csrf_config.cookie_name if csrf_config is not None else None
         self._csrf_header_name = csrf_config.header_name if csrf_config is not None else None
+        self._serve_root_static = serve_root_static
+        self._static_files_config = static_files_config
+        self._blocked_static_paths = build_blocked_static_paths(
+            manifest_name=config.manifest_name, hot_file=config.hot_file
+        )
         self._cached_html: "str | None" = None
         self._cached_bytes: "bytes | None" = None
         self._cached_transformed_html: "str | None" = None
@@ -116,6 +141,52 @@ class AppHandler:
         self._manifest: "dict[str, Any]" = {}
         self._preload_headers: "list[str] | None" = None
         self._shell_cache_expires_at: "float | None" = None
+
+    @property
+    def static_files_config(self) -> "StaticFilesConfig | None":
+        """Return optional static file settings used when serving root static assets."""
+        return self._static_files_config
+
+    def resolve_root_static_file(self, request_path: str) -> "Path | None":
+        """Resolve a safe static file under ``bundle_dir`` for root production SPA serving.
+
+        Enforces the same blocked metadata, dotfile, path-traversal, and symlink-escape
+        guards as the dedicated static files router so internal files never leak and
+        never fall back to ``index.html``.
+
+        Args:
+            request_path: Incoming HTTP request path.
+
+        Raises:
+            NotFoundException: When ``request_path`` targets a blocked metadata file,
+                dotfile, path traversal segment, or symlink escaping ``bundle_dir``.
+
+        Returns:
+            Resolved file path inside ``bundle_dir``, or ``None`` when no static file
+            exists at ``request_path`` (so SPA routing may serve ``index.html``).
+        """
+        if not self._serve_root_static or request_path in {"", "/"}:
+            return None
+
+        relative = request_path.lstrip("/")
+        if _is_blocked_normalized_static_path(relative, self._blocked_static_paths):
+            raise NotFoundException
+
+        normalized = _normalize_static_relative_path(relative)
+        if not normalized or normalized == "index.html":
+            return None
+
+        bundle_dir = self._config.bundle_dir
+        if not bundle_dir.is_absolute():
+            bundle_dir = self._config.root_dir / bundle_dir
+        resolved_root = bundle_dir.resolve()
+        candidate_raw = resolved_root / normalized
+        candidate_resolved = candidate_raw.resolve(strict=False)
+        if not candidate_resolved.is_relative_to(resolved_root):
+            raise NotFoundException
+        if candidate_resolved.is_file():
+            return candidate_resolved
+        return None
 
     @property
     def is_initialized(self) -> bool:

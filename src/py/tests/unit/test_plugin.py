@@ -3265,12 +3265,23 @@ def test_vite_plugin_populate_repl_namespace(tmp_path: Path) -> None:
     assert namespace["vite_asset_loader"] is plugin.asset_loader
 
 
-def test_vite_plugin_root_asset_url_spa_skips_duplicate_static_router(tmp_path: Path) -> None:
-    """Root asset_url='/' in SPA mode avoids mounting a static router that collides with AppHandler."""
+def test_vite_plugin_root_asset_url_spa_serves_assets_and_blocks_metadata(tmp_path: Path) -> None:
+    """Root asset_url='/' in production SPA serves bundle assets inline without duplicate static routes."""
     bundle_dir = tmp_path / "dist"
-    bundle_dir.mkdir()
+    assets_dir = bundle_dir / "assets"
+    assets_dir.mkdir(parents=True)
+    (bundle_dir / ".vite").mkdir()
     (bundle_dir / "manifest.json").write_text("{}", encoding="utf-8")
+    (bundle_dir / ".vite" / "manifest.json").write_text("{}", encoding="utf-8")
+    (bundle_dir / ".litestar.json").write_text("{}", encoding="utf-8")
+    (bundle_dir / "hot").write_text("http://127.0.0.1:5173", encoding="utf-8")
+    (bundle_dir / ".env").write_text("SECRET=1", encoding="utf-8")
     (bundle_dir / "index.html").write_text("<!doctype html><html><body>spa-root</body></html>", encoding="utf-8")
+    (assets_dir / "app-abc12345.js").write_text("console.log('app');", encoding="utf-8")
+    (bundle_dir / "styles.css").write_text("body { color: red; }", encoding="utf-8")
+    outside_secret = tmp_path / "secret.txt"
+    outside_secret.write_text("do-not-serve", encoding="utf-8")
+    (bundle_dir / "leak.txt").symlink_to(outside_secret)
 
     plugin = VitePlugin(
         config=ViteConfig(
@@ -3289,8 +3300,63 @@ def test_vite_plugin_root_asset_url_spa_skips_duplicate_static_router(tmp_path: 
     )
 
     with TestClient(app=app) as client:
-        assert "spa-root" in client.get("/").text
-        assert "spa-root" in client.get("/nested/page").text
+        root_resp = client.get("/")
+        assert root_resp.status_code == 200
+        assert "text/html" in root_resp.headers["content-type"]
+        assert "spa-root" in root_resp.text
+
+        nested_resp = client.get("/nested/page")
+        assert nested_resp.status_code == 200
+        assert "text/html" in nested_resp.headers["content-type"]
+        assert "spa-root" in nested_resp.text
+
+        js_resp = client.get("/assets/app-abc12345.js", headers={"Accept": "*/*"})
+        assert js_resp.status_code == 200
+        assert "javascript" in js_resp.headers["content-type"]
+        assert js_resp.text == "console.log('app');"
+        assert js_resp.headers.get("cache-control") == "public, max-age=31536000, immutable"
+
+        css_resp = client.get("/styles.css", headers={"Accept": "text/css,*/*;q=0.1"})
+        assert css_resp.status_code == 200
+        assert "text/css" in css_resp.headers["content-type"]
+        assert css_resp.text == "body { color: red; }"
+
+        missing_js = client.get("/assets/missing.js", headers={"Accept": "application/javascript"})
+        assert missing_js.status_code == 404
+
+
+@pytest.mark.parametrize(
+    "blocked_path", ["/manifest.json", "/.vite/manifest.json", "/.litestar.json", "/hot", "/.env", "/leak.txt"]
+)
+def test_vite_plugin_root_asset_url_spa_blocks_metadata_and_symlink_escapes(tmp_path: Path, blocked_path: str) -> None:
+    """Blocked metadata files, dotfiles, and external symlinks return 404 rather than SPA HTML."""
+    bundle_dir = tmp_path / "dist"
+    (bundle_dir / ".vite").mkdir(parents=True)
+    (bundle_dir / "manifest.json").write_text("{}", encoding="utf-8")
+    (bundle_dir / ".vite" / "manifest.json").write_text("{}", encoding="utf-8")
+    (bundle_dir / ".litestar.json").write_text("{}", encoding="utf-8")
+    (bundle_dir / "hot").write_text("http://127.0.0.1:5173", encoding="utf-8")
+    (bundle_dir / ".env").write_text("SECRET=1", encoding="utf-8")
+    (bundle_dir / "index.html").write_text("<!doctype html><html><body>spa-root</body></html>", encoding="utf-8")
+    outside_secret = tmp_path / "secret.txt"
+    outside_secret.write_text("do-not-serve", encoding="utf-8")
+    (bundle_dir / "leak.txt").symlink_to(outside_secret)
+
+    plugin = VitePlugin(
+        config=ViteConfig(
+            mode="spa",
+            paths=PathConfig(root=tmp_path, bundle_dir=bundle_dir, asset_url="/"),
+            runtime=RuntimeConfig(dev_mode=False, set_static_folders=True, set_environment=False),
+        )
+    )
+    app = Litestar(route_handlers=[], plugins=[plugin])
+
+    with TestClient(app=app) as client:
+        resp = client.get(blocked_path, headers={"Accept": "text/html,*/*"})
+        assert resp.status_code == 404
+        assert "spa-root" not in resp.text
+        assert "do-not-serve" not in resp.text
+        assert "SECRET=1" not in resp.text
 
 
 @pytest.mark.parametrize(

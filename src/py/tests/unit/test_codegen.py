@@ -1744,6 +1744,7 @@ def test_inertia_codegen_handles_hyphenated_component_schemas() -> None:
 
 
 def test_try_create_openapi_context_forwards_litestar3_encode_mode_and_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib
     from types import SimpleNamespace
 
     from litestar_vite.codegen import _openapi as openapi_mod
@@ -1751,62 +1752,56 @@ def test_try_create_openapi_context_forwards_litestar3_encode_mode_and_options(m
     captured_context_kwargs: dict[str, Any] = {}
     captured_creator_kwargs: dict[str, Any] = {}
 
+    class _FakeTypePlugin:
+        pass
+
+    fake_type_plugin = _FakeTypePlugin()
+    fake_plugins_mod = SimpleNamespace(TypePlugin=_FakeTypePlugin)
+    real_import_module = importlib.import_module
+    monkeypatch.setattr(
+        openapi_mod.importlib,
+        "import_module",
+        lambda name: fake_plugins_mod if name == "litestar.plugins" else real_import_module(name),
+    )
+
     class _FakeContext:
-        def __init__(
-            self,
-            openapi_config: Any,
-            plugins: Any,
-            type_plugins: Any = (),
-            plugin_configs: Any = None,
-            signature_namespace: Any = None,
-        ) -> None:
-            captured_context_kwargs.update(
-                openapi_config=openapi_config,
-                plugins=plugins,
-                type_plugins=type_plugins,
-                plugin_configs=plugin_configs,
-                signature_namespace=signature_namespace,
-            )
+        def __init__(self, openapi_config: Any, plugins: Any, type_plugins: Any = ()) -> None:
+            self.type_plugins = type_plugins
+            captured_context_kwargs.update(openapi_config=openapi_config, plugins=plugins, type_plugins=type_plugins)
 
     class _FakeCreator:
         def __init__(
             self,
+            *,
             schema_mode: str = "decode",
-            plugin_configs: Any = None,
+            type_plugins: Any = (),
+            plugin_configs_number: int = 0,
             handler_type_encoders: Any = None,
             signature_namespace: Any = None,
         ) -> None:
             captured_creator_kwargs.update(
                 schema_mode=schema_mode,
-                plugin_configs=plugin_configs,
+                type_plugins=type_plugins,
+                plugin_configs_number=plugin_configs_number,
                 handler_type_encoders=handler_type_encoders,
                 signature_namespace=signature_namespace,
             )
 
         @classmethod
-        def from_openapi_context(
-            cls,
-            context: Any,
-            schema_mode: str = "decode",
-            plugin_configs: Any = None,
-            handler_type_encoders: Any = None,
-            signature_namespace: Any = None,
-        ) -> Self:
-            del context
-            return cls(
-                schema_mode=schema_mode,
-                plugin_configs=plugin_configs,
-                handler_type_encoders=handler_type_encoders,
-                signature_namespace=signature_namespace,
-            )
+        def from_openapi_context(cls, context: Any, plugin_configs: Any = (), **kwargs: Any) -> Self:
+            captured_creator_kwargs["plugin_configs_arg"] = plugin_configs
+            return cls(type_plugins=context.type_plugins, **kwargs)
 
     monkeypatch.setattr(openapi_mod, "get_openapi_context_types", lambda: (_FakeContext, _FakeCreator))
-    plugin_cfg = {"custom": True}
+    plugin_cfg = (SimpleNamespace(plugin_class=_FakeTypePlugin, alters_schema=lambda _mode: True),)
     encoders = {int: str}
     sig_ns = {"Custom": str}
     fake_app = SimpleNamespace(
         openapi_config=object(),
-        plugins=SimpleNamespace(openapi=(), type=("tp",), plugin_configs=plugin_cfg),
+        plugins=SimpleNamespace(
+            openapi=(), get_configurable=lambda cls: (fake_type_plugin,) if cls is _FakeTypePlugin else ()
+        ),
+        plugin_configs=plugin_cfg,
         type_encoders=encoders,
         signature_namespace=sig_ns,
     )
@@ -1814,37 +1809,71 @@ def test_try_create_openapi_context_forwards_litestar3_encode_mode_and_options(m
     context, creator = openapi_mod.try_create_openapi_context(cast("Any", fake_app))
     assert context is not None
     assert creator is not None
-    assert captured_context_kwargs["plugin_configs"] == plugin_cfg
-    assert captured_context_kwargs["signature_namespace"] == sig_ns
-    assert captured_creator_kwargs == {
-        "schema_mode": "encode",
-        "plugin_configs": plugin_cfg,
-        "handler_type_encoders": encoders,
-        "signature_namespace": sig_ns,
-    }
+    assert captured_context_kwargs["type_plugins"] == (fake_type_plugin,)
+    assert captured_creator_kwargs["schema_mode"] == "encode"
+    assert captured_creator_kwargs["plugin_configs_arg"] == plugin_cfg
+    assert captured_creator_kwargs["handler_type_encoders"] == encoders
+    assert captured_creator_kwargs["signature_namespace"] == sig_ns
 
 
 def test_resolve_page_props_field_definition_uses_replace_for_handler_overrides() -> None:
+    from types import SimpleNamespace
+
     from litestar_vite.codegen._openapi import resolve_page_props_field_definition
 
     replace_calls: list[dict[str, Any]] = []
+    registry_mappings: list[dict[Any, Any]] = []
     field_calls: list[str] = []
 
-    class _DerivedCreator:
-        def for_field_definition(self, field_definition: Any) -> dict[str, Any]:
-            field_calls.append("derived")
-            return {"type": "string"}
+    class _FakeTypePlugin:
+        pass
+
+    type_plugin = _FakeTypePlugin()
+    handler_cfg = SimpleNamespace(plugin_class=_FakeTypePlugin, alters_schema=lambda mode: mode == "encode")
+
+    class _FakeRegistry:
+        def get_plugin_configs_number(self, mapping: dict[Any, Any]) -> int:
+            registry_mappings.append(mapping)
+            return 7 if mapping else 0
 
     class _V3Creator:
-        def replace(self, *, handler_type_encoders: Any = None, plugin_configs: Any = None) -> _DerivedCreator:
-            replace_calls.append({"handler_type_encoders": handler_type_encoders, "plugin_configs": plugin_configs})
-            return _DerivedCreator()
+        __slots__ = (
+            "handler_type_encoders",
+            "plugin_configs_number",
+            "schema_mode",
+            "schema_registry",
+            "signature_namespace",
+            "type_plugins",
+        )
+
+        def __init__(
+            self,
+            *,
+            schema_registry: Any = None,
+            type_plugins: tuple[Any, ...] = (),
+            schema_mode: str = "encode",
+            plugin_configs_number: int = 0,
+            handler_type_encoders: Any = None,
+            signature_namespace: Any = None,
+        ) -> None:
+            self.schema_registry = schema_registry or _FakeRegistry()
+            self.type_plugins = type_plugins
+            self.schema_mode = schema_mode
+            self.plugin_configs_number = plugin_configs_number
+            self.handler_type_encoders = handler_type_encoders
+            self.signature_namespace = signature_namespace
+
+        def replace(self, **changes: Any) -> Self:
+            replace_calls.append(dict(changes))
+            slots = {slot: getattr(self, slot) for slot in self.__slots__}
+            return type(self)(**{**slots, **changes})
 
         def for_field_definition(self, field_definition: Any) -> dict[str, Any]:
-            field_calls.append("base")
-            return {"type": "object"}
+            del field_definition
+            field_calls.append(f"pc={self.plugin_configs_number}")
+            return {"type": "string"}
 
-    @get("/typed-page", type_encoders={UUID: str}, sync_to_thread=False)
+    @get("/typed-page", type_encoders={UUID: str}, signature_namespace={"Custom": str}, sync_to_thread=False)
     def typed_page() -> dict[str, Any]:
         return {}
 
@@ -1855,11 +1884,105 @@ def test_resolve_page_props_field_definition_uses_replace_for_handler_overrides(
         for handler in getattr(route, "route_handlers", ())
         if getattr(handler, "handler_name", None) == "typed_page"
     )
-    _field_def, result = resolve_page_props_field_definition(handler, cast("Any", _V3Creator()))
+    handler_proxy = SimpleNamespace(
+        parsed_fn_signature=handler.parsed_fn_signature,
+        resolve_return_dto=handler.resolve_return_dto,
+        resolve_type_encoders=handler.resolve_type_encoders,
+        type_encoders=handler.type_encoders,
+        signature_namespace={"Custom": str},
+        plugin_configs=(handler_cfg,),
+        return_dto=None,
+    )
+    base_creator = _V3Creator(type_plugins=(type_plugin,), schema_mode="encode", plugin_configs_number=0)
+    _field_def, result = resolve_page_props_field_definition(cast("Any", handler_proxy), cast("Any", base_creator))
     assert cast("Any", result) == {"type": "string"}
-    assert field_calls == ["derived"]
+    assert field_calls == ["pc=7"]
     assert len(replace_calls) == 1
     assert UUID in replace_calls[0]["handler_type_encoders"]
+    assert replace_calls[0]["signature_namespace"] == {"Custom": str}
+    assert replace_calls[0]["plugin_configs_number"] == 7
+    assert registry_mappings == [{type_plugin: handler_cfg}]
+
+
+def test_extract_inertia_pages_honors_litestar3_plugin_configs_and_type_encoders() -> None:
+    """On Litestar 3, hidden Inertia pages apply route plugin_configs and handler_type_encoders."""
+    import importlib
+
+    from litestar_vite._compat import HAS_V3_DI
+    from litestar_vite.codegen import extract_inertia_pages
+
+    if not HAS_V3_DI:
+        pytest.skip("Requires Litestar 3 SchemaCreator plugin_configs support")
+
+    try:
+        from pydantic import BaseModel, Field
+    except ImportError:
+        pytest.skip("Requires pydantic")
+
+    pydantic_plugins = importlib.import_module("litestar.plugins.pydantic")
+    pydantic_config_cls = getattr(pydantic_plugins, "PydanticConfig", None)
+    if pydantic_config_cls is None:
+        pytest.skip("Requires Litestar 3 PydanticConfig")
+
+    class _ChildBadge(BaseModel):
+        badge_label: str = Field(alias="badgeLabel", serialization_alias="badge_alias")
+
+    class _AliasedPageProps(BaseModel):
+        display_name: str = Field(alias="displayName", serialization_alias="display_alias")
+        badge: _ChildBadge
+
+    @get(
+        "/hidden-aliased",
+        name="hidden_aliased",
+        opt={"component": "AliasedPage", "litestar_vite_route": "hidden_aliased"},
+        include_in_schema=False,
+        plugin_configs=[pydantic_config_cls(by_alias=True)],
+        sync_to_thread=False,
+    )
+    def hidden_aliased() -> _AliasedPageProps:
+        return _AliasedPageProps(displayName="Ada", badge=_ChildBadge(badgeLabel="pro"))
+
+    @get(
+        "/hidden-plain",
+        name="hidden_plain",
+        opt={"component": "PlainPage", "litestar_vite_route": "hidden_plain"},
+        include_in_schema=False,
+        sync_to_thread=False,
+    )
+    def hidden_plain() -> _AliasedPageProps:
+        return _AliasedPageProps(displayName="Ada", badge=_ChildBadge(badgeLabel="pro"))
+
+    app = Litestar([hidden_aliased, hidden_plain])
+    openapi_schema = app.openapi_schema.to_schema()
+    assert not any("AliasedPageProps" in name for name in openapi_schema.get("components", {}).get("schemas", {}))
+    pages = {page.component: page for page in extract_inertia_pages(app, openapi_schema=openapi_schema)}
+
+    assert "AliasedPage" in pages
+    assert "PlainPage" in pages
+    schemas = openapi_schema.get("components", {}).get("schemas", {})
+    aliased_props = pages["AliasedPage"].props_type or ""
+    plain_props = pages["PlainPage"].props_type or ""
+    if schemas:
+        aliased_key = next(
+            name
+            for name, schema in schemas.items()
+            if "AliasedPageProps" in name and "display_alias" in schema.get("properties", {})
+        )
+        plain_key = next(
+            name
+            for name, schema in schemas.items()
+            if "AliasedPageProps" in name and "display_name" in schema.get("properties", {})
+        )
+        assert aliased_key != plain_key
+        assert "display_alias" in schemas[aliased_key]["properties"]
+        assert "display_name" not in schemas[aliased_key]["properties"]
+        assert "display_name" in schemas[plain_key]["properties"]
+        assert "display_alias" not in schemas[plain_key]["properties"]
+    else:
+        assert "display_alias" in aliased_props
+        assert "display_name" not in aliased_props
+        assert "display_name" in plain_props
+        assert "display_alias" not in plain_props
 
 
 @pytest.mark.parametrize("openapi_schema", [{"paths": None}, {"paths": {"/x": None}}, {"paths": "invalid"}])

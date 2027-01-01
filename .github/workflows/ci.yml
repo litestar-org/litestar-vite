@@ -205,13 +205,20 @@ jobs:
           uv venv .venv-bare --python 3.12
           LITESTAR_VITE_SKIP_JS_BUILD=1 uv pip install --python .venv-bare/bin/python . ${{ matrix.install-extra }}
           if [[ "${{ matrix.uninstall-cli }}" == "true" ]]; then
-            uv pip uninstall --python .venv-bare/bin/python click rich rich-click
+            uv pip uninstall --python .venv-bare/bin/python click rich rich-click httpx
           fi
           .venv-bare/bin/python - <<'PY'
           import importlib
+          import importlib.metadata
           from pathlib import Path
           import sys
           import tempfile
+
+          requires = importlib.metadata.requires("litestar-vite") or []
+          base_requires = [req.split(";", maxsplit=1)[0].strip().lower() for req in requires if "extra ==" not in req]
+          assert not any(req.startswith(("httpx", "httpx2")) for req in base_requires), (
+              f"httpx/httpx2 must remain optional extras, found in base requires: {base_requires}"
+          )
 
           import litestar_vite
           import litestar_vite._compat

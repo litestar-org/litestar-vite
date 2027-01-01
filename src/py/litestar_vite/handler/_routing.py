@@ -1,16 +1,19 @@
 """SPA route handlers and routing helpers."""
 
 import math
+import mimetypes
 from contextlib import suppress
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from litestar import MediaType, Response
 from litestar.config.response_cache import ResponseCacheConfig, default_cache_key_builder
 from litestar.exceptions import ImproperlyConfiguredException, NotFoundException
+from litestar.response import File
 
 from litestar_vite._compat import resolve_to_asgi_request, to_asgi_response
 from litestar_vite.loader import EarlyHintsASGIResponse
 from litestar_vite.plugin import is_litestar_route
+from litestar_vite.plugin._static import IMMUTABLE_CACHE_CONTROL, is_hashed_asset_path
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -199,13 +202,31 @@ async def spa_handler_dev(request: "Request[Any, Any, Any]") -> Response[str]:
     return Response(content=html, status_code=200, media_type=MediaType.HTML, headers={"Vary": "Accept"})
 
 
-async def spa_handler_prod(request: "Request[Any, Any, Any]") -> Response[bytes]:
-    """Serve the SPA HTML (production - cached or transformed).
+async def spa_handler_prod(request: "Request[Any, Any, Any]") -> Response[bytes] | File:
+    """Serve production root static assets (when ``asset_url="/"``) or SPA HTML.
+
+    When ``AppHandler`` owns root static serving because ``asset_url="/"`` would
+    collide with a separate root static router on Litestar 3, matching files under
+    ``bundle_dir`` are served as inline ``File`` responses before the HTML
+    ``Accept`` check so scripts, stylesheets, and images receive their real media
+    types and cache headers rather than ``index.html``.
 
     Returns:
-        HTML bytes response from the cached or transformed SPA handler.
+        An inline ``File`` response for matching root assets or an HTML bytes response.
     """
-    spa_handler = _resolve_spa_route(request)
+    spa_handler = _resolve_spa_handler(request)
+    if (static_file := spa_handler.resolve_root_static_file(request.url.path)) is not None:
+        media_type = mimetypes.guess_type(static_file.name)[0] or "application/octet-stream"
+        file_headers: dict[str, str] = {}
+        if spa_handler.config.immutable_cache_headers and is_hashed_asset_path(static_file):
+            file_headers["cache-control"] = IMMUTABLE_CACHE_CONTROL
+        elif spa_handler.static_files_config is not None and spa_handler.static_files_config.cache_control is not None:
+            file_headers["cache-control"] = spa_handler.static_files_config.cache_control.to_header()
+        return File(
+            path=static_file, media_type=media_type, content_disposition_type="inline", headers=file_headers or None
+        )
+    if not request_accepts_html(request):
+        raise NotFoundException
     body = await spa_handler.get_bytes(request)
     preload_headers = spa_handler.get_preload_headers()
     headers: dict[str, str] = {"Vary": "Accept"}
@@ -243,6 +264,18 @@ def _parse_accept_quality(params: list[str]) -> float:
     return 1.0
 
 
+def _resolve_spa_handler(request: "Request[Any, Any, Any]") -> "AppHandler":
+    """Reject non-SPA static/Litestar routes and resolve the configured ``AppHandler``."""
+    path = request.url.path
+    opt = get_route_opt(request)
+    asset_prefix = get_route_asset_prefix(request, opt=opt)
+    if is_static_asset_path(path, asset_prefix):
+        raise NotFoundException
+    if path != "/" and is_litestar_route(path, request.app):
+        raise NotFoundException
+    return get_spa_handler_from_request(request, opt=opt)
+
+
 def _resolve_spa_route(request: "Request[Any, Any, Any]") -> "AppHandler":
     """Reject non-SPA requests and resolve the handler for an SPA request.
 
@@ -259,13 +292,7 @@ def _resolve_spa_route(request: "Request[Any, Any, Any]") -> "AppHandler":
         NotFoundException: If the path matches a static asset or a Litestar route,
             or the request ``Accept`` header rejects HTML.
     """
-    path = request.url.path
-    opt = get_route_opt(request)
-    asset_prefix = get_route_asset_prefix(request, opt=opt)
-    if is_static_asset_path(path, asset_prefix):
-        raise NotFoundException
-    if path != "/" and is_litestar_route(path, request.app):
-        raise NotFoundException
+    spa_handler = _resolve_spa_handler(request)
     if not request_accepts_html(request):
         raise NotFoundException
-    return get_spa_handler_from_request(request, opt=opt)
+    return spa_handler

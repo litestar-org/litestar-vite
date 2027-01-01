@@ -866,7 +866,15 @@ class VitePlugin(InitPlugin, CLIPlugin):
             self._configure_disabled_hmr_handler(app_config)
 
         if use_spa_handler:
-            self._spa_handler = AppHandler(self._config, csrf_config=app_config.csrf_config)
+            serve_root_static = (
+                root_static_collides_with_catchall and not self._config.is_dev_mode and self._config.set_static_folders
+            )
+            self._spa_handler = AppHandler(
+                self._config,
+                csrf_config=app_config.csrf_config,
+                serve_root_static=serve_root_static,
+                static_files_config=self._static_files_config,
+            )
             inventory = collect_route_inventory(app_config.route_handlers)
             exclude_paths = self._compute_excluded_spa_paths(inventory)
             spa_route_handler = self._spa_handler.create_route_handler(exclude_paths=exclude_paths)

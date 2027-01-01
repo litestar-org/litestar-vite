@@ -4,6 +4,7 @@ This module centralizes OpenAPI schema resolution so that the rest of
 the codegen logic stays clean across Litestar 2 and 3.
 """
 
+import importlib
 import inspect
 import logging
 from dataclasses import dataclass
@@ -26,6 +27,8 @@ from litestar_vite._compat import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from litestar import Litestar
     from litestar._openapi.datastructures import OpenAPIContext
     from litestar._openapi.schema_generation import SchemaCreator
@@ -74,41 +77,71 @@ class OpenAPISupport:
         return self.context is not None and self.schema_creator is not None
 
 
-def _extract_plugin_configs(app: "Litestar") -> Any:
-    """Return plugin configuration objects from ``app.plugins`` or ``app`` when present."""
+def _extract_type_plugins(app: "Litestar") -> tuple[Any, ...]:
+    """Return Litestar 3 ``TypePlugin`` instances registered on ``app.plugins``."""
     plugins = getattr(app, "plugins", None)
-    if plugins is not None:
-        for attr in ("plugin_configs", "configs"):
-            value = getattr(plugins, attr, None)
-            if value is not None:
-                return value
-    return getattr(app, "plugin_configs", None)
+    if plugins is None:
+        return ()
+    get_configurable = getattr(plugins, "get_configurable", None)
+    if callable(get_configurable):
+        type_plugin_cls = getattr(importlib.import_module("litestar.plugins"), "TypePlugin", None)
+        if type_plugin_cls is not None:
+            return tuple(cast("Iterable[Any]", get_configurable(type_plugin_cls)))
+    return ()
+
+
+def _compute_plugin_configs_number(schema_creator: "SchemaCreator", plugin_configs: "Iterable[Any]") -> int | None:
+    """Compute Litestar 3 ``plugin_configs_number`` for ``plugin_configs`` on ``schema_creator``."""
+    schema_registry = getattr(schema_creator, "schema_registry", None)
+    get_number = getattr(schema_registry, "get_plugin_configs_number", None)
+    if not callable(get_number):
+        return None
+    type_plugins = getattr(schema_creator, "type_plugins", ())
+    mode = getattr(schema_creator, "schema_mode", "encode")
+    mapping = {
+        plugin: config
+        for config in plugin_configs
+        for plugin in type_plugins
+        if isinstance(plugin, config.plugin_class) and config.alters_schema(mode)
+    }
+    return int(cast("int", get_number(mapping)))
 
 
 def _derive_handler_schema_creator(handler: HTTPRouteHandler, schema_creator: "SchemaCreator") -> "SchemaCreator":
-    """Derive a handler-scoped ``SchemaCreator`` via ``.replace(...)`` when supported on Litestar 3."""
+    """Derive a handler-scoped ``SchemaCreator`` via ``.replace(...)`` when supported on Litestar 3.
+
+    On Litestar 3, ``SchemaCreator.replace(self, **changes)`` forwards keys to
+    ``SchemaCreator.__init__`` (which stores ``plugin_configs_number``,
+    ``handler_type_encoders``, and ``signature_namespace``) rather than declaring
+    explicit parameters on ``replace``. Inspecting ``__init__`` ensures real
+    Litestar 3 creators apply per-handler overrides accurately.
+    """
     replace_fn = getattr(schema_creator, "replace", None)
     if not callable(replace_fn):
         return schema_creator
     try:
-        replace_params = inspect.signature(replace_fn).parameters
+        creator_init_params = inspect.signature(type(schema_creator).__init__).parameters
     except (TypeError, ValueError):
         return schema_creator
 
-    overrides: dict[str, Any] = {}
+    changes: dict[str, Any] = {}
     type_encoders = resolve_type_encoders(handler)
-    if type_encoders:
-        if "handler_type_encoders" in replace_params:
-            overrides["handler_type_encoders"] = type_encoders
-        elif "type_encoders" in replace_params:
-            overrides["type_encoders"] = type_encoders
-    if "plugin_configs" in replace_params:
-        handler_plugin_configs = getattr(handler, "plugin_configs", None)
-        if handler_plugin_configs is not None:
-            overrides["plugin_configs"] = handler_plugin_configs
-    if not overrides:
+    if type_encoders and "handler_type_encoders" in creator_init_params:
+        changes["handler_type_encoders"] = type_encoders
+
+    handler_sig_ns = getattr(handler, "signature_namespace", None)
+    if handler_sig_ns and "signature_namespace" in creator_init_params:
+        changes["signature_namespace"] = handler_sig_ns
+
+    handler_plugin_configs = getattr(handler, "plugin_configs", None)
+    if handler_plugin_configs is not None and "plugin_configs_number" in creator_init_params:
+        computed = _compute_plugin_configs_number(schema_creator, handler_plugin_configs)
+        if computed is not None and computed != getattr(schema_creator, "plugin_configs_number", 0):
+            changes["plugin_configs_number"] = computed
+
+    if not changes:
         return schema_creator
-    return cast("SchemaCreator", replace_fn(**overrides))
+    return cast("SchemaCreator", replace_fn(**changes))
 
 
 def try_create_openapi_context(
@@ -118,9 +151,9 @@ def try_create_openapi_context(
 
     Mirrors Litestar's OpenAPI setup while tolerating missing configuration or
     internal API differences. On Litestar 3, selects ``schema_mode="encode"`` so
-    Inertia page props emit Output schemas, and forwards ``plugin_configs``,
-    ``handler_type_encoders`` / ``type_encoders``, and ``signature_namespace``
-    when explicitly declared by ``OpenAPIContext`` or ``SchemaCreator``.
+    Inertia page props emit Output schemas, resolves ``TypePlugin`` instances via
+    ``app.plugins.get_configurable(TypePlugin)``, and forwards app-level
+    ``plugin_configs``, ``handler_type_encoders``, and ``signature_namespace``.
 
     Args:
         app: Litestar application instance.
@@ -141,41 +174,31 @@ def try_create_openapi_context(
         from_context_params = inspect.signature(creator_cls.from_openapi_context).parameters
         creator_init_params = inspect.signature(creator_cls.__init__).parameters
 
-        plugin_configs = _extract_plugin_configs(app)
-        type_plugins = getattr(app.plugins, "type", ())
+        type_plugins = _extract_type_plugins(app)
+        app_plugin_configs = getattr(app, "plugin_configs", None)
         app_type_encoders = getattr(app, "type_encoders", None)
         app_signature_namespace = getattr(app, "signature_namespace", None)
 
         context_kwargs: dict[str, Any] = {"openapi_config": openapi_config, "plugins": app.plugins.openapi}
         if "type_plugins" in context_params:
             context_kwargs["type_plugins"] = type_plugins
-        if "plugin_configs" in context_params and plugin_configs is not None:
-            context_kwargs["plugin_configs"] = plugin_configs
-        if "signature_namespace" in context_params and app_signature_namespace is not None:
-            context_kwargs["signature_namespace"] = app_signature_namespace
         openapi_context = context_cls(**context_kwargs)
 
         creator_kwargs: dict[str, Any] = {}
-        if "schema_mode" in from_context_params or "schema_mode" in creator_init_params:
+        if "schema_mode" in creator_init_params or "schema_mode" in from_context_params:
             creator_kwargs["schema_mode"] = "encode"
-        if plugin_configs is not None and (
-            "plugin_configs" in from_context_params or "plugin_configs" in creator_init_params
-        ):
-            creator_kwargs["plugin_configs"] = plugin_configs
+        if app_plugin_configs and "plugin_configs" in from_context_params:
+            creator_kwargs["plugin_configs"] = app_plugin_configs
         if app_type_encoders is not None and (
-            "handler_type_encoders" in from_context_params or "handler_type_encoders" in creator_init_params
+            "handler_type_encoders" in creator_init_params or "handler_type_encoders" in from_context_params
         ):
             creator_kwargs["handler_type_encoders"] = app_type_encoders
-        if app_type_encoders is not None and (
-            "type_encoders" in from_context_params or "type_encoders" in creator_init_params
-        ):
-            creator_kwargs["type_encoders"] = app_type_encoders
         if app_signature_namespace is not None and (
-            "signature_namespace" in from_context_params or "signature_namespace" in creator_init_params
+            "signature_namespace" in creator_init_params or "signature_namespace" in from_context_params
         ):
             creator_kwargs["signature_namespace"] = app_signature_namespace
         if "type_plugins" not in context_params and (
-            "type_plugins" in from_context_params or "type_plugins" in creator_init_params
+            "type_plugins" in creator_init_params or "type_plugins" in from_context_params
         ):
             creator_kwargs["type_plugins"] = type_plugins
 
