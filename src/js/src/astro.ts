@@ -33,7 +33,7 @@ import type { Plugin, ViteDevServer } from "vite"
 import { type LitestarIntegrationConfig, resolveIntegrationConfig, type ResolvedIntegrationConfig } from "./shared/integration-config.js"
 import { installManagedShutdown } from "./shared/managed-shutdown.js"
 import { normalizeHost } from "./shared/network.js"
-import { createLitestarTypeGenPlugin, type TypesConfigShape } from "./shared/typegen-plugin.js"
+import { createLitestarTypeGenPlugin } from "./shared/typegen-plugin.js"
 import { hmrServerConfig } from "./shared/vite-compat.js"
 
 /**
@@ -98,14 +98,6 @@ interface AstroIntegrationLogger {
   warn: (message: string) => void
   error: (message: string) => void
 }
-
-/**
- * Configuration for TypeScript type generation.
- *
- * Alias of the shared {@link TypesConfigShape} so every integration accepts an identical
- * `types` option. Retained as a named export for backwards compatibility.
- */
-export type AstroTypesConfig = TypesConfigShape
 
 /**
  * Configuration options for the Litestar integration.

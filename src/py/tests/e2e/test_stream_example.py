@@ -7,8 +7,8 @@ import httpx
 import pytest
 from websockets.sync.client import connect
 
-from .conftest import E2E_TEST_TIMEOUT, _dev_servers
-from .server_manager import ExampleServer
+from tests.e2e.conftest import E2E_TEST_TIMEOUT, _dev_servers
+from tests.e2e.server_manager import ExampleServer
 
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(E2E_TEST_TIMEOUT)]
 

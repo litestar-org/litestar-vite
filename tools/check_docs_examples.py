@@ -5,8 +5,6 @@ reStructuredText files, validates them against repository types and runtime
 definitions, and reports source-mapped diagnostics.
 """
 
-from __future__ import annotations
-
 import argparse
 import ast
 import contextlib
@@ -49,6 +47,7 @@ class _StubSymbol:
         return _StubSymbol()
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        del args, kwargs
         return _StubSymbol()
 
 

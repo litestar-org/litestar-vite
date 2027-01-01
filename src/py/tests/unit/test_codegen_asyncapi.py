@@ -3,7 +3,7 @@
 import importlib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import msgspec
 import pytest
@@ -77,7 +77,7 @@ class AsyncAPIPlugin(RealAsyncAPIPlugin):
 
     def get_asyncapi_json(self, app: Any) -> bytes:
         if self.json_bytes is not None:
-            return self.json_bytes
+            return cast("bytes", self.json_bytes)
         return msgspec.json.encode(self.doc or {})
 
 
@@ -228,7 +228,7 @@ def test_resolve_asyncapi_document_with_real_asyncapi_plugin() -> None:
         return ChatOutbound(reply=data.text)
 
     @websocket("/ws/raw")
-    async def raw_handler(socket: WebSocket) -> None:
+    async def raw_handler(socket: WebSocket[Any, Any, Any]) -> None:
         await socket.accept()
 
     channels_plugin = ChannelsPlugin(
@@ -714,7 +714,7 @@ def test_opted_in_hidden_websocket_route_preserves_asyncapi_channel_key() -> Non
     """Opted-in hidden WebSocket routes emit openapi: false while retaining their AsyncAPI channel_key."""
 
     @websocket("/ws/private", name="private_ws", opt={"include_in_schema": False, "litestar_vite_route": "private_ws"})
-    async def private_ws(socket: WebSocket) -> None:
+    async def private_ws(socket: WebSocket[Any, Any, Any]) -> None:
         await socket.accept()
 
     asyncapi_plugin = AsyncAPIPlugin(

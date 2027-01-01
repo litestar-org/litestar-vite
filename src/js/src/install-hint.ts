@@ -93,18 +93,6 @@ export function resolveInstallHint(pkg: string | readonly string[] = "@hey-api/o
   return `npm install -D ${packageArgs}`
 }
 
-/**
- * Resolves the package executor command based on runtime.
- * Priority: explicit executor > LITESTAR_VITE_RUNTIME env > .litestar.json > lockfile/packageManager detection > 'npx'
- *
- * @param pkg - The package command to execute (e.g., "@hey-api/openapi-ts -i schema.json -o src/types")
- * @param executor - Optional explicit executor override
- * @returns The full command string (e.g., "npx @hey-api/openapi-ts ..." or "bunx @hey-api/openapi-ts ...")
- */
-export function resolvePackageExecutor(pkg: string, executor?: string): string {
-  return resolvePackageExecutorArgv(pkg.split(" "), executor).join(" ")
-}
-
 /** Options controlling how a package executor argv is assembled. */
 export interface PackageExecutorArgvOptions {
   /**
@@ -140,9 +128,7 @@ function resolveDenoPackageSpec(packageSpec: string, binName?: string): string {
 /**
  * Resolves the package executor command as argv.
  *
- * This is used for actual process execution so package arguments are never
- * shell-joined. The string-returning ``resolvePackageExecutor`` remains the
- * display/back-compat helper.
+ * Used for process execution so package arguments are never shell-joined.
  */
 export function resolvePackageExecutorArgv(args: string[], executor?: string, options: PackageExecutorArgvOptions = {}): string[] {
   const runtime = executor?.trim().toLowerCase() || detectExecutor()

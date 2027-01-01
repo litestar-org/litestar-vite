@@ -98,7 +98,7 @@ def _schema_contains_ref(schema: Any) -> bool:
             return True
         return any(_schema_contains_ref(value) for value in schema_dict.values())
     if isinstance(schema, list):
-        return any(_schema_contains_ref(value) for value in cast("list[Any]", schema))
+        return any(_schema_contains_ref(value) for value in schema)
     return False
 
 
@@ -111,7 +111,7 @@ def _schema_ref_resolves_to_enum(schema: Any, components_schemas: dict[str, Any]
             return isinstance(resolved, dict) and isinstance(resolved.get("enum"), list) and bool(resolved["enum"])
         return any(_schema_ref_resolves_to_enum(value, components_schemas) for value in schema_dict.values())
     if isinstance(schema, list):
-        return any(_schema_ref_resolves_to_enum(value, components_schemas) for value in cast("list[Any]", schema))
+        return any(_schema_ref_resolves_to_enum(value, components_schemas) for value in schema)
     return False
 
 
@@ -320,8 +320,9 @@ def _update_params_from_openapi(
     methods: list[str],
     components_schemas: dict[str, Any] | None = None,
 ) -> None:
-    path_item = openapi_schema.get("paths", {}).get(path)
-    if not path_item:
+    paths = openapi_schema.get("paths")
+    path_item = paths.get(path) if isinstance(paths, dict) else None
+    if not isinstance(path_item, dict):
         return
     for method in methods:
         m = method.lower()

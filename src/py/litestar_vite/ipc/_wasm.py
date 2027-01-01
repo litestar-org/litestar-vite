@@ -15,7 +15,7 @@ from litestar.exceptions import SerializationException
 from litestar.serialization import decode_json, encode_json
 
 from litestar_vite.config import InertiaConfig, InertiaSSRConfig, PathConfig, ViteConfig
-from litestar_vite.config._paths import resolve_ssr_bundle_path  # pyright: ignore[reportPrivateUsage]
+from litestar_vite.config._paths import resolve_ssr_bundle_path
 from litestar_vite.executor import JSExecutor, resolve_ssr_command
 from litestar_vite.ipc._base import BaseIPCTransport, IPCError, IPCTimeoutError, IPCWorkerCrashError
 from litestar_vite.ipc._stdio import StdioIPCTransport

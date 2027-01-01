@@ -25,7 +25,7 @@ Python (`ViteConfig`) is the single source of truth for asset paths, ports, exec
 
 When `runtime.dev_mode=True` and `proxy_mode="vite"` (the default), browser clients connect **exclusively** to the Litestar port (`http://127.0.0.1:8000`):
 
-- **Zero Runtime HTTPX Dependency**: `ViteProxyMiddleware` uses raw `anyio.connect_tcp` sockets for HTTP/1.1 request/response streaming and `wsproto` for WebSocket frame tunneling (`vite-hmr`), keeping the core package lightweight.
+- **Opt-In HTTP Backend (`httpx` Default, `httpx2` Opt-In)**: Production asset serving requires no HTTP client dependency. In development mode, `ViteProxyMiddleware` uses `websockets` for WebSocket frame tunneling (`vite-hmr`) and the selected `RuntimeConfig.http_backend` (`litestar-vite[httpx]` by default, or `litestar-vite[httpx2]`) for pooled HTTP proxying.
 - **Dynamic Target Resolution**: On each proxied request, `ViteProxyMiddleware` reads the target host and port from the `hot` file (caching by mtime), so if Vite restarts on a new port, Litestar routes to the new port without restarting Python.
 - **HMR WebSocket Tunneling (`/static/vite-hmr`)**: `litestar-vite-plugin` configures Vite's HMR channel (`server.ws` on Vite 8.1+ / `server.hmr` on Vite 7) with `path: "vite-hmr"`, which Vite prefixes with `assetUrl` (`/static/vite-hmr`). `ViteProxyMiddleware` intercepts WebSocket upgrades on that path and tunnels frames bidirectionally between the browser and Vite.
 - **HTML Transformation (`/__litestar__/transform-index`)**: In SPA mode, `AppHandler` delegates dev-time HTML entry transformation to Vite's internal middleware pipeline (`server.transformIndexHtml`) and injects `window.__LITESTAR_CSRF__` before returning the HTML shell.

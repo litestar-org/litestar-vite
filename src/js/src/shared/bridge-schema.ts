@@ -14,7 +14,7 @@ import fs from "node:fs"
 import path from "node:path"
 
 type BridgeMode = "spa" | "template" | "hybrid" | "framework" | "external"
-type BridgeProxyMode = "vite" | "direct" | "proxy" | null
+type BridgeProxyMode = "vite" | "proxy" | null
 type BridgeExecutor = "node" | "bun" | "deno" | "yarn" | "pnpm"
 
 export interface BridgeTypesConfig {
@@ -119,7 +119,7 @@ const allowedTopLevelKeys: ReadonlySet<string> = new Set([
 ])
 
 const allowedModes: ReadonlySet<string> = new Set(["spa", "template", "hybrid", "framework", "external"])
-const allowedProxyModes: ReadonlySet<string> = new Set(["vite", "direct", "proxy"])
+const allowedProxyModes: ReadonlySet<string> = new Set(["vite", "proxy"])
 const allowedExecutors: ReadonlySet<string> = new Set(["node", "bun", "deno", "yarn", "pnpm"])
 const allowedLogLevels: ReadonlySet<string> = new Set(["quiet", "normal", "verbose"])
 

@@ -168,12 +168,12 @@ def test_cli_apply_log_level_updates_executor() -> None:
 
     _apply_cli_log_level(config, verbose=True)
     assert config.logging_config.level == "verbose"
-    assert config._executor_instance is None
+    assert cast("Any", config)._executor_instance is None
 
     config._executor_instance = FakeExecutor()
     _apply_cli_log_level(config, quiet=True)
-    assert config.logging_config.level == "quiet"
-    assert config._executor_instance is None
+    assert cast("Any", config).logging_config.level == "quiet"
+    assert cast("Any", config)._executor_instance is None
 
 
 def test_cli_print_recommended_config(capsys: pytest.CaptureFixture[str]) -> None:

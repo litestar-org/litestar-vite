@@ -266,7 +266,7 @@ class StdioIPCTransport(BaseIPCTransport):
                 raise err
             raise IPCError(str(err))
 
-        response = container.get("response", {})
+        response: dict[str, Any] = raw_response if isinstance(raw_response := container.get("response"), dict) else {}
         if response.get("error") is not None:
             raise IPCError(str(response["error"]))
 

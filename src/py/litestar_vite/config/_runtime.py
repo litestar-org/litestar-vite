@@ -1,7 +1,6 @@
 """Runtime execution settings."""
 
 import os
-import warnings
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
@@ -10,6 +9,7 @@ from typing import Any, Literal, cast
 from litestar.exceptions import SerializationException
 from litestar.serialization import decode_json
 
+from litestar_vite._http import HttpBackend, resolve_http_backend
 from litestar_vite.config._constants import TRUE_VALUES
 
 __all__ = ("ExternalDevServer", "RuntimeConfig", "detect_runtime", "detect_runtime_marker", "resolve_trusted_proxies")
@@ -101,15 +101,6 @@ def _cached_resolve_proxy_mode(env_value: str | None) -> "Literal['vite', 'proxy
             return None
         case "none":
             return "__none__"
-        case "direct":
-            warnings.warn(
-                "VITE_PROXY_MODE='direct' is deprecated and now coerced to 'vite'. "
-                "Two-port dev mode (browser hits Vite directly) violates the single-port-via-ASGI "
-                "contract and is no longer supported.",
-                DeprecationWarning,
-                stacklevel=4,
-            )
-            return "vite"
         case "proxy":
             return "proxy"
         case "vite":
@@ -149,7 +140,6 @@ def resolve_proxy_mode() -> "Literal['vite', 'proxy'] | None":
     - ``"vite"``: Proxy to internal Vite server (allow list - assets only)
     - ``"proxy"``: Proxy everything except Litestar routes (deny list); requires ``mode='framework'``
     - ``"none"``: Disable proxy (for production)
-    - ``"direct"``: DEPRECATED. Auto-coerced to ``"vite"`` with ``DeprecationWarning``.
 
     Raises:
         ValueError: If an invalid value is provided.
@@ -211,14 +201,10 @@ class RuntimeConfig:
     """Inject the `@vitejs/plugin-react` Fast Refresh preamble in development HTML."""
     health_check: bool = field(default_factory=lambda: os.getenv("VITE_HEALTH_CHECK", "False") in TRUE_VALUES)
     """Poll the Vite dev server for readiness before completing startup."""
-    detect_nodeenv: bool = False
-    """Deprecated: detect and run `nodeenv` inside the active Python virtual environment.
-
-    Install a PEP 425 runtime wheel extra (`litestar-vite[node]`, `litestar-vite[bun]`, or
-    `litestar-vite[deno]`) and use `provisioning_mode='wheel'` or `'auto'` instead.
-    """
-    provisioning_mode: Literal["auto", "wheel", "nodeenv", "system"] = "auto"
-    """How runtime binaries are located (`'auto'`, `'wheel'`, `'system'`, or deprecated `'nodeenv'`)."""
+    provisioning_mode: Literal["auto", "wheel", "system"] = "auto"
+    """How runtime binaries are located (`'auto'`, `'wheel'`, or `'system'`)."""
+    http_backend: HttpBackend = field(default_factory=resolve_http_backend)
+    """HTTP client backend used by the dev proxy and health checks (`'httpx'` or `'httpx2'`, overridable via `VITE_HTTP_BACKEND`)."""
     ssr_transport: Literal["stdio", "wasm", "auto"] = "auto"
     """Production SSR IPC transport selection (`'auto'`, `'stdio'`, or `'wasm'`)."""
     wasm_memory_limit: int = 128 * 1024 * 1024
@@ -282,28 +268,18 @@ class RuntimeConfig:
             self.dev_mode = bool(self.dev_mode)
             self._dev_mode_explicit = True
 
-        if self.provisioning_mode == "nodeenv":
-            warnings.warn(
-                "RuntimeConfig(provisioning_mode='nodeenv') is deprecated and will be removed in a future release. "
-                "Install a PEP 425 runtime wheel extra (`litestar-vite[node]`, `litestar-vite[bun]`, or "
-                "`litestar-vite[deno]`) and use provisioning_mode='wheel' or 'auto' instead.",
-                DeprecationWarning,
-                stacklevel=3,
-            )
-            self.detect_nodeenv = True
-        elif self.detect_nodeenv:
-            warnings.warn(
-                "RuntimeConfig(detect_nodeenv=True) is deprecated and will be removed in a future release. "
-                "Install a PEP 425 runtime wheel extra (`litestar-vite[node]`, `litestar-vite[bun]`, or "
-                "`litestar-vite[deno]`) and use provisioning_mode='wheel' or 'auto' instead.",
-                DeprecationWarning,
-                stacklevel=3,
-            )
+        provisioning_mode_value: str = self.provisioning_mode
+        if provisioning_mode_value not in {"auto", "wheel", "system"}:
+            msg = f"Invalid provisioning_mode: {self.provisioning_mode!r}. Expected one of: auto, wheel, system."
+            raise ValueError(msg)
 
-        if isinstance(self.extra_route_prefixes, str):
-            self.extra_route_prefixes = (self.extra_route_prefixes,)
+        self.http_backend = resolve_http_backend(self.http_backend)
+
+        raw_prefixes: Any = self.extra_route_prefixes
+        if isinstance(raw_prefixes, str):
+            self.extra_route_prefixes = (raw_prefixes,)
         else:
-            self.extra_route_prefixes = tuple(self.extra_route_prefixes)
+            self.extra_route_prefixes = tuple(raw_prefixes)
 
         if isinstance(self.external_dev_server, str):
             self.external_dev_server = ExternalDevServer(target=self.external_dev_server)
@@ -320,7 +296,7 @@ class RuntimeConfig:
         if self.executor is not None:
             self._executor_explicit = True
         else:
-            env_executor = (os.getenv("LITESTAR_VITE_RUNTIME") or os.getenv("VITE_EXECUTOR") or "").strip().lower()
+            env_executor = (os.getenv("LITESTAR_VITE_RUNTIME") or "").strip().lower()
             if env_executor in _EXECUTOR_COMMANDS:
                 self.executor = cast("ExecutorType", env_executor)
                 self._executor_explicit = True
@@ -340,21 +316,6 @@ class RuntimeConfig:
 
         self._populate_default_commands()
 
-    def _populate_default_commands(self) -> None:
-        """Populate unset command lists from the active executor command table."""
-        if self.executor in _EXECUTOR_COMMANDS:
-            cmds = _EXECUTOR_COMMANDS[self.executor]
-            if "run_command" not in self._explicit_commands:
-                self.run_command = list(cmds["run"])
-            if "build_command" not in self._explicit_commands:
-                self.build_command = list(cmds["build"])
-            if "build_watch_command" not in self._explicit_commands:
-                self.build_watch_command = list(cmds["build_watch"])
-            if "serve_command" not in self._explicit_commands:
-                self.serve_command = list(cmds["serve"])
-            if "install_command" not in self._explicit_commands:
-                self.install_command = list(cmds["install"])
-
     def apply_detected_executor(self, executor: ExecutorType) -> None:
         """Apply a lockfile-detected executor and refresh non-explicit command lists.
 
@@ -372,6 +333,21 @@ class RuntimeConfig:
         """
         self.dev_mode = dev_mode
         self._dev_mode_explicit = True
+
+    def _populate_default_commands(self) -> None:
+        """Populate unset command lists from the active executor command table."""
+        if self.executor in _EXECUTOR_COMMANDS:
+            cmds = _EXECUTOR_COMMANDS[self.executor]
+            if "run_command" not in self._explicit_commands:
+                self.run_command = list(cmds["run"])
+            if "build_command" not in self._explicit_commands:
+                self.build_command = list(cmds["build"])
+            if "build_watch_command" not in self._explicit_commands:
+                self.build_watch_command = list(cmds["build_watch"])
+            if "serve_command" not in self._explicit_commands:
+                self.serve_command = list(cmds["serve"])
+            if "install_command" not in self._explicit_commands:
+                self.install_command = list(cmds["install"])
 
 
 _LOCKFILE_EXECUTORS: tuple[tuple[str, ExecutorType], ...] = (

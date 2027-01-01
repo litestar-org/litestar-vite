@@ -10,16 +10,15 @@ from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import unquote, urlsplit
 
 import anyio
-import httpx2
 import websockets
-from litestar import Response
+from litestar import Request, Response, WebSocket
 from litestar.enums import ScopeType
 from litestar.exceptions import WebSocketDisconnect
 from litestar.middleware import ASGIMiddleware
 
 from litestar_vite._compat import build_middleware_constraints
+from litestar_vite._http import infer_http_backend, load_http_module, resolve_http_backend
 from litestar_vite.plugin._utils import (
-    check_h2_available,
     console,
     create_proxy_client,
     is_litestar_route,
@@ -29,12 +28,13 @@ from litestar_vite.plugin._utils import (
 from litestar_vite.utils import read_hotfile_url
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
     from litestar.response.base import ASGIResponse
     from litestar.types import ASGIApp, Receive, Scope, Send
     from websockets.typing import Subprotocol
 
+    from litestar_vite._http import HttpBackend
     from litestar_vite.plugin import VitePlugin
 
 _DISCONNECT_EXCEPTIONS = (WebSocketDisconnect, anyio.ClosedResourceError, websockets.ConnectionClosed)
@@ -251,11 +251,6 @@ def _collect_connection_tokens(headers: Any) -> "frozenset[str]":
     return frozenset(tokens) if tokens else _NO_CONNECTION_TOKENS
 
 
-def _filter_hop_by_hop_headers(headers: Any) -> list[tuple[str, str]]:
-    """Filter hop-by-hop headers while preserving case-sensitive duplicates and order."""
-    return _extract_request_headers(headers)
-
-
 def _extract_request_headers(headers: Any, extra_skip_headers: "frozenset[str] | None" = None) -> list[tuple[str, str]]:
     """Extract request headers, excluding hop-by-hop and optional additional skip headers.
 
@@ -335,22 +330,27 @@ async def _proxy_http_request(
     timeout_duration: float = 30.0,
     error_status: int = 502,
     error_message: str | None = None,
-    client: "httpx2.AsyncClient | None" = None,
+    client: Any | None = None,
     http2: bool = True,
+    http_backend: "HttpBackend" = "httpx",
 ) -> None:
     """Forward HTTP with pooled connections and per-operation inactivity timeouts.
 
-    HTTPX2 handles HTTP framing and informational responses. Raw response bytes
-    retain their Content-Encoding so browsers can decode compressed assets. If an
-    upstream HTTP error occurs after ``http.response.start`` has been sent, the
-    exception is re-raised to abort the downstream response instead of reporting
-    truncated data as complete.
+    The selected HTTP backend handles HTTP framing and informational responses.
+    Raw response bytes retain their Content-Encoding so browsers can decode
+    compressed assets. If an upstream HTTP error occurs after
+    ``http.response.start`` has been sent, the exception is re-raised to abort
+    the downstream response instead of reporting truncated data as complete.
     """
+    resolved_backend = (
+        infer_http_backend(client, http_backend) if client is not None else resolve_http_backend(http_backend)
+    )
+    mod = load_http_module(resolved_backend)
     response_started = False
     async with AsyncExitStack() as stack:
-        active_client: httpx2.AsyncClient
+        active_client: Any
         if client is None:
-            active_client = create_proxy_client(http2=http2)
+            active_client = create_proxy_client(http2=http2, http_backend=resolved_backend)
             await stack.enter_async_context(active_client)
         else:
             active_client = client
@@ -368,11 +368,12 @@ async def _proxy_http_request(
                 async for chunk in response.aiter_raw():
                     await send({"type": "http.response.body", "body": chunk, "more_body": True})
                 await send({"type": "http.response.body", "body": b"", "more_body": False})
-        except httpx2.HTTPError as exc:
+        except mod.HTTPError as exc:
             if response_started:
                 raise
-            status = error_status if isinstance(exc, httpx2.ConnectError) else 502
-            message = error_message if isinstance(exc, httpx2.ConnectError) else None
+            is_connect = isinstance(exc, mod.ConnectError)
+            status = error_status if is_connect else 502
+            message = error_message if is_connect else None
             await send({"type": "http.response.start", "status": status, "headers": [(b"content-type", b"text/plain")]})
             await send({
                 "type": "http.response.body",
@@ -594,9 +595,9 @@ class ProxyHeadersMiddleware(ASGIMiddleware):
 class ViteProxyMiddleware(ASGIMiddleware):
     """ASGI middleware to proxy Vite dev HTTP traffic to internal Vite server.
 
-    HTTP requests use the HTTPX2 client with connection pooling and HTTP/2
-    support. WebSocket traffic (used by Vite HMR) is handled by a dedicated
-    WebSocket route handler created by create_vite_hmr_handler().
+    HTTP requests use the configured HTTP client backend with connection pooling
+    and optional HTTP/2 support. WebSocket traffic (used by Vite HMR) is handled
+    by a dedicated WebSocket route handler created by create_vite_hmr_handler().
 
     The middleware reads the Vite server URL from the hotfile dynamically,
     ensuring it always connects to the correct Vite server even if the port changes.
@@ -613,12 +614,16 @@ class ViteProxyMiddleware(ASGIMiddleware):
         root_dir: "Path | None" = None,
         http2: bool = True,
         plugin: "VitePlugin | None" = None,
+        http_backend: "HttpBackend | None" = None,
     ) -> None:
         self.hotfile_path = hotfile_path
         self._get_target_url = create_target_url_getter(None, hotfile_path, [None], debug_label="vite-proxy")
         self.asset_prefix = normalize_prefix(asset_url) if asset_url else "/"
         self.http2 = http2
         self._plugin = plugin
+        self._http_backend: HttpBackend | None = (
+            resolve_http_backend(http_backend) if http_backend is not None else None
+        )
         self._proxy_allow_prefixes = normalize_proxy_prefixes(
             base_prefixes=_PROXY_ALLOW_PREFIXES,
             asset_url=asset_url,
@@ -735,6 +740,13 @@ class ViteProxyMiddleware(ASGIMiddleware):
         if self.asset_prefix != "/" and not raw_path.startswith(self.asset_prefix):
             proxied_path = f"{self.asset_prefix.rstrip('/')}{raw_path}"
 
+        resolved_backend: HttpBackend = (
+            self._http_backend
+            if self._http_backend is not None
+            else resolve_http_backend(self._plugin.config.http_backend)
+            if self._plugin is not None
+            else "httpx"
+        )
         await _proxy_http_scope(
             scope=scope,
             receive=receive,
@@ -744,6 +756,7 @@ class ViteProxyMiddleware(ASGIMiddleware):
             timeout_duration=10.0,
             client=self._plugin.proxy_client if self._plugin is not None else None,
             http2=self.http2,
+            http_backend=resolved_backend,
         )
 
 
@@ -757,8 +770,9 @@ async def _proxy_http_scope(
     send: Any,
     target_base_url: str,
     timeout_duration: float,
-    client: "httpx2.AsyncClient | None",
+    client: Any | None,
     http2: bool,
+    http_backend: "HttpBackend" = "httpx",
     path_override: str | None = None,
     error_status: int = 502,
     error_message: str | None = None,
@@ -773,7 +787,7 @@ async def _proxy_http_scope(
     if debug_prefix is not None and is_proxy_debug():
         console.print(f"[dim][{debug_prefix}] {method} {raw_path} → {url}[/]")
 
-    headers = _filter_hop_by_hop_headers(scope.get("headers", []))
+    headers = _extract_request_headers(scope.get("headers", []))
     request_body = _stream_request_body(receive) if method in _BODY_METHODS else None
 
     await _proxy_http_request(
@@ -787,6 +801,7 @@ async def _proxy_http_scope(
         error_message=error_message,
         client=client,
         http2=http2,
+        http_backend=http_backend,
     )
 
 
@@ -803,6 +818,7 @@ def build_hmr_target_url(hotfile_path: Path, scope: dict[str, Any], hmr_path: st
     Returns:
         The target WebSocket URL or None if no source is available.
     """
+    del asset_url
     try:
         hotfile_url = read_hotfile_url(hotfile_path)
     except FileNotFoundError:
@@ -1026,10 +1042,10 @@ def create_vite_hmr_handler(hotfile_path: Path, hmr_path: str = "/static/vite-hm
     Returns:
         A WebsocketRouteHandler that proxies HMR connections.
     """
-    from litestar import WebSocket, websocket
+    from litestar import websocket
 
     @websocket(path=hmr_path, opt={"exclude_from_auth": True})
-    async def vite_hmr_proxy(socket: "WebSocket[Any, Any, Any]") -> None:
+    async def vite_hmr_proxy(socket: WebSocket[Any, Any, Any]) -> None:
         """Proxy WebSocket messages between browser and Vite dev server."""
         scope_dict = dict(socket.scope)
         if not _is_allowed_websocket_origin(scope_dict):
@@ -1101,7 +1117,7 @@ def create_disabled_vite_hmr_handlers(hmr_path: str = "/static/vite-hmr") -> lis
     Returns:
         Route handlers for HTTP and WebSocket traffic on the HMR path.
     """
-    from litestar import WebSocket, get, websocket
+    from litestar import get, websocket
     from litestar.exceptions import NotFoundException
 
     @get(path=hmr_path, opt={"exclude_from_auth": True}, include_in_schema=False)
@@ -1110,22 +1126,11 @@ def create_disabled_vite_hmr_handlers(hmr_path: str = "/static/vite-hmr") -> lis
         raise NotFoundException(msg)
 
     @websocket(path=hmr_path, opt={"exclude_from_auth": True})
-    async def disabled_vite_hmr(socket: "WebSocket[Any, Any, Any]") -> None:
+    async def disabled_vite_hmr(socket: WebSocket[Any, Any, Any]) -> None:
         await socket.accept()
         await socket.close(code=1001, reason="Vite HMR is disabled")
 
     return [disabled_vite_hmr_http, disabled_vite_hmr]
-
-
-def check_http2_support(enable: bool) -> bool:
-    """Check if HTTP/2 support is available.
-
-    Returns:
-        True if HTTP/2 is enabled and the h2 package is installed, else False.
-    """
-    if not enable:
-        return False
-    return check_h2_available()
 
 
 def build_proxy_url(target_url: str, path: str, query: str) -> str:
@@ -1359,9 +1364,13 @@ class SSRProxyMiddleware(ASGIMiddleware):
         hotfile_path: "Path | None" = None,
         http2: bool = True,
         plugin: "VitePlugin | None" = None,
+        http_backend: "HttpBackend | None" = None,
     ) -> None:
         self._http2 = http2
         self._plugin = plugin
+        self._http_backend: HttpBackend | None = (
+            resolve_http_backend(http_backend) if http_backend is not None else None
+        )
         self._get_target_url = create_target_url_getter(target, hotfile_path, [target])
 
     def _get_target_base_url(self) -> "str | None":
@@ -1422,6 +1431,13 @@ class SSRProxyMiddleware(ASGIMiddleware):
         await self._proxy_http(scope_dict, receive, send, target_base_url)
 
     async def _proxy_http(self, scope: dict[str, Any], receive: Any, send: Any, target_base_url: str) -> None:
+        resolved_backend: HttpBackend = (
+            self._http_backend
+            if self._http_backend is not None
+            else resolve_http_backend(self._plugin.config.http_backend)
+            if self._plugin is not None
+            else "httpx"
+        )
         await _proxy_http_scope(
             scope=scope,
             receive=receive,
@@ -1432,6 +1448,7 @@ class SSRProxyMiddleware(ASGIMiddleware):
             error_message=f"SSR server not running at {target_base_url}",
             client=self._plugin.proxy_client if self._plugin is not None else None,
             http2=self._http2,
+            http_backend=resolved_backend,
             debug_prefix="ssr-proxy",
         )
 
@@ -1462,6 +1479,7 @@ def create_ssr_http_proxy_handler(
     http2: bool = True,
     plugin: "VitePlugin | None" = None,
     paths: "list[str] | None" = None,
+    http_backend: "HttpBackend | None" = None,
 ) -> Any:
     """Create an HTTP catch-all route handler that proxies to an SSR framework dev server.
 
@@ -1481,12 +1499,15 @@ def create_ssr_http_proxy_handler(
         http2: Enable HTTP/2 for proxy connections.
         plugin: Optional VitePlugin reference.
         paths: Override the default HTTP paths; defaults to ``["/", "/{path:path}"]``.
+        http_backend: Optional HTTP client backend override; defaults to
+            ``plugin.config.http_backend`` when ``plugin`` is supplied, else ``"httpx"``.
 
     Returns:
         A Litestar HTTP route handler decorated with ``@route``.
     """
-    from litestar import HttpMethod, Request, route
+    from litestar import HttpMethod, route
 
+    explicit_backend = resolve_http_backend(http_backend) if http_backend is not None else None
     if paths is None:
         paths = ["/", "/{path:path}"]
 
@@ -1512,7 +1533,7 @@ def create_ssr_http_proxy_handler(
         include_in_schema=False,
         opt={"exclude_from_auth": True},
     )
-    async def http_proxy(request: "Request[Any, Any, Any]") -> Response[Any]:
+    async def http_proxy(request: Request[Any, Any, Any]) -> Response[Any]:
         """Proxy any HTTP request to the SSR framework dev server."""
         target_url = get_target_url()
         if target_url is None:
@@ -1524,8 +1545,15 @@ def create_ssr_http_proxy_handler(
         if is_proxy_debug():
             console.print(f"[dim][ssr-proxy] {request.method} {req_path} → {url}[/]")
 
-        headers_to_forward = _filter_hop_by_hop_headers(request.headers.items())
+        headers_to_forward = _extract_request_headers(request.headers.items())
         request_body = request.stream() if request.method in _BODY_METHODS else None
+        resolved_backend: HttpBackend = (
+            explicit_backend
+            if explicit_backend is not None
+            else resolve_http_backend(plugin.config.http_backend)
+            if plugin is not None
+            else "httpx"
+        )
 
         async def asgi_proxy_app(_scope: "Scope", _receive: "Receive", send: "Send") -> None:
             del _scope, _receive
@@ -1540,6 +1568,7 @@ def create_ssr_http_proxy_handler(
                 error_message=f"SSR server not running at {target_url}",
                 client=plugin.proxy_client if plugin is not None else None,
                 http2=http2,
+                http_backend=resolved_backend,
             )
 
         return _ProxyASGIResponse(asgi_proxy_app)
@@ -1548,7 +1577,7 @@ def create_ssr_http_proxy_handler(
 
 
 def create_ssr_ws_proxy_handler(
-    target: "str | None" = None, hotfile_path: "Path | None" = None, paths: "list[str] | None" = None
+    target: "str | None" = None, hotfile_path: "Path | None" = None, paths: "Sequence[str] | None" = None
 ) -> Any:
     """Create a WebSocket route handler that proxies HMR traffic to an SSR framework dev server.
 
@@ -1565,17 +1594,16 @@ def create_ssr_ws_proxy_handler(
     Returns:
         A Litestar WebSocket route handler decorated with ``@websocket``.
     """
-    from litestar import WebSocket, websocket
+    from litestar import websocket
 
-    if paths is None:
-        paths = ["/", "/{path:path}"]
+    route_paths = ["/", "/{path:path}"] if paths is None else list(paths)
 
     cached_target: list[str | None] = [target]
     get_target_url = create_target_url_getter(target, hotfile_path, cached_target)
     get_hmr_target_url = create_hmr_target_getter(hotfile_path, [None])
 
-    @websocket(path=paths, name="ssr_proxy_ws", opt={"exclude_from_auth": True})
-    async def ws_proxy(socket: "WebSocket[Any, Any, Any]") -> None:
+    @websocket(path=route_paths, name="ssr_proxy_ws", opt={"exclude_from_auth": True})
+    async def ws_proxy(socket: WebSocket[Any, Any, Any]) -> None:
         """Proxy WebSocket connections to the SSR framework dev server (HMR)."""
         await _proxy_ssr_websocket_from_socket(socket, get_target_url, get_hmr_target_url)
 

@@ -75,7 +75,8 @@ Every runtime setting can be controlled via environment variables for container 
 | `VITE_PROXY_MODE` | `RuntimeConfig.proxy_mode` | Auto-derived from `ViteConfig.mode` (`"vite"` or `"proxy"`) |
 | `VITE_HOST` | `RuntimeConfig.host` | `"127.0.0.1"` |
 | `VITE_PORT` | `RuntimeConfig.port` | `5173` |
-| `LITESTAR_VITE_RUNTIME` / `VITE_EXECUTOR` | `RuntimeConfig.executor` | Auto-detected via `detect_runtime()` |
+| `LITESTAR_VITE_RUNTIME` | `RuntimeConfig.executor` | Auto-detected via `detect_runtime()` |
+| `VITE_HTTP_BACKEND` | `RuntimeConfig.http_backend` | `"httpx"` (`"httpx"` or `"httpx2"`) |
 | `ASSET_URL` | `PathConfig.asset_url` | `"/static/"` |
 | `VITE_DEPLOY_STORAGE` | `DeployConfig.storage_backend` | `None` |
 | `VITE_DEPLOY_ASSET_URL` | `DeployConfig.asset_url` | `None` |
@@ -101,7 +102,8 @@ When `RuntimeConfig.executor` is omitted, [`detect_runtime()`](../reference/plug
 - **`"auto"` (default)**: Prefers a runtime binary installed inside the active Python virtual environment (via PEP 425 wheel extras `litestar-vite[node]`, `litestar-vite[bun]`, or `litestar-vite[deno]`) and falls back to the system `PATH`.
 - **`"wheel"`**: Requires the virtual-environment binary from a runtime wheel extra and raises `ViteExecutableNotFoundError` if missing.
 - **`"system"`**: Uses only binaries found on the host `PATH`.
-- **`"nodeenv"` (deprecated)**: Legacy `nodeenv` bootstrapper. Emits a `DeprecationWarning` and will be removed in a future release; install a PEP 425 runtime wheel extra instead:
+
+Install a PEP 425 runtime wheel extra (`litestar-vite[node]`, `litestar-vite[bun]`, or `litestar-vite[deno]`) when you want a self-contained virtual-environment binary:
 
 === "uv"
 

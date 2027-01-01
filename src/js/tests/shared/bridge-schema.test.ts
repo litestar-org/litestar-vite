@@ -64,6 +64,14 @@ describe("bridge schema mode contract", () => {
       expect(() => parseBridgeSchema({ ...baseBridgeConfig, mode })).toThrow(`"mode" must be one of`)
     }
   })
+
+  it.each(["vite", "proxy", null] as const)("accepts canonical proxyMode %j", (proxyMode) => {
+    expect(parseBridgeSchema({ ...baseBridgeConfig, proxyMode }).proxyMode).toBe(proxyMode)
+  })
+
+  it("rejects deprecated direct proxyMode", () => {
+    expect(() => parseBridgeSchema({ ...baseBridgeConfig, proxyMode: "direct" })).toThrow(`"proxyMode" must be one of: vite, proxy`)
+  })
 })
 
 describe("bridge schema litestarPort", () => {

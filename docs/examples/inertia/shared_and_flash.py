@@ -1,7 +1,5 @@
 """Inertia.js v2 shared session props, flash messages, validation errors, and Precognition."""
 
-from __future__ import annotations
-
 from typing import Any
 
 from litestar import Litestar, Request, post

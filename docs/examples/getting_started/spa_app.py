@@ -1,7 +1,5 @@
 """Single-Page Application (SPA) quick-start example with Litestar and Vite."""
 
-from __future__ import annotations
-
 from pathlib import Path
 
 from litestar import Litestar, get

@@ -10,10 +10,10 @@ from collections.abc import Generator
 import httpx
 import pytest
 
-from .assertions import assert_html_contains_assets
-from .conftest import E2E_TEST_TIMEOUT, _dev_servers
-from .health_check import check_api_response, check_html_response
-from .server_manager import EXAMPLE_PORTS, ExampleServer
+from tests.e2e.assertions import assert_html_contains_assets
+from tests.e2e.conftest import E2E_TEST_TIMEOUT, _dev_servers
+from tests.e2e.health_check import check_api_response, check_html_response
+from tests.e2e.server_manager import EXAMPLE_PORTS, ExampleServer
 
 pytestmark = [pytest.mark.e2e, pytest.mark.timeout(E2E_TEST_TIMEOUT)]
 

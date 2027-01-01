@@ -16,7 +16,7 @@ from litestar.serialization import decode_json, encode_json
 from litestar_vite._cli_compat import Confirm, Group, Panel, Syntax, Table
 from litestar_vite._compat import console
 from litestar_vite.config import ExternalDevServer, TypeGenConfig, detect_runtime_marker
-from litestar_vite.config._tauri import resolve_tauri_target  # pyright: ignore[reportPrivateUsage]
+from litestar_vite.config._tauri import resolve_tauri_target
 from litestar_vite.utils import find_node_modules_dirs
 
 if TYPE_CHECKING:
@@ -42,83 +42,6 @@ _VITE_CONFIG_PATTERNS: dict[str, re.Pattern[str]] = {
 }
 
 _LITESTAR_CONFIG_START = re.compile(r"\blitestar\s*\(\s*{", re.MULTILINE)
-
-
-def _format_ts_literal(value: Any) -> str:
-    """Format a Python value as a TypeScript literal for basic primitives.
-
-    Returns:
-        A TypeScript literal string.
-    """
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, (int, float)):
-        return str(value)
-    s = str(value).replace("\\", "\\\\").replace("'", "\\'")
-    return f"'{s}'"
-
-
-def _extract_braced_block(source: str, open_brace_index: int) -> tuple[str, int, int] | None:
-    """Extract a balanced braced block from ``source`` starting at ``open_brace_index``.
-
-    Best-effort parser intended for typical vite.config.* formatting. Ignores braces
-    inside quoted strings.
-
-    Returns:
-        A tuple of (extracted block, start index, end index), or None if not found.
-    """
-    if open_brace_index < 0 or open_brace_index >= len(source) or source[open_brace_index] != "{":
-        return None
-
-    depth = 0
-    in_string: str | None = None
-    escape = False
-
-    for i in range(open_brace_index, len(source)):
-        ch = source[i]
-        if in_string is not None:
-            if escape:
-                escape = False
-                continue
-            if ch == "\\":
-                escape = True
-                continue
-            if ch == in_string:
-                in_string = None
-            continue
-
-        if ch in {"'", '"', "`"}:
-            in_string = ch
-            continue
-
-        if ch == "{":
-            depth += 1
-            continue
-        if ch == "}":
-            depth -= 1
-            if depth == 0:
-                return source[open_brace_index : i + 1], open_brace_index, i + 1
-
-    return None
-
-
-def _rel_to_root(path: Path | None, root: Path) -> str:
-    """Return a stable string representation of ``path`` relative to ``root`` when possible.
-
-    Args:
-        path: Candidate path to render.
-        root: Root directory for relative rendering.
-
-    Returns:
-        A relative path string when ``path`` is under ``root``, otherwise a short fallback representation.
-    """
-    if path is None:
-        return ""
-    try:
-        return str(path.resolve().relative_to(root.resolve()))
-    except ValueError:
-        parts = path.resolve().parts
-        return "/".join(parts[-3:])
 
 
 @dataclass
@@ -214,10 +137,11 @@ class ViteDoctor:
 
         console.rule("[blue]Vite[/] Doctor Diagnostics", align="left")
 
-        self._locate_vite_config()
-        if not self.vite_config_path or not self.parsed_config:
+        located = self._locate_vite_config()
+        if located is None:
             console.print("[red]✗ Could not locate or parse vite.config.* file[/]")
             return False
+        self.vite_config_path, self.parsed_config = located
 
         self._locate_bridge_file()
         self._maybe_load_bridge_config()
@@ -269,7 +193,6 @@ class ViteDoctor:
             self._check_input_paths,
             self._check_typegen_paths,
             self._check_typegen_flags,
-            self._check_plugin_spread,
             self._check_dist_files,
             self._check_hotfile_presence,
             self._check_manifest_presence,
@@ -277,7 +200,6 @@ class ViteDoctor:
             self._check_realtime_config,
             self._check_env_alignment,
             self._check_runtime_lockfile_alignment,
-            self._check_deprecated_nodeenv,
             self._check_mode_inertia_conflicts,
             self._check_ssr_reachability,
             self._check_static_props_secrets,
@@ -319,18 +241,18 @@ class ViteDoctor:
                     "[dim]Tauri's declared settings match. Native serve verifies the resolved Vite origin.[/]"
                 )
 
-    def _locate_vite_config(self) -> None:
+    def _locate_vite_config(self) -> tuple[Path, ParsedViteConfig] | None:
         """Find and parse the vite.config file."""
         root = self.config.root_dir or Path.cwd()
         for ext in [".ts", ".js", ".mts", ".mjs"]:
             path = root / f"vite.config{ext}"
             if path.exists():
-                self.vite_config_path = path
                 content = path.read_text()
-                self.parsed_config = self._parse_vite_config(path, content)
+                parsed = self._parse_vite_config(path, content)
                 if self.verbose:
                     console.print(f"[dim]Found config at {path}[/]")
-                return
+                return path, parsed
+        return None
 
     def _locate_bridge_file(self) -> None:
         """Locate the .litestar.json bridge file."""
@@ -363,7 +285,7 @@ class ViteDoctor:
         match = _LITESTAR_CONFIG_START.search(content)
         if match:
             open_brace_index = content.find("{", match.start())
-            extracted = _extract_braced_block(content, open_brace_index)
+            extracted = self._extract_braced_block(content, open_brace_index)
             if extracted is not None:
                 block, _, _ = extracted
                 parsed.litestar_config_block = block
@@ -462,7 +384,7 @@ class ViteDoctor:
         return True
 
     def _apply_vite_key_fix(self, content: str, *, key: str, expected: Any) -> tuple[str, bool]:
-        expected_literal = _format_ts_literal(expected)
+        expected_literal = self._format_ts_literal(expected)
         expected_str = str(expected)
         expected_bool = (
             "true"
@@ -650,7 +572,7 @@ class ViteDoctor:
                 DoctorIssue(
                     check="Missing resource_dir",
                     severity="error",
-                    message=f"resource_dir does not exist: {_rel_to_root(resource_dir, root)}",
+                    message=f"resource_dir does not exist: {self._rel_to_root(resource_dir, root)}",
                     fix_hint="Create the directory or update ViteConfig.paths.resource_dir to the correct source folder",
                     auto_fixable=False,
                 )
@@ -661,7 +583,7 @@ class ViteDoctor:
                 DoctorIssue(
                     check="Missing static_dir",
                     severity="warning",
-                    message=f"static_dir does not exist: {_rel_to_root(static_dir, root)}",
+                    message=f"static_dir does not exist: {self._rel_to_root(static_dir, root)}",
                     fix_hint=f"Create the directory or update ViteConfig.paths.static_dir (often `${resource_dir}/public`)",
                     auto_fixable=False,
                 )
@@ -874,7 +796,7 @@ class ViteDoctor:
                 (root / self.parsed_config.types_openapi_path) if self.parsed_config.types_openapi_path else None
             )
 
-            if self.parsed_config.types_openapi_path and _rel_to_root(py_openapi_path, root) != _rel_to_root(
+            if self.parsed_config.types_openapi_path and self._rel_to_root(py_openapi_path, root) != self._rel_to_root(
                 js_openapi_path, root
             ):
                 self.issues.append(
@@ -895,7 +817,7 @@ class ViteDoctor:
                 (root / self.parsed_config.types_routes_path) if self.parsed_config.types_routes_path else None
             )
 
-            if self.parsed_config.types_routes_path and _rel_to_root(py_routes_path, root) != _rel_to_root(
+            if self.parsed_config.types_routes_path and self._rel_to_root(py_routes_path, root) != self._rel_to_root(
                 js_routes_path, root
             ):
                 self.issues.append(
@@ -950,14 +872,6 @@ class ViteDoctor:
                         context={"key": "generateSdk", "expected": py_sdk},
                     )
                 )
-
-    def _check_plugin_spread(self) -> None:
-        """No-op check kept for backwards compatibility.
-
-        This check is intentionally disabled because Vite plugin arrays allow nested arrays; reliably detecting
-        missing spread introduces false positives.
-        """
-        return
 
     def _check_dist_files(self) -> None:
         """Verify JS plugin dist files exist in local or hoisted workspace ``node_modules``."""
@@ -1319,27 +1233,6 @@ class ViteDoctor:
                 )
             )
 
-    def _check_deprecated_nodeenv(self) -> None:
-        """Warn when deprecated nodeenv provisioning is enabled."""
-        if not self.config.runtime.detect_nodeenv and self.config.runtime.provisioning_mode != "nodeenv":
-            return
-
-        self.issues.append(
-            DoctorIssue(
-                check="Deprecated nodeenv Provisioning",
-                severity="warning",
-                message=(
-                    "RuntimeConfig nodeenv provisioning (detect_nodeenv=True / provisioning_mode='nodeenv') "
-                    "is deprecated and will be removed in a future release."
-                ),
-                fix_hint=(
-                    "Install a PEP 425 runtime wheel extra (`litestar-vite[node]`, `litestar-vite[bun]`, or "
-                    "`litestar-vite[deno]`) and set RuntimeConfig(provisioning_mode='wheel') or 'auto'."
-                ),
-                auto_fixable=False,
-            )
-        )
-
     def _print_config_snapshot(self, *, show_bridge: bool) -> None:
         """Print a detailed view of Python, .litestar.json, and vite.config settings."""
         if not self.parsed_config:
@@ -1475,3 +1368,80 @@ class ViteDoctor:
             self.vite_config_path.write_text(content)
         console.print("\n[bold green]Fixes applied. Please verify configuration.[/]")
         return True
+
+    @staticmethod
+    def _format_ts_literal(value: Any) -> str:
+        """Format a Python value as a TypeScript literal for basic primitives.
+
+        Returns:
+            A TypeScript literal string.
+        """
+        if isinstance(value, bool):
+            return "true" if value else "false"
+        if isinstance(value, (int, float)):
+            return str(value)
+        s = str(value).replace("\\", "\\\\").replace("'", "\\'")
+        return f"'{s}'"
+
+    @staticmethod
+    def _extract_braced_block(source: str, open_brace_index: int) -> tuple[str, int, int] | None:
+        """Extract a balanced braced block from ``source`` starting at ``open_brace_index``.
+
+        Best-effort parser intended for typical vite.config.* formatting. Ignores braces
+        inside quoted strings.
+
+        Returns:
+            A tuple of (extracted block, start index, end index), or None if not found.
+        """
+        if open_brace_index < 0 or open_brace_index >= len(source) or source[open_brace_index] != "{":
+            return None
+
+        depth = 0
+        in_string: str | None = None
+        escape = False
+
+        for i in range(open_brace_index, len(source)):
+            ch = source[i]
+            if in_string is not None:
+                if escape:
+                    escape = False
+                    continue
+                if ch == "\\":
+                    escape = True
+                    continue
+                if ch == in_string:
+                    in_string = None
+                continue
+
+            if ch in {"'", '"', "`"}:
+                in_string = ch
+                continue
+
+            if ch == "{":
+                depth += 1
+                continue
+            if ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return source[open_brace_index : i + 1], open_brace_index, i + 1
+
+        return None
+
+    @staticmethod
+    def _rel_to_root(path: Path | None, root: Path) -> str:
+        """Return a stable string representation of ``path`` relative to ``root`` when possible.
+
+        Args:
+            path: Candidate path to render.
+            root: Root directory for relative rendering.
+
+        Returns:
+            A relative path string when ``path`` is under ``root``, otherwise a short fallback representation.
+        """
+        if path is None:
+            return ""
+        try:
+            return str(path.resolve().relative_to(root.resolve()))
+        except ValueError:
+            parts = path.resolve().parts
+            return "/".join(parts[-3:])

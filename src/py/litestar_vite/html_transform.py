@@ -250,7 +250,7 @@ def _set_attribute_replacer(
     return opening + closing
 
 
-def _replace_outer_html_replacer(match: re.Match[str], *, content: str) -> str:
+def _replace_outer_html_replacer(_match: re.Match[str], *, content: str) -> str:
     """Replace an entire element match with raw HTML content."""
     return content
 
@@ -401,6 +401,7 @@ class _InertiaSlots(HTMLParser):
         self.feed(html)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        del attrs
         if tag in {"head", "body"}:
             self._container = tag
         elif tag in {"script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "plaintext"}:
@@ -689,8 +690,7 @@ def _collect_manifest_entry_assets(
                 import_items.append(imp_item)
             raw_nested = imp_item.get("imports", [])
             if isinstance(raw_nested, list):
-                nested = cast("list[Any]", raw_nested)
-                _walk([str(k) for k in nested])
+                _walk([str(k) for k in raw_nested])
 
     raw_root = manifest.get(entry_key)
     if isinstance(raw_root, dict):
@@ -698,8 +698,7 @@ def _collect_manifest_entry_assets(
         _append_css_from(root_entry)
         raw_direct = root_entry.get("imports", [])
         if isinstance(raw_direct, list):
-            direct_imports = cast("list[Any]", raw_direct)
-            _walk([str(k) for k in direct_imports])
+            _walk([str(k) for k in raw_direct])
 
     return css_items, import_items
 

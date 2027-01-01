@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from typing import cast
 
 from litestar_vite.scaffolding.templates import CURRENT_NPM_VERSION_RANGES as V
 
@@ -9,7 +10,7 @@ TEMPLATE_ROOT = ROOT / "src" / "py" / "litestar_vite" / "templates"
 
 
 def _load_json(path: Path) -> dict[str, object]:
-    return json.loads(path.read_text())
+    return cast("dict[str, object]", json.loads(path.read_text()))
 
 
 def test_react_spa_entrypoints_match_current_vite_bootstrap() -> None:

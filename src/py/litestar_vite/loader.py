@@ -15,20 +15,20 @@ import contextlib
 import hashlib
 import html
 import re
-from functools import cached_property
+from functools import cached_property, partial
 from pathlib import Path
 from textwrap import dedent
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import unquote, urljoin, urlsplit
 
 import anyio
-import httpx2
 import markupsafe
 from litestar.connection import Request
 from litestar.exceptions import ImproperlyConfiguredException, SerializationException
 from litestar.serialization import decode_json, encode_json, get_serializer
 
 from litestar_vite._compat import get_plugin
+from litestar_vite._http import create_sync_http_client, load_http_module
 from litestar_vite.codegen import generate_routes_json
 from litestar_vite.exceptions import AssetNotFoundError, HTMLEntryResolutionError, ManifestNotFoundError
 from litestar_vite.html_transform import escape_json_for_html, extract_asset_crossorigin_modes
@@ -37,6 +37,7 @@ from litestar_vite.utils import read_bridge_config, read_hotfile_url
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from litestar_vite._http import HttpBackend
     from litestar_vite.config import ViteConfig
     from litestar_vite.plugin import VitePlugin
 
@@ -65,10 +66,10 @@ def _get_request_from_context(context: "Mapping[str, Any]") -> "Request[Any, Any
     if request is None:
         msg = "Request not found in template context. Ensure 'request' is passed to the template."
         raise ValueError(msg)
-    if not isinstance(request, Request):  # pyright: ignore[reportUnknownVariableType]
+    if not isinstance(request, Request):
         msg = f"Expected Request object, got {type(request)}"
         raise TypeError(msg)
-    return request  # pyright: ignore[reportReturnType,reportUnknownVariableType]
+    return request
 
 
 def _get_vite_plugin(context: "Mapping[str, Any]") -> "VitePlugin | None":
@@ -107,7 +108,9 @@ def resolve_context_csp_nonce(context: "Mapping[str, Any]", explicit_nonce: "str
     return None
 
 
-def post_vite_transform_index_sync(endpoint: str, payload: dict[str, Any]) -> str:
+def post_vite_transform_index_sync(
+    endpoint: str, payload: dict[str, Any], *, http_backend: "HttpBackend" = "httpx"
+) -> str:
     """POST a JSON payload to the Vite ``/__litestar__/transform-index`` endpoint.
 
     Imports ``get_bridge_proxy_token`` lazily to avoid a
@@ -116,6 +119,7 @@ def post_vite_transform_index_sync(endpoint: str, payload: dict[str, Any]) -> st
     Args:
         endpoint: Full URL for the Vite transform-index endpoint.
         payload: JSON-serializable request payload.
+        http_backend: HTTP client backend name (``"httpx"`` or ``"httpx2"``).
 
     Returns:
         Transformed HTML text returned by Vite.
@@ -123,11 +127,11 @@ def post_vite_transform_index_sync(endpoint: str, payload: dict[str, Any]) -> st
     from litestar_vite.plugin._utils import get_bridge_proxy_token
 
     headers = {"X-Litestar-Proxy-Token": token} if (token := get_bridge_proxy_token()) else None
-    client = httpx2.Client(timeout=5.0, trust_env=False)
+    client = create_sync_http_client(http_backend, timeout=5.0, trust_env=False)
     with client:
         response = client.post(endpoint, json=payload, headers=headers)
         response.raise_for_status()
-        return response.text
+        return str(response.text)
 
 
 def render_hmr_client(context: "Mapping[str, Any]", /, *, csp_nonce: "str | None" = None) -> "markupsafe.Markup":
@@ -419,12 +423,15 @@ class ViteAssetLoader:
         )
 
     @staticmethod
-    def _post_transform_index_sync(endpoint: str, payload: dict[str, Any], entry: str, hot_target: str) -> str:
+    def _post_transform_index_sync(
+        endpoint: str, payload: dict[str, Any], entry: str, hot_target: str, *, http_backend: "HttpBackend" = "httpx"
+    ) -> str:
         """Resolve an HTML entry through the Vite transform endpoint."""
+        mod = load_http_module(http_backend)
         try:
-            return post_vite_transform_index_sync(endpoint, payload)
-        except httpx2.HTTPError as exc:
-            status = exc.response.status_code if isinstance(exc, httpx2.HTTPStatusError) else None
+            return post_vite_transform_index_sync(endpoint, payload, http_backend=http_backend)
+        except mod.HTTPError as exc:
+            status = exc.response.status_code if isinstance(exc, mod.HTTPStatusError) else None
             raise HTMLEntryResolutionError(entry, development_url=hot_target, status_code=status, cause=exc) from exc
 
     async def resolve_html_entry(
@@ -438,7 +445,14 @@ class ViteAssetLoader:
 
         endpoint = f"{hot_target}/__litestar__/transform-index"
         result = await anyio.to_thread.run_sync(
-            self._post_transform_index_sync, endpoint, {"entry": normalized_entry}, normalized_entry, hot_target
+            partial(
+                self._post_transform_index_sync,
+                endpoint,
+                {"entry": normalized_entry},
+                normalized_entry,
+                hot_target,
+                http_backend=self._config.http_backend,
+            )
         )
         return (
             self._rewrite_dev_asset_urls(result, self._browser_origin(hot_target))
@@ -456,7 +470,9 @@ class ViteAssetLoader:
             return self._read_production_html(normalized_entry, production_path)
 
         endpoint = f"{hot_target}/__litestar__/transform-index"
-        result = self._post_transform_index_sync(endpoint, {"entry": normalized_entry}, normalized_entry, hot_target)
+        result = self._post_transform_index_sync(
+            endpoint, {"entry": normalized_entry}, normalized_entry, hot_target, http_backend=self._config.http_backend
+        )
         return (
             self._rewrite_dev_asset_urls(result, self._browser_origin(hot_target))
             if absolute_dev_asset_urls
@@ -549,12 +565,10 @@ class ViteAssetLoader:
                     entry["src"] = src_val.replace("\\", "/")
                 css_val = entry.get("css")
                 if isinstance(css_val, list):
-                    css_list = cast("list[Any]", css_val)
-                    entry["css"] = [c.replace("\\", "/") for c in css_list if isinstance(c, str)]
+                    entry["css"] = [c.replace("\\", "/") for c in css_val if isinstance(c, str)]
                 imports_val = entry.get("imports")
                 if isinstance(imports_val, list):
-                    imports_list = cast("list[Any]", imports_val)
-                    entry["imports"] = [i.replace("\\", "/") for i in imports_list if isinstance(i, str)]
+                    entry["imports"] = [i.replace("\\", "/") for i in imports_val if isinstance(i, str)]
                 normalized[norm_key] = entry
             else:
                 normalized[norm_key] = value
@@ -784,8 +798,7 @@ class ViteAssetLoader:
                     import_items.append(imp_entry)
                 raw_nested = imp_entry.get("imports", [])
                 if isinstance(raw_nested, list):
-                    nested_imports = cast("list[Any]", raw_nested)
-                    _walk_imports([str(item) for item in nested_imports])
+                    _walk_imports([str(item) for item in raw_nested])
 
         for entry_key in paths:
             if not entry_key or entry_key in visited:
@@ -799,8 +812,7 @@ class ViteAssetLoader:
             _append_css(entry)
             raw_direct = entry.get("imports", [])
             if isinstance(raw_direct, list):
-                direct_imports = cast("list[Any]", raw_direct)
-                _walk_imports([str(item) for item in direct_imports])
+                _walk_imports([str(item) for item in raw_direct])
 
         return entry_items, import_items, css_files
 

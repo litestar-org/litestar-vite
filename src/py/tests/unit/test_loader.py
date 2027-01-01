@@ -1,15 +1,17 @@
 """Unit tests for ViteAssetLoader manifest spec compliance, CSP nonces, SRI, and preload headers."""
 
+import importlib
 import json
 import re
 from pathlib import Path
+from typing import Any, cast
 
-import httpx2
 import markupsafe
 import pytest
 from litestar import Litestar, get
 from litestar.testing import RequestFactory
 
+from litestar_vite._http import HttpBackend
 from litestar_vite.config import PathConfig, RuntimeConfig, ViteConfig
 from litestar_vite.loader import ViteAssetLoader, render_asset_tag, render_hmr_client, render_routes
 from litestar_vite.plugin import VitePlugin
@@ -389,9 +391,10 @@ def test_render_routes_standard_route_with_csp_nonce() -> None:
     assert parsed["routes"]["items"]["uri"] == "/items"
 
 
+@pytest.mark.parametrize("http_backend", ["httpx", "httpx2"])
 @pytest.mark.parametrize("proxy_token", ["tok-loader", None, ""])
 def test_vite_asset_loader_post_transform_index_sync_proxy_token_header(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, proxy_token: str | None
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, http_backend: str, proxy_token: str | None
 ) -> None:
     """_post_transform_index_sync attaches X-Litestar-Proxy-Token only when configured in the bridge file."""
     read_bridge_config.cache_clear()
@@ -403,20 +406,22 @@ def test_vite_asset_loader_post_transform_index_sync_proxy_token_header(
         monkeypatch.setenv("LITESTAR_VITE_CONFIG_PATH", str(tmp_path / "missing.json"))
     read_bridge_config.cache_clear()
 
-    captured: list[httpx2.Request] = []
+    http_mod = importlib.import_module(http_backend)
+    captured: list[Any] = []
 
-    def handle(request: httpx2.Request) -> httpx2.Response:
+    def handle(request: Any) -> Any:
         captured.append(request)
-        return httpx2.Response(200, text="<html>entry</html>")
+        return http_mod.Response(200, text="<html>entry</html>")
 
-    client = httpx2.Client(transport=httpx2.MockTransport(handle))
-    monkeypatch.setattr(httpx2, "Client", lambda **_kwargs: client)
+    client = http_mod.Client(transport=http_mod.MockTransport(handle))
+    monkeypatch.setattr(http_mod, "Client", lambda **_kwargs: client)
 
     result = ViteAssetLoader._post_transform_index_sync(
         "http://127.0.0.1:5173/__litestar__/transform-index",
         {"entry": "pages/offline.html"},
         "pages/offline.html",
         "http://127.0.0.1:5173",
+        http_backend=cast("HttpBackend", http_backend),
     )
 
     assert result == "<html>entry</html>"
@@ -426,6 +431,35 @@ def test_vite_asset_loader_post_transform_index_sync_proxy_token_header(
         assert captured[0].headers.get("x-litestar-proxy-token") == proxy_token
     else:
         assert "x-litestar-proxy-token" not in captured[0].headers
+
+
+def test_vite_asset_loader_post_transform_index_sync_defaults_to_httpx(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_post_transform_index_sync defaults to httpx when http_backend is omitted."""
+    read_bridge_config.cache_clear()
+    monkeypatch.setenv("LITESTAR_VITE_CONFIG_PATH", str(tmp_path / "missing.json"))
+    read_bridge_config.cache_clear()
+
+    httpx = importlib.import_module("httpx")
+    captured: list[Any] = []
+
+    def handle(request: Any) -> Any:
+        captured.append(request)
+        return httpx.Response(200, text="<html>default</html>")
+
+    client = httpx.Client(transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(httpx, "Client", lambda **_kwargs: client)
+
+    result = ViteAssetLoader._post_transform_index_sync(
+        "http://127.0.0.1:5173/__litestar__/transform-index",
+        {"entry": "pages/offline.html"},
+        "pages/offline.html",
+        "http://127.0.0.1:5173",
+    )
+
+    assert result == "<html>default</html>"
+    assert len(captured) == 1
 
 
 def test_template_callables_return_empty_when_vite_plugin_unregistered() -> None:

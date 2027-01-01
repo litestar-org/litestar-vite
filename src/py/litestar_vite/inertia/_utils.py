@@ -2,8 +2,6 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from litestar_vite.inertia.types import InertiaHeaderType
 
 
@@ -37,55 +35,6 @@ class InertiaHeaders(StrEnum):
     PRECOGNITION_VALIDATE_ONLY = "Precognition-Validate-Only"
 
 
-def get_enabled_header(enabled: bool = True) -> "dict[str, Any]":
-    """True if inertia is enabled.
-
-    Args:
-        enabled: Whether inertia is enabled.
-
-    Returns:
-        The headers for inertia.
-    """
-
-    return {InertiaHeaders.ENABLED.value: "true" if enabled else "false"}
-
-
-def get_version_header(version: str) -> "dict[str, Any]":
-    """Return headers for change swap method response.
-
-    Args:
-        version: The version of the inertia.
-
-    Returns:
-        The headers for inertia.
-    """
-    return {InertiaHeaders.VERSION.value: version}
-
-
-def get_partial_data_header(partial: str) -> "dict[str, Any]":
-    """Return headers for a partial data response.
-
-    Args:
-        partial: The partial data.
-
-    Returns:
-        The headers for inertia.
-    """
-    return {InertiaHeaders.PARTIAL_DATA.value: partial}
-
-
-def get_partial_component_header(partial: str) -> "dict[str, Any]":
-    """Return headers for a partial data response.
-
-    Args:
-        partial: The partial data.
-
-    Returns:
-        The headers for inertia.
-    """
-    return {InertiaHeaders.PARTIAL_COMPONENT.value: partial}
-
-
 def get_headers(inertia_headers: "InertiaHeaderType") -> "dict[str, Any]":
     """Return headers for Inertia responses.
 
@@ -101,16 +50,17 @@ def get_headers(inertia_headers: "InertiaHeaderType") -> "dict[str, Any]":
     if not inertia_headers:
         msg = "Value for inertia_headers cannot be None."
         raise ValueError(msg)
-    inertia_headers_dict: "dict[str, Callable[..., dict[str, Any]]]" = {
-        "enabled": get_enabled_header,
-        "partial_data": get_partial_data_header,
-        "partial_component": get_partial_component_header,
-        "version": get_version_header,
-    }
-
     header: "dict[str, Any]" = {}
-    for key, value in inertia_headers.items():
-        get_header = inertia_headers_dict.get(key)
-        if value is not None and get_header is not None:
-            header.update(get_header(value))
+    enabled = inertia_headers.get("enabled")
+    if enabled is not None:
+        header[InertiaHeaders.ENABLED.value] = "true" if enabled else "false"
+    partial_data = inertia_headers.get("partial_data")
+    if partial_data is not None:
+        header[InertiaHeaders.PARTIAL_DATA.value] = partial_data
+    partial_component = inertia_headers.get("partial_component")
+    if partial_component is not None:
+        header[InertiaHeaders.PARTIAL_COMPONENT.value] = partial_component
+    version = inertia_headers.get("version")
+    if version is not None:
+        header[InertiaHeaders.VERSION.value] = version
     return header

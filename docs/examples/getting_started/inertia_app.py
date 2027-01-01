@@ -1,7 +1,5 @@
 """Inertia.js v2 Hybrid Mode quick-start example with Litestar and Vite."""
 
-from __future__ import annotations
-
 from pathlib import Path
 from typing import Any
 

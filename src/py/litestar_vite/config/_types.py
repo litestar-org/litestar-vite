@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -46,7 +46,7 @@ class TypeGenConfig:
     """Fail the Vite command when type generation errors occur (`None` fails in build and warns in dev)."""
     fallback_type: "Literal['unknown', 'any']" = "unknown"
     """Fallback TypeScript value type (`'unknown'` or `'any'`) for untyped containers in generated props."""
-    type_import_paths: dict[str, str] = field(default_factory=lambda: cast("dict[str, str]", {}))
+    type_import_paths: dict[str, str] = field(default_factory=dict)
     """Map of schema/type names to custom TypeScript import paths for types excluded from OpenAPI."""
     page_props_path: "Path | None" = field(default=None)
     """Path to export Inertia page metadata JSON (`output / 'inertia-pages.json'` when `None`)."""
@@ -54,38 +54,26 @@ class TypeGenConfig:
     """Route name or path substrings excluded from `routes.json`, `routes.ts`, and `inertia-pages.json` exports."""
     only_routes: "Sequence[str]" = ()
     """Route name or path substrings restricting `routes.json`, `routes.ts`, and `inertia-pages.json` exports."""
-    extra_commands: "Sequence[Sequence[str]]" = field(default_factory=lambda: cast("list[Sequence[str]]", []))
+    extra_commands: "Sequence[Sequence[str]]" = field(default_factory=list)
     """Additional CLI commands (`[binary, *args]`) executed via the JS runtime during type generation."""
 
     def __post_init__(self) -> None:
         """Normalize path types and compute defaults based on output directory."""
-        if isinstance(self.output, str):
-            self.output = Path(self.output)
-        if self.openapi_path is None:
-            self.openapi_path = self.output / "openapi.json"
-        elif isinstance(self.openapi_path, str):
-            self.openapi_path = Path(self.openapi_path)
-        if self.routes_path is None:
-            self.routes_path = self.output / "routes.json"
-        elif isinstance(self.routes_path, str):
-            self.routes_path = Path(self.routes_path)
-        if self.routes_ts_path is None:
-            self.routes_ts_path = self.output / "routes.ts"
-        elif isinstance(self.routes_ts_path, str):
-            self.routes_ts_path = Path(self.routes_ts_path)
-        if self.page_props_path is None:
-            self.page_props_path = self.output / "inertia-pages.json"
-        elif isinstance(self.page_props_path, str):
-            self.page_props_path = Path(self.page_props_path)
-        if self.schemas_ts_path is None:
-            self.schemas_ts_path = self.output / "schemas.ts"
-        elif isinstance(self.schemas_ts_path, str):
-            self.schemas_ts_path = Path(self.schemas_ts_path)
-        if self.asyncapi_path is None:
-            self.asyncapi_path = self.output / "asyncapi.json"
-        elif isinstance(self.asyncapi_path, str):
-            self.asyncapi_path = Path(self.asyncapi_path)
-        if self.channels_ts_path is None:
-            self.channels_ts_path = self.output / "channels.ts"
-        elif isinstance(self.channels_ts_path, str):
-            self.channels_ts_path = Path(self.channels_ts_path)
+        self.output = self._coerce_path(self.output)
+        self.openapi_path = self._coerce_optional_path(self.openapi_path, self.output / "openapi.json")
+        self.routes_path = self._coerce_optional_path(self.routes_path, self.output / "routes.json")
+        self.routes_ts_path = self._coerce_optional_path(self.routes_ts_path, self.output / "routes.ts")
+        self.page_props_path = self._coerce_optional_path(self.page_props_path, self.output / "inertia-pages.json")
+        self.schemas_ts_path = self._coerce_optional_path(self.schemas_ts_path, self.output / "schemas.ts")
+        self.asyncapi_path = self._coerce_optional_path(self.asyncapi_path, self.output / "asyncapi.json")
+        self.channels_ts_path = self._coerce_optional_path(self.channels_ts_path, self.output / "channels.ts")
+
+    @staticmethod
+    def _coerce_path(value: Any) -> Path:
+        return Path(value) if isinstance(value, str) else value
+
+    @classmethod
+    def _coerce_optional_path(cls, value: Any, default: Path) -> Path:
+        if value is None:
+            return default
+        return cls._coerce_path(value)

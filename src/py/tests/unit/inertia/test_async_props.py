@@ -528,11 +528,10 @@ async def test_shared_async_prop_returning_none_cached_within_single_request(
     """An async prop returning None is cached in the request scope and not re-evaluated mid-request."""
     from litestar_vite.inertia.helpers import OnceProp, share
 
-    calls = 0
+    calls = [0]
 
     async def load_none() -> None:
-        nonlocal calls
-        calls += 1
+        calls[0] += 1
         return
 
     shared_prop: OnceProp[str, None] = once("nullable", load_none)
@@ -553,14 +552,14 @@ async def test_shared_async_prop_returning_none_cached_within_single_request(
         assert resp1.status_code == 200
         assert resp1.json()["props"]["shared_nullable"] is None
         assert resp1.json()["props"]["route_nullable"] is None
-        assert calls == 1
+        assert calls[0] == 1
         assert shared_prop._evaluated is False
 
         resp2 = client.get("/", headers=_inertia_headers())
         assert resp2.status_code == 200
         assert resp2.json()["props"]["shared_nullable"] is None
         assert resp2.json()["props"]["route_nullable"] is None
-        assert calls == 2
+        assert calls[0] == 2
         assert shared_prop._evaluated is False
 
 

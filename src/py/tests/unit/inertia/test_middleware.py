@@ -182,7 +182,7 @@ async def test_non_inertia_request_skips_inertia_request_construction(
 
     call_count = {"count": 0}
 
-    class GuardedInertiaRequest(InertiaRequest):
+    class GuardedInertiaRequest(InertiaRequest[Any, Any, Any]):
         def __init__(self, *args, **kwargs) -> None:  # noqa: ANN002, ANN003
             call_count["count"] += 1
             super().__init__(*args, **kwargs)
@@ -293,7 +293,7 @@ async def test_inertia_middleware_is_asgi_middleware_and_bypasses_non_http_scope
 
     constructed = False
 
-    class GuardedInertiaRequest(InertiaRequest):
+    class GuardedInertiaRequest(InertiaRequest[Any, Any, Any]):
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             nonlocal constructed
             constructed = True

@@ -8,7 +8,7 @@ import logging
 import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, TypeVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, TypeVar, cast
 from urllib.parse import quote, urlparse, urlsplit
 
 import markupsafe
@@ -32,7 +32,7 @@ from litestar_vite.html_transform import escape_json_for_html, inject_inertia_ss
 from litestar_vite.inertia._utils import InertiaHeaders, get_headers
 from litestar_vite.inertia.helpers import (
     PropFilter,
-    _extract_once_prop_entries,  # pyright: ignore[reportPrivateUsage]
+    _extract_once_prop_entries,
     build_once_props_metadata,
     extract_deferred_props,
     extract_merge_props,
@@ -76,7 +76,9 @@ T = TypeVar("T")
 
 
 class InertiaResponse(Response[T]):
-    """Inertia Response"""
+    """Inertia Response."""
+
+    is_cacheable: ClassVar[bool] = False
 
     def __init__(
         self,
@@ -185,7 +187,7 @@ class InertiaResponse(Response[T]):
         page_dict = self._cached_page_dict if self._cached_page_dict is not None else page_props.to_dict()
         raw_json = self.render(page_dict, MediaType.JSON, get_serializer(type_encoders)).decode("utf-8")
         escaped_json = escape_json_for_html(raw_json)
-        resolved_nonce = _resolve_template_csp_nonce(request, self.context)
+        resolved_nonce = self._resolve_template_csp_nonce(request, self.context)
         nonce_attr = f' nonce="{html.escape(resolved_nonce, quote=True)}"' if resolved_nonce else ""
         escaped_csrf = html.escape(str(csrf_token), quote=True)
         return {
@@ -231,7 +233,7 @@ class InertiaResponse(Response[T]):
         eval_cache = get_prop_eval_cache(request)
         raw_shared_props = get_raw_shared_props(request)
         deferred_props_map: "dict[str, list[str]]" = {}
-        _merge_deferred_props(deferred_props_map, extract_deferred_props(raw_shared_props))
+        self._merge_deferred_props(deferred_props_map, extract_deferred_props(raw_shared_props))
 
         shared_props = get_shared_props(
             request,
@@ -245,7 +247,7 @@ class InertiaResponse(Response[T]):
         for key in reset_keys:
             shared_props.pop(key, None)
 
-        route_handler = request.scope.get("route_handler")  # pyright: ignore[reportUnknownMemberType]
+        route_handler = request.scope.get("route_handler")
         content: Any = self.content
         route_content: Any | None = None
         route_once_props: "list[tuple[str, str]]" = []
@@ -254,8 +256,8 @@ class InertiaResponse(Response[T]):
         if isinstance(content, Mapping):
             content_mapping = cast("Mapping[str, Any]", content)
             for key in content_mapping:
-                _discard_deferred_prop_key(deferred_props_map, str(key))
-            _merge_deferred_props(deferred_props_map, extract_deferred_props(content_mapping))
+                self._discard_deferred_prop_key(deferred_props_map, str(key))
+            self._merge_deferred_props(deferred_props_map, extract_deferred_props(content_mapping))
             route_once_props = _extract_once_prop_entries(
                 content_mapping, partial_data=partial_data, partial_except=partial_except
             )
@@ -294,16 +296,16 @@ class InertiaResponse(Response[T]):
                     shared_props[key] = value
                     route_prop_keys.append(str(key))
             elif is_pagination_container(route_content):
-                prop_key = _get_route_prop_key(route_handler)
+                prop_key = self._get_route_prop_key(route_handler)
                 shared_props[prop_key] = route_content
                 route_prop_keys.append(prop_key)
             else:
                 shared_props["content"] = route_content
                 route_prop_keys.append("content")
 
-        deferred_props = _resolve_deferred_props(deferred_props_map, is_partial_render)
+        deferred_props = self._resolve_deferred_props(deferred_props_map, is_partial_render)
         once_props_from_shared = shared_props.pop("_once_props", [])
-        once_prop_entries = _dedupe_once_prop_entries(
+        once_prop_entries = self._dedupe_once_prop_entries(
             [*once_props_from_shared, *route_once_props], reset_keys=reset_keys
         )
         once_props = build_once_props_metadata(once_prop_entries) or None
@@ -312,21 +314,21 @@ class InertiaResponse(Response[T]):
         if merge_props_list or prepend_props_list or deep_merge_props_list or match_props_on:
             shared_props = unwrap_merge_props(shared_props)
 
-        scroll_props = _apply_pagination_props(
+        scroll_props = self._apply_pagination_props(
             shared_props,
             route_handler=route_handler,
             explicit_scroll_props=self.scroll_props,
-            explicit_scroll_props_key=_get_explicit_scroll_props_key(route_prop_keys, route_handler),
+            explicit_scroll_props_key=self._get_explicit_scroll_props_key(route_prop_keys, route_handler),
         )
 
-        encrypt_history = _resolve_encrypt_history(self.encrypt_history, inertia_plugin)
-        clear_history_flag = _resolve_clear_history(self.clear_history, request)
+        encrypt_history = self._resolve_encrypt_history(self.encrypt_history, inertia_plugin)
+        clear_history_flag = self._resolve_clear_history(self.clear_history, request)
 
         flash_data: "dict[str, list[str]]" = shared_props.pop("flash", None) or {}
 
         return PageProps[T](
             component=cast("str", self.component if self.component is not None else route_component),
-            props=shared_props,  # pyright: ignore[reportArgumentType]
+            props=shared_props,
             version=vite_plugin.asset_loader.version_id,
             url=_get_relative_url(request),
             encrypt_history=encrypt_history,
@@ -362,21 +364,18 @@ class InertiaResponse(Response[T]):
         Raises:
             ImproperlyConfiguredException: If the template engine is not configured.
         """
-        template_engine = request.app.template_engine  # pyright: ignore[reportUnknownVariableType,reportUnknownMemberType]
+        template_engine = request.app.template_engine
         if not template_engine:
             msg = "Template engine is not configured"
             raise ImproperlyConfiguredException(msg)
 
-        context = self.create_template_context(request, page_props, type_encoders)  # pyright: ignore[reportUnknownMemberType]
+        context = self.create_template_context(request, page_props, type_encoders)
         if self.template_str is not None:
-            html = cast(
-                "str",
-                template_engine.render_string(self.template_str, context),  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
-            )
+            html = cast("str", template_engine.render_string(self.template_str, context))
         else:
             template_name = self.template_name or inertia_plugin.config.root_template
-            template = template_engine.get_template(template_name)  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
-            html = cast("str", template.render(**context))  # pyright: ignore[reportUnknownVariableType,reportUnknownMemberType]
+            template = template_engine.get_template(template_name)
+            html = cast("str", template.render(**context))
 
         if self._cached_ssr_payload is not None:
             ssr_config = inertia_plugin.config.ssr_config
@@ -614,7 +613,7 @@ class InertiaResponse(Response[T]):
             self._cached_ssr_payload = None
 
     def _resolve_type_encoders(self, request: "Request[Any, Any, Any]") -> "TypeEncodersMap":
-        route_handler = cast("Any | None", request.scope.get("route_handler"))  # pyright: ignore[reportUnknownMemberType]
+        route_handler = cast("Any | None", request.scope.get("route_handler"))
         route_type_encoders: "TypeEncodersMap" = {}
         if route_handler is not None:
             route_type_encoders = resolve_type_encoders(route_handler)
@@ -761,10 +760,10 @@ class InertiaResponse(Response[T]):
 
         if vite_plugin.config.wants_spa_config:
             body = self._render_spa(resolved_request, page_props, vite_plugin)
-            preload_headers = _resolve_inertia_preload_headers(vite_plugin)
+            preload_headers = self._resolve_inertia_preload_headers(vite_plugin)
         else:
             body = self._render_template(resolved_request, page_props, type_encoders, inertia_plugin)
-            preload_headers = _resolve_inertia_preload_headers(
+            preload_headers = self._resolve_inertia_preload_headers(
                 vite_plugin, html=body.decode(self.encoding, errors="replace")
             )
         html_headers = dict(headers)
@@ -789,6 +788,132 @@ class InertiaResponse(Response[T]):
         if preload_headers and vite_plugin.config.early_hints:
             return cast("ASGIResponse", EarlyHintsASGIResponse(asgi_response, preload_headers))
         return asgi_response
+
+    @staticmethod
+    def _resolve_template_csp_nonce(request: "Request[Any, Any, Any]", context: "Mapping[str, Any]") -> "str | None":
+        """Resolve a CSP nonce from template context, request state, or VitePlugin configuration.
+
+        Args:
+            request: The request object.
+            context: Template context mapping supplied to the response.
+
+        Returns:
+            A non-empty CSP nonce string if configured, otherwise ``None``.
+        """
+        resolved = resolve_context_csp_nonce({**context, "request": request})
+        if resolved is not None:
+            return resolved
+
+        vite_plugin = get_plugin(getattr(request, "app", None), VitePlugin)
+        plugin_nonce = vite_plugin.config.csp_nonce if vite_plugin is not None else None
+        return plugin_nonce if isinstance(plugin_nonce, str) and plugin_nonce else None
+
+    @staticmethod
+    def _get_route_prop_key(route_handler: Any) -> str:
+        return (route_handler.opt.get("key", "items") if route_handler else "items") or "items"
+
+    @classmethod
+    def _get_explicit_scroll_props_key(cls, route_prop_keys: list[str], route_handler: Any) -> str:
+        if len(route_prop_keys) == 1:
+            return route_prop_keys[0]
+        return cls._get_route_prop_key(route_handler)
+
+    @staticmethod
+    def _apply_pagination_props(
+        shared_props: "dict[str, Any]",
+        *,
+        route_handler: Any,
+        explicit_scroll_props: "ScrollPropsConfig | None",
+        explicit_scroll_props_key: str,
+    ) -> "dict[str, ScrollPropsConfig] | None":
+        scroll_props_map: "dict[str, ScrollPropsConfig]" = {}
+        if explicit_scroll_props is not None:
+            scroll_props_map[explicit_scroll_props_key] = explicit_scroll_props
+
+        infinite_scroll_enabled = bool(route_handler and route_handler.opt.get("infinite_scroll", False))
+        for key in tuple(shared_props):
+            value = shared_props[key]
+            if is_pagination_container(value):
+                _, scroll = extract_pagination_scroll_props(value)
+                if scroll is not None and infinite_scroll_enabled and key not in scroll_props_map:
+                    scroll_props_map[key] = scroll
+
+                pagination_dict = pagination_to_dict(value)
+                shared_props[key] = pagination_dict.pop("items")
+                shared_props.update(pagination_dict)
+
+        return scroll_props_map or None
+
+    @staticmethod
+    def _resolve_deferred_props(
+        deferred_props_map: "dict[str, list[str]]", is_partial_render: bool
+    ) -> "dict[str, list[str]] | None":
+        return None if is_partial_render else deferred_props_map or None
+
+    @staticmethod
+    def _resolve_encrypt_history(encrypt_history: "bool | None", inertia_plugin: "InertiaPlugin") -> bool:
+        return inertia_plugin.config.encrypt_history if encrypt_history is None else encrypt_history
+
+    @staticmethod
+    def _resolve_clear_history(clear_history: bool, request: "Request[Any, Any, Any]") -> bool:
+        local_clear_history = consume_clear_history(request)
+        cookie_clear_history = consume_redirect_cookie_clear_history(request)
+        session_clear_history = False
+        with contextlib.suppress(AttributeError, ImproperlyConfiguredException):
+            session = request.session
+            if "_inertia_clear_history" in session:
+                session_clear_history = bool(session.pop("_inertia_clear_history"))
+        return clear_history or local_clear_history or cookie_clear_history or session_clear_history
+
+    @staticmethod
+    def _merge_deferred_props(target: "dict[str, list[str]]", source: "Mapping[str, list[str]]") -> None:
+        for group, keys in source.items():
+            group_keys = target.setdefault(group, [])
+            for key in keys:
+                if key not in group_keys:
+                    group_keys.append(key)
+
+    @staticmethod
+    def _discard_deferred_prop_key(target: "dict[str, list[str]]", key: str) -> None:
+        for group in tuple(target):
+            group_keys = target[group]
+            group_keys[:] = [
+                prop_key
+                for prop_key in group_keys
+                if prop_key != key
+                and not prop_key.startswith(f"{key}.")
+                and prop_key.rsplit(".", maxsplit=1)[-1] != key
+            ]
+            if not group_keys:
+                del target[group]
+
+    @staticmethod
+    def _dedupe_once_prop_entries(
+        entries: "Iterable[str | tuple[str, str]]", *, reset_keys: "set[str]"
+    ) -> "list[str | tuple[str, str]]":
+        filtered: "dict[str, str | tuple[str, str]]" = {}
+        for entry in entries:
+            key, prop_path = entry if isinstance(entry, tuple) else (entry, entry)
+            if key in reset_keys or prop_path in reset_keys:
+                continue
+            filtered.setdefault(key, entry)
+        return list(filtered.values())
+
+    @staticmethod
+    def _resolve_inertia_preload_headers(vite_plugin: "VitePlugin", *, html: "str | None" = None) -> list[str]:
+        """Resolve RFC 8288 Link preload headers from AppHandler or ViteAssetLoader in production."""
+        if vite_plugin.config.is_dev_mode:
+            return []
+        if not (vite_plugin.config.link_preload_headers or vite_plugin.config.early_hints):
+            return []
+        if vite_plugin.config.wants_spa_config and vite_plugin.spa_handler is not None:
+            preload_headers = vite_plugin.spa_handler.get_preload_headers()
+            if preload_headers:
+                return preload_headers
+        preload_headers = vite_plugin.asset_loader.render_preload_headers(html=html)
+        if not preload_headers and vite_plugin.spa_handler is not None:
+            preload_headers = vite_plugin.spa_handler.get_preload_headers()
+        return preload_headers
 
 
 class InertiaExternalRedirect(Response[Any]):
@@ -860,7 +985,7 @@ class InertiaRedirect(Redirect):
         safe_url = _get_redirect_url(request, redirect_to)
         if _should_use_fragment_redirect(request, safe_url):
             self._uses_inertia_fragment_redirect = True
-            Response.__init__(  # pyright: ignore[reportUnknownMemberType]
+            Response.__init__(
                 self,
                 content=b"",
                 status_code=HTTP_409_CONFLICT,
@@ -869,7 +994,7 @@ class InertiaRedirect(Redirect):
             )
         else:
             self._uses_inertia_fragment_redirect = False
-            super().__init__(  # pyright: ignore[reportUnknownMemberType]
+            super().__init__(
                 path=safe_url,
                 status_code=HTTP_307_TEMPORARY_REDIRECT if request.method == "GET" else HTTP_303_SEE_OTHER,
                 **kwargs,
@@ -895,7 +1020,7 @@ class InertiaRedirect(Redirect):
         resolved_request = resolve_to_asgi_request(app, request)
         if self._uses_inertia_fragment_redirect:
             return to_asgi_response(
-                functools.partial(Response.to_asgi_response, self),  # pyright: ignore[reportUnknownMemberType]
+                functools.partial(Response.to_asgi_response, self),
                 resolved_request,
                 background=background,
                 cookies=cookies,
@@ -907,7 +1032,7 @@ class InertiaRedirect(Redirect):
                 type_encoders=type_encoders,
             )
         return to_asgi_response(
-            super().to_asgi_response,  # pyright: ignore[reportUnknownMemberType]
+            super().to_asgi_response,
             resolved_request,
             background=background,
             cookies=cookies,
@@ -1035,7 +1160,7 @@ def _parse_inertia_ssr_payload(payload: Any, url: str) -> _InertiaSSRResult:
         msg = f"Inertia SSR server at {url!r} returned invalid 'head' (expected list[str])."
         raise ImproperlyConfiguredException(msg)
 
-    head_list = cast("list[Any]", head_raw)
+    head_list: list[Any] = head_raw
     if any(not isinstance(item, str) for item in head_list):
         msg = f"Inertia SSR server at {url!r} returned invalid 'head' (expected list[str])."
         raise ImproperlyConfiguredException(msg)
@@ -1091,25 +1216,6 @@ async def _render_inertia_ssr(
 
     result_payload = raw_payload.get("result", raw_payload)
     return _parse_inertia_ssr_payload(result_payload, target_label)
-
-
-def _resolve_template_csp_nonce(request: "Request[Any, Any, Any]", context: "Mapping[str, Any]") -> "str | None":
-    """Resolve a CSP nonce from template context, request state, or VitePlugin configuration.
-
-    Args:
-        request: The request object.
-        context: Template context mapping supplied to the response.
-
-    Returns:
-        A non-empty CSP nonce string if configured, otherwise ``None``.
-    """
-    resolved = resolve_context_csp_nonce({**context, "request": request})
-    if resolved is not None:
-        return resolved
-
-    vite_plugin = get_plugin(getattr(request, "app", None), VitePlugin)
-    plugin_nonce = vite_plugin.config.csp_nonce if vite_plugin is not None else None
-    return plugin_nonce if isinstance(plugin_nonce, str) and plugin_nonce else None
 
 
 def _get_redirect_url(request: "Request[Any, Any, Any]", url: str | None) -> str:
@@ -1174,111 +1280,6 @@ def _should_use_fragment_redirect(request: "Request[Any, Any, Any]", url: str) -
     return bool(InertiaDetails(request)) and bool(urlparse(url).fragment)
 
 
-def _get_route_prop_key(route_handler: Any) -> str:
-    return (route_handler.opt.get("key", "items") if route_handler else "items") or "items"
-
-
-def _get_explicit_scroll_props_key(route_prop_keys: list[str], route_handler: Any) -> str:
-    if len(route_prop_keys) == 1:
-        return route_prop_keys[0]
-    return _get_route_prop_key(route_handler)
-
-
-def _apply_pagination_props(
-    shared_props: "dict[str, Any]",
-    *,
-    route_handler: Any,
-    explicit_scroll_props: "ScrollPropsConfig | None",
-    explicit_scroll_props_key: str,
-) -> "dict[str, ScrollPropsConfig] | None":
-    scroll_props_map: "dict[str, ScrollPropsConfig]" = {}
-    if explicit_scroll_props is not None:
-        scroll_props_map[explicit_scroll_props_key] = explicit_scroll_props
-
-    infinite_scroll_enabled = bool(route_handler and route_handler.opt.get("infinite_scroll", False))
-    for key in tuple(shared_props):
-        value = shared_props[key]
-        if is_pagination_container(value):
-            _, scroll = extract_pagination_scroll_props(value)
-            if scroll is not None and infinite_scroll_enabled and key not in scroll_props_map:
-                scroll_props_map[key] = scroll
-
-            pagination_dict = pagination_to_dict(value)
-            shared_props[key] = pagination_dict.pop("items")
-            shared_props.update(pagination_dict)
-
-    return scroll_props_map or None
-
-
-def _resolve_deferred_props(
-    deferred_props_map: "dict[str, list[str]]", is_partial_render: bool
-) -> "dict[str, list[str]] | None":
-    return None if is_partial_render else deferred_props_map or None
-
-
-def _resolve_encrypt_history(encrypt_history: "bool | None", inertia_plugin: "InertiaPlugin") -> bool:
-    return inertia_plugin.config.encrypt_history if encrypt_history is None else encrypt_history
-
-
-def _resolve_clear_history(clear_history: bool, request: "Request[Any, Any, Any]") -> bool:
-    local_clear_history = consume_clear_history(request)
-    cookie_clear_history = consume_redirect_cookie_clear_history(request)
-    session_clear_history = False
-    with contextlib.suppress(AttributeError, ImproperlyConfiguredException):
-        session = request.session
-        if "_inertia_clear_history" in session:
-            session_clear_history = bool(session.pop("_inertia_clear_history"))
-    return clear_history or local_clear_history or cookie_clear_history or session_clear_history
-
-
-def _merge_deferred_props(target: "dict[str, list[str]]", source: "Mapping[str, list[str]]") -> None:
-    for group, keys in source.items():
-        group_keys = target.setdefault(group, [])
-        for key in keys:
-            if key not in group_keys:
-                group_keys.append(key)
-
-
-def _discard_deferred_prop_key(target: "dict[str, list[str]]", key: str) -> None:
-    for group in tuple(target):
-        group_keys = target[group]
-        group_keys[:] = [
-            prop_key
-            for prop_key in group_keys
-            if prop_key != key and not prop_key.startswith(f"{key}.") and prop_key.rsplit(".", maxsplit=1)[-1] != key
-        ]
-        if not group_keys:
-            del target[group]
-
-
-def _dedupe_once_prop_entries(
-    entries: "Iterable[str | tuple[str, str]]", *, reset_keys: "set[str]"
-) -> "list[str | tuple[str, str]]":
-    filtered: "dict[str, str | tuple[str, str]]" = {}
-    for entry in entries:
-        key, prop_path = entry if isinstance(entry, tuple) else (entry, entry)
-        if key in reset_keys or prop_path in reset_keys:
-            continue
-        filtered.setdefault(key, entry)
-    return list(filtered.values())
-
-
-def _resolve_inertia_preload_headers(vite_plugin: "VitePlugin", *, html: "str | None" = None) -> list[str]:
-    """Resolve RFC 8288 Link preload headers from AppHandler or ViteAssetLoader in production."""
-    if vite_plugin.config.is_dev_mode:
-        return []
-    if not (vite_plugin.config.link_preload_headers or vite_plugin.config.early_hints):
-        return []
-    if vite_plugin.config.wants_spa_config and vite_plugin.spa_handler is not None:
-        preload_headers = vite_plugin.spa_handler.get_preload_headers()
-        if preload_headers:
-            return preload_headers
-    preload_headers = vite_plugin.asset_loader.render_preload_headers(html=html)
-    if not preload_headers and vite_plugin.spa_handler is not None:
-        preload_headers = vite_plugin.spa_handler.get_preload_headers()
-    return preload_headers
-
-
 class _AsyncInertiaSSRResponse:
     """ASGI response placeholder for async SSR and SPA HTML pre-fetch.
 
@@ -1310,9 +1311,9 @@ class _AsyncInertiaSSRResponse:
         info = _get_inertia_request_info(self._request)
         partial = info.partial_filter()
         if self._prefetch_ssr:
-            await self._response._prefetch_ssr(self._request, info, partial.partial_data, partial.partial_except)  # pyright: ignore[reportPrivateUsage]
+            await self._response._prefetch_ssr(self._request, info, partial.partial_data, partial.partial_except)
         if self._prefetch_spa_html:
-            await self._response._prefetch_spa_html(self._request)  # pyright: ignore[reportPrivateUsage]
-        self._response._async_prepass_done = True  # pyright: ignore[reportPrivateUsage]
+            await self._response._prefetch_spa_html(self._request)
+        self._response._async_prepass_done = True
         asgi_response = self._response.to_asgi_response(app=None, request=self._request, **self._kwargs)
         await asgi_response(scope, receive, send)

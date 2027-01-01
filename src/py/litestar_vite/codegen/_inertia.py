@@ -24,8 +24,16 @@ from litestar_vite.codegen._openapi import (
     resolve_page_props_field_definition,
     schema_name_from_ref,
 )
+from litestar_vite.codegen._refs import resolve_component_schema_name
 from litestar_vite.codegen._routes import iter_route_handlers, route_is_schema_visible
-from litestar_vite.codegen._ts import collect_ref_names, normalize_path, python_type_to_typescript, ts_type_from_openapi
+from litestar_vite.codegen._ts import (
+    collect_ref_names,
+    is_valid_openapi_schema_name,
+    normalize_path,
+    python_type_to_typescript,
+    sanitize_ts_identifier,
+    ts_type_from_openapi,
+)
 
 if TYPE_CHECKING:
     from litestar import Litestar
@@ -52,31 +60,12 @@ def _pick_inertia_method(http_methods: "set[Any] | frozenset[Any] | None") -> st
         return "GET"
     if "GET" in http_methods:
         return "GET"
-    return min(http_methods)
+    return str(min(http_methods))
 
 
-def normalize_type_name(type_name: str, openapi_schemas: set[str]) -> str:
-    """Strip module prefix from mangled type names.
-
-    Always converts 'app_lib_schema_NoProps' -> 'NoProps' because:
-    1. If 'NoProps' exists in OpenAPI, it will be imported correctly
-    2. If 'NoProps' doesn't exist, the error message is clearer for users
-       (they can add it to OpenAPI or configure type_import_paths)
-
-    The mangled name 'app_lib_schema_NoProps' will NEVER work - it doesn't
-    exist anywhere. The short name is always preferable.
-
-    Args:
-        type_name: The potentially mangled type name.
-        openapi_schemas: Set of available OpenAPI schema names.
-
-    Returns:
-        The normalized (unmangled) type name.
-    """
-    if type_name in openapi_schemas:
-        return type_name
-
-    if "_" not in type_name:
+def _resolve_raw_type_name(type_name: str, openapi_schemas: set[str]) -> str:
+    """Return the unmangled OpenAPI component key without sanitizing separators."""
+    if type_name in openapi_schemas or "_" not in type_name:
         return type_name
 
     parts = type_name.split("_")
@@ -86,6 +75,31 @@ def normalize_type_name(type_name: str, openapi_schemas: set[str]) -> str:
             return short_name
 
     return parts[-1] if parts else type_name
+
+
+def normalize_type_name(type_name: str, openapi_schemas: set[str]) -> str:
+    """Strip module prefix from mangled type names and sanitize OpenAPI separators.
+
+    Always converts 'app_lib_schema_NoProps' -> 'NoProps' because:
+    1. If 'NoProps' exists in OpenAPI, it will be imported correctly
+    2. If 'NoProps' doesn't exist, the error message is clearer for users
+       (they can add it to OpenAPI or configure type_import_paths)
+
+    Hyphenated Litestar 3 component names such as 'User-Output' or 'User-Input'
+    are sanitized to valid TypeScript identifiers ('UserOutput', 'UserInput')
+    after matching against ``openapi_schemas``.
+
+    Args:
+        type_name: The potentially mangled type name.
+        openapi_schemas: Set of available OpenAPI schema names.
+
+    Returns:
+        The normalized (unmangled) TypeScript type name.
+    """
+    resolved = _resolve_raw_type_name(type_name, openapi_schemas)
+    if "-" in resolved and is_valid_openapi_schema_name(resolved):
+        return sanitize_ts_identifier(resolved)
+    return resolved
 
 
 def normalize_type_string(type_string: str, openapi_schemas: set[str]) -> str:
@@ -184,6 +198,7 @@ def should_wrap_page_props_with_content(handler: HTTPRouteHandler) -> bool:
 def get_openapi_schema_ref(
     handler: HTTPRouteHandler, openapi_schema: dict[str, Any] | None, route_path: str, method: str = "GET"
 ) -> "str | None":
+    del handler
     if not openapi_schema:
         return None
 
@@ -264,8 +279,12 @@ def finalize_inertia_pages(
         elif page_ref is not None and page_ref.ref.startswith("#/components/schemas/"):
             schema_name = schema_name_from_ref(page_ref.ref)
 
+        raw_schema_name: str | None = None
         if schema_name:
-            normalized_name = normalize_type_name(schema_name, openapi_schema_names)
+            raw_schema_name = resolve_component_schema_name(schema_name, openapi_components) or _resolve_raw_type_name(
+                schema_name, openapi_schema_names
+            )
+            normalized_name = normalize_type_name(raw_schema_name, openapi_schema_names)
             page.ts_type = normalized_name
             page.props_type = normalized_name
         elif page.props_type:
@@ -276,7 +295,7 @@ def finalize_inertia_pages(
             custom_types.add(page.ts_type)
 
         if page.schema_ref:
-            openapi_schema_dict = openapi_components.get(page.ts_type or "")
+            openapi_schema_dict = openapi_components.get(raw_schema_name or "")
             if isinstance(openapi_schema_dict, dict):
                 custom_types.update(collect_ref_names(openapi_schema_dict))
         else:
@@ -285,8 +304,10 @@ def finalize_inertia_pages(
                 custom_types.update(collect_ref_names(page_schema_dict))
             elif schema_name and schema_name in generated_components:
                 custom_types.update(collect_ref_names(generated_components[schema_name].to_schema()))
+            elif raw_schema_name and raw_schema_name in generated_components:
+                custom_types.update(collect_ref_names(generated_components[raw_schema_name].to_schema()))
 
-        page.custom_types = sorted(normalize_type_name(t, openapi_schema_names) for t in custom_types)
+        page.custom_types = sorted({normalize_type_name(t, openapi_schema_names) for t in custom_types})
 
 
 def extract_inertia_pages(
@@ -603,7 +624,10 @@ def build_inertia_shared_props(
 
     for prop_name, shared_ref in shared_schema_refs.items():
         if shared_ref.ref.startswith("#/components/schemas/"):
-            shared_props[prop_name]["type"] = schema_name_from_ref(shared_ref.ref)
+            ref_name = schema_name_from_ref(shared_ref.ref)
+            shared_props[prop_name]["type"] = (
+                sanitize_ts_identifier(ref_name) if is_valid_openapi_schema_name(ref_name) else ref_name
+            )
 
     openapi_schema_names = set(openapi_components_schemas(openapi_schema)) | set(generated_components)
     for prop_name, schema_dict in shared_schema_dicts.items():

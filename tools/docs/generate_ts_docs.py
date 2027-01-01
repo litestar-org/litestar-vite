@@ -1,18 +1,13 @@
 """Generate the TypeScript 18-subpath API reference pages from package.json and src/js/src."""
 
-from __future__ import annotations
-
 import argparse
 import re
 import sys
+from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING
 
 import msgspec
 from litestar.serialization import decode_json
-
-if TYPE_CHECKING:
-    from collections.abc import Sequence
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -531,16 +526,6 @@ def _hydrate_shared_alias_properties(collected: dict[str, SubpathSymbol], repo_r
     }
     for name, sym in list(collected.items()):
         if sym.kind != "type" or sym.properties:
-            continue
-        if name in ("AstroTypesConfig", "SvelteKitTypesConfig", "NuxtTypesConfig"):
-            collected[name] = SubpathSymbol(
-                name=sym.name,
-                kind=sym.kind,
-                signature=sym.signature,
-                summary=f"{sym.summary or 'Type generation configuration.'} Same fields as [`TypesConfig`](index.md#typesconfig).",
-                properties=(),
-                defined_in=sym.defined_in,
-            )
             continue
         for shared_key, shared_path in shared_targets.items():
             if shared_key in sym.signature:

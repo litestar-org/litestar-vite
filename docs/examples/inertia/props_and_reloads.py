@@ -1,7 +1,5 @@
 """Inertia.js v2 deferred props, partial reloads, once caching, and infinite scroll."""
 
-from __future__ import annotations
-
 from typing import Any
 
 from litestar import Litestar, get

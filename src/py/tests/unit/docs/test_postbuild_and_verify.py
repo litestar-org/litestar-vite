@@ -1,7 +1,5 @@
 """Unit tests for documentation postbuild pipeline and artifact verification."""
 
-from __future__ import annotations
-
 import zlib
 from pathlib import Path
 

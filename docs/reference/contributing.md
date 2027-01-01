@@ -36,8 +36,8 @@ make build
 | --- | --- | --- |
 | **Python Unit & Integration Tests** | `NO_PROXY=localhost,127.0.0.1,::1 uv run pytest` | Full Python test suite (`src/py/tests/`) |
 | **TypeScript Contract & Unit Tests** | `npm test` | Vitest suite (`npx vitest run --config ./src/js/vitest.config.ts`) |
-| **Format & Auto-Fix** | `make fix` | `uv run ruff format` + Biome formatting across Python and TypeScript |
-| **Static Type & Lint Gate** | `make check` | `ruff`, `mypy`, `pyright`, `slotscheck`, `biome`, and `tsc --noEmit` |
+| **Format & Auto-Fix** | `make fix` | `uv run ruff format` + Oxfmt formatting across Python and TypeScript |
+| **Static Type & Lint Gate** | `make check` | `ruff`, `zuban`, `slotscheck`, `oxlint`, `oxfmt`, and docs example checks |
 | **Docstring & Field Hygiene** | `uv run python tools/docs/scan_public_docstrings.py` | Enforces 1-sentence PEP 257 inline field docstrings, zero duplicate `Attributes:` blocks, and zero rST syntax |
 | **CLI & TypeScript Auto-Docs** | `uv run python tools/docs/generate_cli_docs.py --check && uv run python tools/docs/generate_ts_docs.py --check` | Verifies `docs/reference/cli.md` and `docs/reference/typescript/*.md` match live source |
 | **Documentation Snippet Gate** | `DOCS_EXAMPLES_STRICT=1 uv run python tools/check_docs_examples.py` | Validates fenced code blocks in `docs/**/*.md` and executes `docs/examples/**/*.py` |
@@ -59,7 +59,7 @@ uv run litestar --app-dir examples/vue-inertia run --reload
 ## Architectural Guardrails
 
 1. **Google-Style Docstrings & Inline Field Docstrings**: All public Python classes, functions, and `@dataclass`/`TypedDict` attributes use concise Markdown Google-style docstrings and PEP 257 inline `"""..."""` field docstrings (`0` inline `#` comments in Python source files).
-2. **Single-Port AnyIO Streaming Proxy**: `ViteProxyMiddleware` (`src/py/litestar_vite/handler/_proxy.py`) uses `anyio.connect_tcp` and `wsproto` for WebSocket HMR and `httpx2` for pooled HTTP proxying.
+2. **Single-Port Streaming Proxy**: `ViteProxyMiddleware` (`src/py/litestar_vite/plugin/_proxy.py`) uses `websockets` for WebSocket HMR tunneling and the selected opt-in HTTP backend (`httpx` by default, or `httpx2`) for pooled HTTP proxying.
 3. **Granian `StaticPlacement.NATIVE` Compatibility**: Static metadata blocking (`BLOCKED_STATIC_METADATA_FILES`) and immutable caching use picklable slotted router-level hooks (`_StaticBeforeRequestHook`, `_StaticAfterRequestHook`) so `StaticFilesConfig.has_asgi_overrides()` stays `False`.
 4. **Private OpenAPI Seam**: All access to Litestar's internal OpenAPI schema builders is confined to `src/py/litestar_vite/codegen/_openapi.py`.
 5. **Documentation Structure**: The documentation site is configured in `zensical.toml` with custom styling in `docs/stylesheets/extra.css`, branding assets in `docs/assets/logo.svg` and `docs/assets/favicon.svg`, and reference generators under `tools/docs/`.

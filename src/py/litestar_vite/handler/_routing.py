@@ -2,7 +2,7 @@
 
 import math
 from contextlib import suppress
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from litestar import MediaType, Response
 from litestar.config.response_cache import ResponseCacheConfig, default_cache_key_builder
@@ -25,9 +25,16 @@ _HTML_MEDIA_RANGE_SPECIFICITY: dict[str, int] = {"text/html": 2, "text/*": 1, "*
 
 
 class _PreloadHTMLResponse(Response[bytes]):
-    """HTML response that optionally emits ASGI 103 Early Hints before 200 OK."""
+    """HTML response that optionally emits ASGI 103 Early Hints before 200 OK.
+
+    Marks ``is_cacheable`` as ``False`` because ``to_asgi_response`` returns
+    ``EarlyHintsASGIResponse`` rather than ``ASGIResponse`` when ``early_hints``
+    is enabled. ``spa_handler_prod`` returns a standard ``Response`` when early
+    hints are disabled so ``SPAConfig.cache_duration`` remains cacheable.
+    """
 
     __slots__ = ("_early_hints", "_preload_headers")
+    is_cacheable: ClassVar[bool] = False
 
     def __init__(self, content: bytes, *, preload_headers: list[str], early_hints: bool, **kwargs: Any) -> None:
         super().__init__(content=content, **kwargs)
@@ -36,11 +43,7 @@ class _PreloadHTMLResponse(Response[bytes]):
 
     def to_asgi_response(self, app: Any = None, request: Any = None, **kwargs: Any) -> "ASGIResponse":
         resolved_request = resolve_to_asgi_request(app, request)
-        asgi_response = to_asgi_response(
-            super().to_asgi_response,  # pyright: ignore[reportUnknownMemberType]
-            resolved_request,
-            **kwargs,
-        )
+        asgi_response = to_asgi_response(super().to_asgi_response, resolved_request, **kwargs)
         if self._early_hints and self._preload_headers:
             return cast("ASGIResponse", EarlyHintsASGIResponse(asgi_response, self._preload_headers))
         return asgi_response
@@ -67,7 +70,7 @@ def get_route_opt(request: "Request[Any, Any, Any]") -> "dict[str, Any] | None":
     Returns:
         The route handler ``opt`` mapping, or None if unavailable.
     """
-    route_handler = request.scope.get("route_handler")  # pyright: ignore[reportUnknownMemberType]
+    route_handler = request.scope.get("route_handler")
     with suppress(AttributeError):
         opt_any = cast("Any", route_handler).opt
         return cast("dict[str, Any] | None", opt_any)
@@ -180,9 +183,7 @@ def spa_cache_key_builder(request: "Request[Any, Any, Any]") -> str:
     """
     cache_config = getattr(request.app, "response_cache_config", None)
     key_builder: "Callable[[Request[Any, Any, Any]], str]" = (
-        cast("Callable[[Request[Any, Any, Any]], str]", cache_config.key_builder)  # pyright: ignore[reportUnknownMemberType]
-        if isinstance(cache_config, ResponseCacheConfig)
-        else default_cache_key_builder
+        cache_config.key_builder if isinstance(cache_config, ResponseCacheConfig) else default_cache_key_builder
     )
     return f"{key_builder(request)}:html={int(request_accepts_html(request))}"
 

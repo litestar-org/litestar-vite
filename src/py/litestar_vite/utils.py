@@ -7,7 +7,6 @@ __all__ = (
     "get_static_resource_path",
     "read_bridge_config",
     "read_hotfile_url",
-    "read_text_file",
 )
 
 import os
@@ -45,19 +44,6 @@ def get_static_resource_path(filename: str) -> Path:
         Path to the bundled resource.
     """
     return get_package_path("static", filename)
-
-
-def read_text_file(path: Path, *, encoding: str = "utf-8") -> str:
-    """Read a text file with consistent encoding.
-
-    Args:
-        path: File path to read.
-        encoding: Text encoding.
-
-    Returns:
-        File contents.
-    """
-    return path.read_text(encoding=encoding)
 
 
 def find_workspace_search_dirs(root_dir: Path) -> tuple[Path, ...]:

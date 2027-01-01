@@ -1,7 +1,5 @@
 """Post-build pipeline for documentation artifacts and legacy redirects."""
 
-from __future__ import annotations
-
 import importlib
 import inspect
 import posixpath

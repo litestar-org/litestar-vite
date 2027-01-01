@@ -1,11 +1,11 @@
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Literal
 from unittest.mock import patch
 
 import pytest
 
 from litestar_vite.config import InertiaConfig, PathConfig, RuntimeConfig, TauriConfig, TypeGenConfig, ViteConfig
-from litestar_vite.doctor import ParsedViteConfig, ViteDoctor, _extract_braced_block, _format_ts_literal, _rel_to_root
+from litestar_vite.doctor import ParsedViteConfig, ViteDoctor
 
 if TYPE_CHECKING:
     pass
@@ -392,20 +392,20 @@ def test_doctor_can_write_bridge_file(tmp_path: Path) -> None:
 
 
 def test_doctor_helpers_format_and_extract(tmp_path: Path) -> None:
-    assert _format_ts_literal(True) == "true"
-    assert _format_ts_literal(10) == "10"
-    assert _format_ts_literal("hello") == "'hello'"
+    assert ViteDoctor._format_ts_literal(True) == "true"
+    assert ViteDoctor._format_ts_literal(10) == "10"
+    assert ViteDoctor._format_ts_literal("hello") == "'hello'"
 
     source = "export default defineConfig({ plugins: [litestar({ assetUrl: '/static/' })] })"
     open_idx = source.find("{", source.find("litestar"))
-    extracted = _extract_braced_block(source, open_idx)
+    extracted = ViteDoctor._extract_braced_block(source, open_idx)
     assert extracted is not None
     block, _, _ = extracted
     assert "assetUrl" in block
 
     root = tmp_path
     path = tmp_path / "src" / "main.ts"
-    assert _rel_to_root(path, root).endswith("src/main.ts")
+    assert ViteDoctor._rel_to_root(path, root).endswith("src/main.ts")
 
 
 def test_doctor_apply_vite_key_fix(tmp_path: Path) -> None:
@@ -675,24 +675,3 @@ def test_doctor_ignores_unrelated_parent_node_modules_without_workspace_boundary
     assert "Node Modules Missing" in checks
     assert "Plugin Dist Missing" in checks
     assert "TypeGen Package Dependency" in checks
-
-
-@pytest.mark.parametrize("runtime_kwargs", [{"detect_nodeenv": True}, {"provisioning_mode": "nodeenv"}])
-def test_doctor_warns_on_deprecated_nodeenv(tmp_path: Path, runtime_kwargs: dict[str, Any]) -> None:
-    with pytest.warns(DeprecationWarning, match="nodeenv"):
-        config = ViteConfig(mode="spa", paths=PathConfig(root=tmp_path), runtime=RuntimeConfig(**runtime_kwargs))
-    doctor = ViteDoctor(config=config)
-    doctor._check_deprecated_nodeenv()
-
-    issues = [i for i in doctor.issues if i.check == "Deprecated nodeenv Provisioning"]
-    assert len(issues) == 1
-    assert issues[0].severity == "warning"
-    assert "litestar-vite[node]" in (issues[0].fix_hint or "")
-
-
-def test_doctor_skips_nodeenv_warning_for_wheel_provisioning(tmp_path: Path) -> None:
-    config = ViteConfig(mode="spa", paths=PathConfig(root=tmp_path), runtime=RuntimeConfig(provisioning_mode="wheel"))
-    doctor = ViteDoctor(config=config)
-    doctor._check_deprecated_nodeenv()
-
-    assert [i for i in doctor.issues if i.check == "Deprecated nodeenv Provisioning"] == []

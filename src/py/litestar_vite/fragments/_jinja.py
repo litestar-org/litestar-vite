@@ -2,7 +2,7 @@
 
 import functools
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import anyio
 import markupsafe
@@ -54,12 +54,11 @@ def vite_fragment(
     if vite_plugin is None:
         return markupsafe.Markup("")
     combined_props = {**(props or {}), **kwargs}
-    if hasattr(vite_plugin, "render_fragment_sync"):
-        rendered = vite_plugin.render_fragment_sync(component, props=combined_props, mode=mode)
-    elif hasattr(vite_plugin, "fragment_engine"):
-        rendered = vite_plugin.fragment_engine.render_fragment_sync(component, props=combined_props, mode=mode)
-    else:
-        rendered = ""
+    render_sync: Any = getattr(vite_plugin, "render_fragment_sync", None)
+    if not callable(render_sync):
+        engine_obj: Any = getattr(vite_plugin, "fragment_engine", None)
+        render_sync = getattr(engine_obj, "render_fragment_sync", None) if engine_obj is not None else None
+    rendered = render_sync(component, props=combined_props, mode=mode) if callable(render_sync) else ""
     return markupsafe.Markup(rendered)
 
 
@@ -89,9 +88,7 @@ class _AsyncFragmentTemplate(Template):
     __slots__ = ()
 
     def to_asgi_response(self, *args: Any, **kwargs: Any) -> ASGIResponse:
-        return _DeferredTemplateResponse(
-            functools.partial(super().to_asgi_response, *args, **kwargs)  # pyright: ignore[reportUnknownMemberType]
-        )
+        return _DeferredTemplateResponse(functools.partial(super().to_asgi_response, *args, **kwargs))
 
 
 def _wrap_template_converter(handler: HTTPRouteHandler) -> None:
@@ -127,7 +124,7 @@ def _wrap_template_converter(handler: HTTPRouteHandler) -> None:
         response = await original(data=data, **kwargs)
         if isinstance(response, _DeferredTemplateResponse):
             return await response.render_async()
-        return response
+        return cast("ASGIApp", response)
 
     convert._vite_fragment_template_wrapped = True  # type: ignore[attr-defined]
     set_response_type_handler(handler, convert)

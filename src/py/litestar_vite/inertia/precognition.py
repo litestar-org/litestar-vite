@@ -93,10 +93,11 @@ def normalize_validation_errors(exc: ValidationException, validate_only: "set[st
     normalized_only = {_normalize_validation_key(field) for field in validate_only} if validate_only else None
 
     raw_errors: "list[Any] | None" = None
+    detail: Any = exc.detail
     if isinstance(exc.extra, list) and exc.extra:
         raw_errors = exc.extra
-    elif isinstance(exc.detail, list):  # pyright: ignore[reportUnnecessaryIsInstance]
-        raw_errors = exc.detail
+    elif isinstance(detail, list):
+        raw_errors = detail
 
     if raw_errors is not None:
         for error in raw_errors:
@@ -121,8 +122,8 @@ def normalize_validation_errors(exc: ValidationException, validate_only: "set[st
                 if field_name not in errors:
                     errors[field_name] = []
                 errors[field_name].append(message)
-    elif isinstance(exc.detail, str) and exc.detail:  # pyright: ignore[reportUnnecessaryIsInstance]
-        errors["_root"] = [exc.detail]
+    elif isinstance(detail, str) and detail:
+        errors["_root"] = [detail]
 
     return {"message": "The given data was invalid.", "errors": errors}
 
@@ -214,6 +215,7 @@ def precognition(fn: "Callable[..., Any]") -> "Callable[..., Any]":
         from litestar import Request, post
         from litestar.params import JSONBody
         from litestar_vite.inertia import precognition, InertiaRedirect
+
 
         @post("/users")
         @precognition

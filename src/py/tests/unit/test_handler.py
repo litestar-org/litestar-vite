@@ -3,7 +3,7 @@
 import json
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
@@ -187,13 +187,13 @@ async def test_spa_handler_initialization(spa_config: ViteConfig) -> None:
 
     assert handler._config == spa_config
     assert handler._cached_html is None
-    assert not handler._initialized
+    assert not handler.is_initialized
 
     await handler.initialize_async()
 
-    assert handler._initialized
-    assert handler._cached_html is not None
-    assert "Test SPA" in handler._cached_html
+    assert cast("Any", handler).is_initialized
+    assert cast("Any", handler)._cached_html is not None
+    assert "Test SPA" in cast("Any", handler)._cached_html
 
 
 async def test_spa_handler_production_mode(spa_config: ViteConfig) -> None:
@@ -285,7 +285,7 @@ async def test_spa_handler_dev_mode_proxy(spa_config_dev: ViteConfig, mocker: "M
         html = await handler.get_html(mock_request)
 
         assert "Dev Server HTML" in html
-        fetch_mock.assert_called_once_with(f"{expected_url}/")
+        fetch_mock.assert_called_once_with(f"{expected_url}/", http_backend="httpx")
 
 
 async def test_hybrid_dev_mode_uses_local_index_and_injects_vite(hybrid_config_dev: ViteConfig) -> None:
@@ -513,7 +513,7 @@ async def test_spa_handler_page_data_bypasses_cache(spa_config_for_caching: Vite
     assert handler._cached_transformed_html is not None
 
     # Call with page_data should get fresh transformation
-    page_data = {"component": "About", "props": {}}
+    page_data: dict[str, Any] = {"component": "About", "props": {}}
     html_with_data = await handler.get_html(mock_request, page_data=page_data)
 
     # Should have page data
@@ -1418,7 +1418,7 @@ async def test_spa_handler_serves_non_root_spa_path(temp_resource_dir: Path, mon
     route = handler.create_route_handler()
 
     @get("/books/{book_id:int}")
-    async def get_book(book_id: FromPath[int]) -> dict:
+    async def get_book(book_id: FromPath[int]) -> dict[str, int]:
         return {"book_id": book_id}
 
     app = Litestar(route_handlers=[get_book, route])

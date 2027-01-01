@@ -12,9 +12,9 @@ Framework-idiomatic reactive stream bindings (`litestar-vite-plugin/react`, `/vu
 | `./react` | `litestar-vite-plugin/react` | `src/js/src/react/index.ts` | `EventStreamState`, `ReactEventStreamOptions`, `ReactQueueEventStreamOptions`, `AdapterOptions`, `StreamFactory`, `useEventStream`, +1 more |
 | `./vue` | `litestar-vite-plugin/vue` | `src/js/src/vue/index.ts` | `VueEventStreamState`, `VueEventStreamOptions`, `VueQueueEventStreamOptions`, `AdapterOptions`, `StreamFactory`, `useEventStream`, +1 more |
 | `./svelte` | `litestar-vite-plugin/svelte` | `src/js/src/svelte/index.ts` | `EventStreamStoreState`, `SvelteEventStreamOptions`, `SvelteQueueEventStreamOptions`, `AdapterOptions`, `StreamFactory`, `createEventStreamStore`, +1 more |
-| `./astro` | `litestar-vite-plugin/astro` | `src/js/src/astro.ts` | `AstroConfigPartial`, `AddressInfo`, `AstroIntegration`, `AstroIntegrationLogger`, `AstroTypesConfig`, `LitestarAstroConfig`, +1 more |
-| `./sveltekit` | `litestar-vite-plugin/sveltekit` | `src/js/src/sveltekit.ts` | `SvelteKitTypesConfig`, `LitestarSvelteKitConfig`, `litestarSvelteKit` |
-| `./nuxt` | `litestar-vite-plugin/nuxt` | `src/js/src/nuxt.ts` | `NuxtModuleFunction`, `ListenInfo`, `NuxtContext`, `NuxtTypesConfig`, `LitestarNuxtConfig`, `litestarModule` |
+| `./astro` | `litestar-vite-plugin/astro` | `src/js/src/astro.ts` | `AstroConfigPartial`, `AddressInfo`, `AstroIntegration`, `AstroIntegrationLogger`, `LitestarAstroConfig`, `litestarAstro` |
+| `./sveltekit` | `litestar-vite-plugin/sveltekit` | `src/js/src/sveltekit.ts` | `LitestarSvelteKitConfig`, `litestarSvelteKit` |
+| `./nuxt` | `litestar-vite-plugin/nuxt` | `src/js/src/nuxt.ts` | `NuxtModuleFunction`, `ListenInfo`, `NuxtContext`, `LitestarNuxtConfig`, `litestarModule` |
 
 ## `litestar-vite-plugin/react`
 
@@ -235,7 +235,6 @@ Astro 5 integration for Litestar-Vite.
 | `AddressInfo` | `interface` | AddressInfo from Node.js net module. |
 | `AstroIntegration` | `interface` | Exported `interface` from `src/js/src/astro.ts`. |
 | `AstroIntegrationLogger` | `interface` | Astro integration logger interface. |
-| `AstroTypesConfig` | `type` | Configuration for TypeScript type generation. Same fields as [`TypesConfig`](index.md#typesconfig). |
 | `LitestarAstroConfig` | `type` | Configuration options for the Litestar integration. |
 | `litestarAstro` | `default function` | Litestar integration for Astro. |
 
@@ -291,14 +290,6 @@ Astro integration logger interface.
 | `warn` | `(message: string) => void` | — | — |
 | `error` | `(message: string) => void` | — | — |
 
-#### `AstroTypesConfig`
-
-```ts
-export type AstroTypesConfig = TypesConfigShape
-```
-
-Configuration for TypeScript type generation. Same fields as [`TypesConfig`](index.md#typesconfig).
-
 #### `LitestarAstroConfig`
 
 ```ts
@@ -331,17 +322,8 @@ SvelteKit integration for Litestar-Vite.
 
 | Export | Kind | Description |
 | :--- | :--- | :--- |
-| `SvelteKitTypesConfig` | `type` | Configuration for TypeScript type generation. Same fields as [`TypesConfig`](index.md#typesconfig). |
 | `LitestarSvelteKitConfig` | `type` | Configuration options for the Litestar integration. |
 | `litestarSvelteKit` | `function` | Litestar integration plugin for SvelteKit. |
-
-#### `SvelteKitTypesConfig`
-
-```ts
-export type SvelteKitTypesConfig = TypesConfigShape
-```
-
-Configuration for TypeScript type generation. Same fields as [`TypesConfig`](index.md#typesconfig).
 
 #### `LitestarSvelteKitConfig`
 
@@ -378,7 +360,6 @@ Nuxt 4 module for Litestar-Vite.
 | `NuxtModuleFunction` | `interface` | Nuxt module definition for Litestar integration. |
 | `ListenInfo` | `interface` | Exported `interface` from `src/js/src/nuxt.ts`. |
 | `NuxtContext` | `interface` | Exported `interface` from `src/js/src/nuxt.ts`. |
-| `NuxtTypesConfig` | `type` | Configuration for TypeScript type generation. Same fields as [`TypesConfig`](index.md#typesconfig). |
 | `LitestarNuxtConfig` | `type` | Configuration options for the Litestar integration. |
 | `litestarModule` | `const` | Exported `const` from `src/js/src/nuxt.ts`. |
 
@@ -418,14 +399,6 @@ export interface NuxtContext
 | :--- | :--- | :--- | :--- |
 | `options` | `object` | — | — |
 | `hook?` | <code>(name: string, fn: (...args: unknown[]) =&gt; void &#124; Promise&lt;void&gt;) =&gt; void</code> | — | — |
-
-#### `NuxtTypesConfig`
-
-```ts
-export type NuxtTypesConfig = TypesConfigShape
-```
-
-Configuration for TypeScript type generation. Same fields as [`TypesConfig`](index.md#typesconfig).
 
 #### `LitestarNuxtConfig`
 

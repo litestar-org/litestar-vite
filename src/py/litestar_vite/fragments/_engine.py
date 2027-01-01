@@ -54,13 +54,17 @@ class FragmentEngine:
         if self._transport is None:
             from litestar_vite.ipc import TCPStreamIPCTransport, resolve_ssr_transport
 
-            if getattr(self._config, "is_dev_mode", False):
-                host = getattr(self._config, "host", "127.0.0.1")
-                port = getattr(self._config, "port", 5173)
+            if self._config.is_dev_mode:
+                host = self._config.host
+                port = self._config.port
                 if host in {"::", "[::]", "0.0.0.0"} or (host == "localhost" and self._config.protocol == "http"):  # noqa: S104
                     host = "127.0.0.1"
                 self._transport = TCPStreamIPCTransport(
-                    host=host, port=port, path="/__litestar_ssr__", scheme=self._config.protocol
+                    host=host,
+                    port=port,
+                    path="/__litestar_ssr__",
+                    scheme=self._config.protocol,
+                    http_backend=self._config.http_backend,
                 )
             else:
                 self._transport = resolve_ssr_transport(self._config)
@@ -105,7 +109,7 @@ class FragmentEngine:
 
         normalized_key = Path(component.replace("\\", "/")).as_posix().lstrip("/")
         manifest_entry = manifest.get(normalized_key)
-        if manifest_entry is None and hasattr(self._config, "resource_dir"):
+        if manifest_entry is None:
             resource_prefix = Path(str(self._config.resource_dir).replace("\\", "/")).as_posix().strip("/") + "/"
             if not normalized_key.startswith(resource_prefix):
                 manifest_entry = manifest.get(f"{resource_prefix}{normalized_key}")
@@ -181,7 +185,7 @@ class FragmentEngine:
             raise ImproperlyConfiguredException(msg) from exc
 
         resp_dict: dict[str, Any] = cast("dict[str, Any]", response) if isinstance(response, dict) else {}
-        if isinstance(response, dict) and "error" in response:
+        if "error" in resp_dict:
             error_message = str(resp_dict.get("error", "Unknown IPC worker error"))
             msg = f"Failed to render component fragment {component!r}: {error_message}"
             raise ImproperlyConfiguredException(msg)

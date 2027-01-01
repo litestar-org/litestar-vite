@@ -25,9 +25,9 @@ def deep_sort_dict(obj: Any) -> Any:
         The object with all nested dict keys sorted.
     """
     if isinstance(obj, dict):
-        return {k: deep_sort_dict(v) for k, v in sorted(obj.items())}  # pyright: ignore[reportUnknownVariableType,reportUnknownArgumentType]
+        return {k: deep_sort_dict(v) for k, v in sorted(obj.items())}
     if isinstance(obj, list):
-        return [deep_sort_dict(item) for item in obj]  # pyright: ignore[reportUnknownVariableType]
+        return [deep_sort_dict(item) for item in obj]
     return obj
 
 

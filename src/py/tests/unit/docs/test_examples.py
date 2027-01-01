@@ -1,7 +1,5 @@
 """Unit tests for runnable documentation examples and conceptual guides."""
 
-from __future__ import annotations
-
 import importlib.util
 import io
 import sys

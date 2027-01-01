@@ -1,7 +1,5 @@
 """OpenAPI SDK and Ziggy-style typed route metadata export."""
 
-from __future__ import annotations
-
 from pathlib import Path
 
 from litestar import Litestar, get

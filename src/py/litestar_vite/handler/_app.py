@@ -10,17 +10,17 @@ In production, it serves the built index.html with async caching.
 import logging
 import time
 from contextlib import suppress
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn, overload
 
 import anyio
-import httpx2
 from litestar import get
 from litestar.exceptions import ImproperlyConfiguredException, SerializationException
 from litestar.serialization import decode_json, encode_json
 
 from litestar_vite._compat import get_csrf_token
+from litestar_vite._http import create_sync_http_client, http_error_types
 from litestar_vite.config import InertiaConfig
 from litestar_vite.handler._routing import spa_cache_key_builder, spa_handler_dev, spa_handler_prod
 from litestar_vite.html_transform import (
@@ -35,11 +35,14 @@ from litestar_vite.loader import ViteAssetLoader, post_vite_transform_index_sync
 from litestar_vite.utils import get_static_resource_path, read_hotfile_url
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     from litestar.config.csrf import CSRFConfig
     from litestar.connection import Request
     from litestar.handlers.http_handlers import HTTPRouteHandler
-    from litestar.types import Guard  # pyright: ignore[reportUnknownVariableType]
+    from litestar.types import Guard
 
+    from litestar_vite._http import HttpBackend
     from litestar_vite.config import SPAConfig, ViteConfig
 
 logger = logging.getLogger("litestar_vite")
@@ -418,13 +421,13 @@ class AppHandler:
         )
 
     @staticmethod
-    def _fetch_vite_url_sync(target_url: str) -> str:
+    def _fetch_vite_url_sync(target_url: str, *, http_backend: "HttpBackend" = "httpx") -> str:
         """Fetch HTML from Vite, following its development redirects."""
-        client = httpx2.Client(timeout=5.0, trust_env=False)
+        client = create_sync_http_client(http_backend, timeout=5.0, trust_env=False)
         with client:
             response = client.get(target_url, follow_redirects=True)
             response.raise_for_status()
-            return response.text
+            return str(response.text)
 
     async def _transform_html_with_vite(self, html: str, url: str) -> str:
         """Transform HTML using the Vite dev server pipeline.
@@ -436,7 +439,14 @@ class AppHandler:
             msg = "Vite URL not resolved. Ensure initialize_async() was called for dev mode."
             raise ImproperlyConfiguredException(msg)
         endpoint = f"{self._vite_url.rstrip('/')}/__litestar__/transform-index"
-        return await anyio.to_thread.run_sync(post_vite_transform_index_sync, endpoint, {"url": url, "html": html})
+        return await anyio.to_thread.run_sync(
+            partial(
+                post_vite_transform_index_sync,
+                endpoint,
+                {"url": url, "html": html},
+                http_backend=self._config.http_backend,
+            )
+        )
 
     def _transform_html_with_vite_sync(self, html: str, url: str) -> str:
         """Transform HTML using the Vite dev server pipeline (sync).
@@ -451,7 +461,9 @@ class AppHandler:
             msg = "Vite URL not resolved. Ensure initialize_sync() was called for dev mode."
             raise ImproperlyConfiguredException(msg)
         endpoint = f"{self._vite_url.rstrip('/')}/__litestar__/transform-index"
-        return post_vite_transform_index_sync(endpoint, {"url": url, "html": html})
+        return post_vite_transform_index_sync(
+            endpoint, {"url": url, "html": html}, http_backend=self._config.http_backend
+        )
 
     async def _get_dev_html(self, request: "Request[Any, Any, Any]") -> str:
         """Resolve dev HTML for SPA or hybrid modes.
@@ -669,14 +681,20 @@ class AppHandler:
         Raises:
             ImproperlyConfiguredException: If the Vite URL is not resolved.
         """
+        del request
         if self._vite_url is None:
             msg = "Vite URL not resolved. Ensure initialize_sync() or initialize_async() was called."
             raise ImproperlyConfiguredException(msg)
 
         target_url = f"{self._vite_url}/"
+        http_backend = self._config.http_backend
         try:
-            return await anyio.to_thread.run_sync(self._fetch_vite_url_sync, target_url)
-        except (OSError, httpx2.HTTPError):
+            return await anyio.to_thread.run_sync(
+                partial(self._fetch_vite_url_sync, target_url, http_backend=http_backend)
+            )
+        except Exception as exc:
+            if not isinstance(exc, (OSError, *http_error_types(http_backend))):
+                raise
             logger.debug("Vite server not ready at %s, showing startup page", target_url)
             return _get_server_starting_html(target_url)
 
@@ -695,9 +713,12 @@ class AppHandler:
             raise ImproperlyConfiguredException(msg)
 
         target_url = f"{self._vite_url}/"
+        http_backend = self._config.http_backend
         try:
-            return self._fetch_vite_url_sync(target_url)
-        except (OSError, httpx2.HTTPError):
+            return self._fetch_vite_url_sync(target_url, http_backend=http_backend)
+        except Exception as exc:
+            if not isinstance(exc, (OSError, *http_error_types(http_backend))):
+                raise
             logger.debug("Vite server not ready at %s, showing startup page", target_url)
             return _get_server_starting_html(target_url)
 
@@ -721,11 +742,27 @@ class AppHandler:
 
         return f"{self._config.protocol}://{self._config.host}:{self._config.port}"
 
-    def create_route_handler(self) -> "HTTPRouteHandler":
+    @staticmethod
+    def _normalize_route_path(path: str) -> str:
+        """Normalize a route path for collision comparison while preserving root."""
+        return path.rstrip("/") or "/"
+
+    @overload
+    def create_route_handler(self, *, exclude_paths: None = None) -> "HTTPRouteHandler": ...
+
+    @overload
+    def create_route_handler(self, *, exclude_paths: "Collection[str]") -> "HTTPRouteHandler | None": ...
+
+    def create_route_handler(self, *, exclude_paths: "Collection[str] | None" = None) -> "HTTPRouteHandler | None":
         """Create a Litestar route handler for the SPA.
 
+        Args:
+            exclude_paths: Route paths already registered by the application that
+                should be omitted from the SPA handler's path list.
+
         Returns:
-            A Litestar route handler suitable for registering on an application.
+            A Litestar route handler suitable for registering on an application,
+            or ``None`` if every candidate SPA path was excluded.
         """
         is_dev = self._config.is_dev_mode and self._config.hot_reload
 
@@ -734,7 +771,7 @@ class AppHandler:
             opt["exclude_from_auth"] = True
         opt["_vite_spa_handler"] = self
 
-        guards: "list[Guard] | None" = list(self._config.guards) if self._config.guards else None  # pyright: ignore[reportUnknownVariableType,reportUnknownMemberType,reportUnknownArgumentType]
+        guards: "list[Guard] | None" = list(self._config.guards) if self._config.guards else None
 
         asset_url = self._config.asset_url
         spa_path = self._config.spa_path
@@ -748,6 +785,12 @@ class AppHandler:
                 paths.extend(["/", "/{path:path}"])
         else:
             paths = ["/", "/{path:path}"]
+
+        if exclude_paths:
+            excluded = {self._normalize_route_path(path) for path in exclude_paths}
+            paths = [path for path in paths if self._normalize_route_path(path) not in excluded]
+            if not paths:
+                return None
 
         needs_exclusion = asset_url and asset_url != "/" and (effective_spa_path == "/" or include_root)
         asset_prefix = asset_url.rstrip("/") if needs_exclusion else None

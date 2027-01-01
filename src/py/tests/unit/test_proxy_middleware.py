@@ -1,10 +1,10 @@
 import json
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
-from litestar.types import HTTPRequestEvent, Receive, Scope, Send
+from litestar.types import HTTPRequestEvent, HTTPScope, Receive, Scope, Send
 
 from litestar_vite.plugin import ViteProxyMiddleware
 from litestar_vite.utils import read_bridge_config
@@ -36,19 +36,22 @@ async def test_proxy_http_short_circuits_non_vite_paths(hotfile: Path) -> None:
 
     async def downstream(scope: Scope, receive: Receive, send: Send) -> None:
         await send({"type": "http.response.start", "status": 200, "headers": []})
-        await send({"type": "http.response.body", "body": b"ok"})  # type: ignore[arg-type]
+        await send({"type": "http.response.body", "body": b"ok", "more_body": False})
 
     middleware = ViteProxyMiddleware(hotfile_path=hotfile)
     app = middleware(downstream)
 
-    scope = {
-        "type": "http",
-        "method": "GET",
-        "path": "/not-a-vite-path",
-        "raw_path": b"/not-a-vite-path",
-        "query_string": b"",
-        "headers": [],
-    }
+    scope: HTTPScope = cast(
+        "HTTPScope",
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/not-a-vite-path",
+            "raw_path": b"/not-a-vite-path",
+            "query_string": b"",
+            "headers": [],
+        },
+    )
 
     async def receive() -> HTTPRequestEvent:
         return {"type": "http.request", "body": b"", "more_body": False}
@@ -151,14 +154,17 @@ async def test_proxy_response_includes_more_body_field(hotfile: Path) -> None:
     no_hotfile = Path("/nonexistent/hot")
     middleware_no_server = ViteProxyMiddleware(hotfile_path=no_hotfile)(downstream)
 
-    scope = {
-        "type": "http",
-        "method": "GET",
-        "path": "/@vite/client",
-        "raw_path": b"/@vite/client",
-        "query_string": b"",
-        "headers": [],
-    }
+    scope: HTTPScope = cast(
+        "HTTPScope",
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/@vite/client",
+            "raw_path": b"/@vite/client",
+            "query_string": b"",
+            "headers": [],
+        },
+    )
 
     async def receive() -> HTTPRequestEvent:
         return {"type": "http.request", "body": b"", "more_body": False}
@@ -343,13 +349,12 @@ def test_proxy_target_cache_invariant(tmp_path: Path, monkeypatch: pytest.Monkey
     hotfile = tmp_path / "hot"
     hotfile.write_text("http://bridge")
 
-    call_count = 0
+    call_count = [0]
     fake_time = [1000.0]
     real_read = proxy_module.read_hotfile_url
 
     def counting_read(hotfile_path: Path) -> str:
-        nonlocal call_count
-        call_count += 1
+        call_count[0] += 1
         return real_read(hotfile_path)
 
     monkeypatch.setattr(proxy_module, "read_hotfile_url", counting_read)
@@ -361,7 +366,7 @@ def test_proxy_target_cache_invariant(tmp_path: Path, monkeypatch: pytest.Monkey
     middleware._get_target_base_url()
     middleware._get_target_base_url()
 
-    assert call_count == 1
+    assert call_count[0] == 1
 
     hotfile.write_text("http://changed:1234")
     current_mtime = hotfile.stat().st_mtime_ns
@@ -369,7 +374,7 @@ def test_proxy_target_cache_invariant(tmp_path: Path, monkeypatch: pytest.Monkey
     fake_time[0] += 1.0
 
     assert middleware._get_target_base_url() == "http://changed:1234"
-    assert call_count == 2
+    assert call_count[0] == 2
     read_bridge_config.cache_clear()
 
 

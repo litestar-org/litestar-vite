@@ -1,16 +1,18 @@
 """Development SSR HTTP transport framing and lifecycle regressions."""
 
 import gzip
+import importlib
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any, cast
 
 import anyio
-import httpx2
 import pytest
 from anyio.abc import ByteStream, SocketAttribute
 
+from litestar_vite._http import HttpBackend
 from litestar_vite.ipc import IPCError, IPCTimeoutError, TCPStreamIPCTransport
 from litestar_vite.utils import read_bridge_config
 
@@ -53,9 +55,10 @@ async def rpc_server(parts: list[tuple[float, bytes]]) -> AsyncIterator[tuple[in
             tasks.cancel_scope.cancel()
 
 
+@pytest.mark.parametrize("http_backend", ["httpx", "httpx2"])
 @pytest.mark.parametrize("chunked", [False, True])
 async def test_tcp_ipc_handles_early_hints_compression_and_keepalive(
-    chunked: bool, monkeypatch: pytest.MonkeyPatch
+    http_backend: str, chunked: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:1")
     monkeypatch.setenv("ALL_PROXY", "http://127.0.0.1:1")
@@ -70,7 +73,7 @@ async def test_tcp_ipc_handles_early_hints_compression_and_keepalive(
         b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\n" + framing + b"\r\n" + body
     )
     async with rpc_server([(0.0, wire)]) as (port, connections):
-        transport = TCPStreamIPCTransport(port=port)
+        transport = TCPStreamIPCTransport(port=port, http_backend=cast("HttpBackend", http_backend))
         try:
             for _ in range(2):
                 result = await transport.send_request({"method": "render"}, timeout=1)
@@ -121,16 +124,20 @@ async def test_tcp_ipc_preserves_worker_error_envelope_and_rejects_http_errors(s
             await transport.close()
 
 
-async def test_tcp_ipc_uses_https_and_closes_client(monkeypatch: pytest.MonkeyPatch) -> None:
-    requests: list[httpx2.Request] = []
+@pytest.mark.parametrize("http_backend", ["httpx", "httpx2"])
+async def test_tcp_ipc_uses_https_and_closes_client(http_backend: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    http_mod = importlib.import_module(http_backend)
+    requests: list[Any] = []
 
-    def handle(request: httpx2.Request) -> httpx2.Response:
+    def handle(request: Any) -> Any:
         requests.append(request)
-        return httpx2.Response(200, json={"result": {}})
+        return http_mod.Response(200, json={"result": {}})
 
-    client = httpx2.AsyncClient(transport=httpx2.MockTransport(handle))
-    monkeypatch.setattr(httpx2, "AsyncClient", lambda **_kwargs: client)
-    transport = TCPStreamIPCTransport(host="::1", port=5173, scheme="https", path="rpc")
+    client = http_mod.AsyncClient(transport=http_mod.MockTransport(handle))
+    monkeypatch.setattr(http_mod, "AsyncClient", lambda **_kwargs: client)
+    transport = TCPStreamIPCTransport(
+        host="::1", port=5173, scheme="https", path="rpc", http_backend=cast("HttpBackend", http_backend)
+    )
     try:
         await transport.send_request({"method": "render"})
     finally:
@@ -140,6 +147,13 @@ async def test_tcp_ipc_uses_https_and_closes_client(monkeypatch: pytest.MonkeyPa
     assert client.is_closed
 
 
+def test_tcp_ipc_defaults_to_httpx_backend() -> None:
+    transport = TCPStreamIPCTransport()
+    assert transport._http_backend == "httpx"
+    assert transport._url == "http://127.0.0.1:5173/__litestar_ssr__"
+
+
+@pytest.mark.parametrize("http_backend", ["httpx", "httpx2"])
 @pytest.mark.parametrize(
     ("explicit_token", "bridge_token", "expected_header"),
     [
@@ -152,6 +166,7 @@ async def test_tcp_ipc_uses_https_and_closes_client(monkeypatch: pytest.MonkeyPa
 async def test_tcp_ipc_proxy_token_header_resolution(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    http_backend: str,
     explicit_token: str | None,
     bridge_token: str | None,
     expected_header: str | None,
@@ -165,16 +180,17 @@ async def test_tcp_ipc_proxy_token_header_resolution(
         monkeypatch.setenv("LITESTAR_VITE_CONFIG_PATH", str(tmp_path / "missing.json"))
     read_bridge_config.cache_clear()
 
-    requests: list[httpx2.Request] = []
+    http_mod = importlib.import_module(http_backend)
+    requests: list[Any] = []
 
-    def handle(request: httpx2.Request) -> httpx2.Response:
+    def handle(request: Any) -> Any:
         requests.append(request)
-        return httpx2.Response(200, json={"result": {"ok": True}})
+        return http_mod.Response(200, json={"result": {"ok": True}})
 
-    client = httpx2.AsyncClient(transport=httpx2.MockTransport(handle))
-    monkeypatch.setattr(httpx2, "AsyncClient", lambda **_kwargs: client)
+    client = http_mod.AsyncClient(transport=http_mod.MockTransport(handle))
+    monkeypatch.setattr(http_mod, "AsyncClient", lambda **_kwargs: client)
 
-    transport = TCPStreamIPCTransport(proxy_token=explicit_token)
+    transport = TCPStreamIPCTransport(proxy_token=explicit_token, http_backend=cast("HttpBackend", http_backend))
     try:
         result = await transport.send_request({"method": "render"})
     finally:

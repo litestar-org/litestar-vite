@@ -18,7 +18,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import click
 import pytest
-from litestar import Controller, Litestar, Request, Router, get, post
+from litestar import Controller, Litestar, Request, Router, WebSocket, get, post, websocket
 from litestar import di as litestar_di
 from litestar.config.app import AppConfig
 from litestar.datastructures import CacheControlHeader
@@ -416,7 +416,7 @@ def test_vite_plugin_get_static_server_config_keeps_litestar_static_router(tmp_p
     app_config = AppConfig()
 
     assert plugin.get_static_server_config().placement is StaticPlacement.NATIVE
-    with patch("litestar_vite.plugin._core.create_static_files_router") as create_router:
+    with patch("litestar_vite.plugin._core.create_static_files_router_compat") as create_router:
         plugin.on_app_init(app_config)
 
     create_router.assert_called_once()
@@ -460,7 +460,7 @@ def test_vite_plugin_static_files_config_ignores_none_overrides() -> None:
     plugin = VitePlugin(static_files_config=static_config)
     app_config = AppConfig()
 
-    with patch("litestar_vite.plugin._core.create_static_files_router") as create_router:
+    with patch("litestar_vite.plugin._core.create_static_files_router_compat") as create_router:
         plugin._configure_static_files(app_config)
 
     kwargs = create_router.call_args.kwargs
@@ -481,15 +481,12 @@ def test_vite_plugin_asset_loader_property_lazy_initialization() -> None:
     """Test asset loader property with lazy initialization."""
     plugin = VitePlugin()
 
-    # Asset loader should be None initially
     assert plugin._asset_loader is None
 
-    # Accessing the property should initialize it
     loader = plugin.asset_loader
     assert loader is not None
-    assert plugin._asset_loader is not None
+    assert cast("Any", plugin)._asset_loader is not None
 
-    # Subsequent access should return the same instance
     loader2 = plugin.asset_loader
     assert loader2 is loader
 
@@ -1140,10 +1137,10 @@ def test_vite_process_restarts_unexpected_exit(mock_killpg: Mock, monkeypatch: p
     process.start(command, cwd)
 
     first.exit(1)
-    _wait_until(lambda: executor.run.call_count == 2 and process.process is restarted)
+    _wait_until(lambda: executor.run.call_count == 2 and cast("Any", process.process) is restarted)
 
     assert executor.run.call_args_list[1].args == (command, cwd)
-    assert process.process is restarted
+    assert cast("Any", process.process) is restarted
 
     process.stop()
     assert mock_killpg.called
@@ -1168,9 +1165,9 @@ def test_vite_process_resets_restart_attempts_after_recovered_crash(
     process.start(command, cwd)
 
     first.exit(1)
-    _wait_until(lambda: executor.run.call_count == 2 and process.process is second)
+    _wait_until(lambda: executor.run.call_count == 2 and cast("Any", process.process) is second)
     second.exit(1)
-    _wait_until(lambda: executor.run.call_count == 3 and process.process is third)
+    _wait_until(lambda: executor.run.call_count == 3 and cast("Any", process.process) is third)
 
     assert process._restart_error is None
 
@@ -1194,7 +1191,7 @@ def test_vite_process_crash_cleanup_escalates_before_restart(
     process.start(["npm", "run", "dev"], "/test/path")
 
     first.exit(1)
-    _wait_until(lambda: executor.run.call_count == 2 and process.process is restarted)
+    _wait_until(lambda: executor.run.call_count == 2 and cast("Any", process.process) is restarted)
 
     first_process_signals = [call.args for call in mock_killpg.call_args_list if call.args[0] == first.pid]
     assert first_process_signals[0] == (first.pid, signal.SIGTERM)
@@ -1286,7 +1283,7 @@ def test_vite_process_start_after_stop_is_tracked_for_cleanup() -> None:
     process.start(["npm", "run", "dev"], "/test/path")
 
     assert process in ViteProcess._instances
-    assert process.process is second
+    assert cast("Any", process.process) is second
 
     process.stop()
 
@@ -1324,7 +1321,7 @@ def test_vite_process_start_success() -> None:
 
     process.start(command, cwd)
 
-    assert process.process == mock_process
+    assert cast("Any", process.process) == mock_process
     executor.run.assert_called_once_with(command, Path(cwd))
 
     process.stop()
@@ -2437,7 +2434,9 @@ def test_static_router_attaches_opt_across_v2_and_v3_router_shapes(tmp_path: Pat
         handler = SimpleNamespace(opt=None)
         router_double = SimpleNamespace(route_handlers=[handler])
 
-    with patch("litestar_vite.plugin._core.create_static_files_router", return_value=router_double) as create_router:
+    with patch(
+        "litestar_vite.plugin._core.create_static_files_router_compat", return_value=router_double
+    ) as create_router:
         plugin._configure_static_files(app_config)
 
     assert "opt" not in create_router.call_args.kwargs
@@ -2541,7 +2540,7 @@ def test_vite_plugin_di_providers_leave_v2_dependencies_untouched(
     list_deps: list[Any] = [sentinel_dep]
     cast("Any", app_config_list).dependencies = list_deps
     plugin.on_app_init(app_config_list)
-    assert app_config_list.dependencies == [sentinel_dep]
+    assert cast("Any", app_config_list.dependencies) == [sentinel_dep]
 
     inert_plugin = VitePlugin(config=ViteConfig(enabled=False))
     inert_config = AppConfig()
@@ -3245,3 +3244,147 @@ def test_infer_bind_detects_tls_from_click_run_params(
     assert os.environ["APP_URL"] == expected_app_url
     assert bridge["appUrl"] == expected_app_url
     assert bridge["litestarPort"] == (8443 if explicit_app_url is not None else 9123)
+
+
+def test_vite_plugin_populate_repl_namespace(tmp_path: Path) -> None:
+    """populate_repl_namespace exposes plugin, config, and asset_loader."""
+    plugin = VitePlugin(
+        config=ViteConfig(
+            mode="template",
+            paths=PathConfig(root=tmp_path),
+            runtime=RuntimeConfig(dev_mode=False, set_static_folders=False, set_environment=False),
+        )
+    )
+    app = Litestar(route_handlers=[], plugins=[plugin])
+
+    namespace = plugin.populate_repl_namespace(app)
+
+    assert set(namespace) == {"vite_plugin", "vite_config", "vite_asset_loader"}
+    assert namespace["vite_plugin"] is plugin
+    assert namespace["vite_config"] is plugin.config
+    assert namespace["vite_asset_loader"] is plugin.asset_loader
+
+
+def test_vite_plugin_root_asset_url_spa_skips_duplicate_static_router(tmp_path: Path) -> None:
+    """Root asset_url='/' in SPA mode avoids mounting a static router that collides with AppHandler."""
+    bundle_dir = tmp_path / "dist"
+    bundle_dir.mkdir()
+    (bundle_dir / "manifest.json").write_text("{}", encoding="utf-8")
+    (bundle_dir / "index.html").write_text("<!doctype html><html><body>spa-root</body></html>", encoding="utf-8")
+
+    plugin = VitePlugin(
+        config=ViteConfig(
+            mode="spa",
+            paths=PathConfig(root=tmp_path, bundle_dir=bundle_dir, asset_url="/"),
+            runtime=RuntimeConfig(dev_mode=False, set_static_folders=True, set_environment=False),
+        )
+    )
+    app = Litestar(route_handlers=[], plugins=[plugin])
+
+    assert plugin.spa_handler is not None
+    assert not any(
+        getattr(handler, "opt", {}).get("_vite_static_handler")
+        for route in app.routes
+        for handler in getattr(route, "route_handlers", ())
+    )
+
+    with TestClient(app=app) as client:
+        assert "spa-root" in client.get("/").text
+        assert "spa-root" in client.get("/nested/page").text
+
+
+@pytest.mark.parametrize(
+    ("method", "expect_spa_root", "expected_root_status", "expected_root_body"),
+    [
+        pytest.param("POST", True, 200, "spa-root", id="post-root-preserves-spa-get-root"),
+        pytest.param("GET", False, 200, "user-get-root", id="get-root-omits-spa-root"),
+    ],
+)
+def test_vite_plugin_spa_root_collision_respects_http_method(
+    tmp_path: Path, method: str, expect_spa_root: bool, expected_root_status: int, expected_root_body: str
+) -> None:
+    """User POST / keeps SPA GET / registered, while user GET / omits SPA / without colliding."""
+    bundle_dir = tmp_path / "dist"
+    bundle_dir.mkdir()
+    (bundle_dir / "manifest.json").write_text("{}", encoding="utf-8")
+    (bundle_dir / "index.html").write_text("<!doctype html><html><body>spa-root</body></html>", encoding="utf-8")
+
+    plugin = VitePlugin(
+        config=ViteConfig(
+            mode="spa",
+            paths=PathConfig(root=tmp_path, bundle_dir=bundle_dir),
+            runtime=RuntimeConfig(dev_mode=False, set_static_folders=False, set_environment=False),
+        )
+    )
+
+    if method == "POST":
+
+        @post("/", sync_to_thread=False)
+        def user_root() -> str:
+            return "user-post-root"
+
+    else:
+
+        @get("/", sync_to_thread=False)
+        def user_root() -> str:
+            return "user-get-root"
+
+    app = Litestar(route_handlers=[user_root], plugins=[plugin])
+
+    spa_paths = {
+        path
+        for route in app.routes
+        for handler in getattr(route, "route_handlers", ())
+        if getattr(handler, "name", None) == "vite_spa"
+        for path in handler.paths
+    }
+    if expect_spa_root:
+        assert "/" in spa_paths
+    else:
+        assert "/" not in spa_paths
+    assert "/{path:path}" in spa_paths
+
+    with TestClient(app=app) as client:
+        root_response = client.get("/")
+        assert root_response.status_code == expected_root_status
+        assert expected_root_body in root_response.text
+        assert "spa-root" in client.get("/nested/page").text
+        if method == "POST":
+            post_response = client.post("/")
+            assert post_response.status_code == 201
+            assert post_response.text == "user-post-root"
+
+
+@pytest.mark.parametrize(
+    ("register_user_root_ws", "expected_ws_paths"),
+    [
+        pytest.param(True, ["/{path:path}"], id="user-ws-root-omits-root"),
+        pytest.param(False, ["/", "/{path:path}"], id="no-user-ws-root-keeps-root"),
+    ],
+)
+def test_configure_ssr_proxy_ws_paths_respect_user_root_websocket(
+    tmp_path: Path, register_user_root_ws: bool, expected_ws_paths: list[str]
+) -> None:
+    """_configure_ssr_proxy omits '/' from SSR WS proxy paths when a user registers WS '/'."""
+
+    @websocket("/")
+    async def user_ws(socket: WebSocket[Any, Any, Any]) -> None:
+        await socket.accept()
+
+    plugin = VitePlugin(
+        config=ViteConfig(
+            mode="framework",
+            paths=PathConfig(root=tmp_path),
+            runtime=RuntimeConfig(
+                dev_mode=True, start_dev_server=False, set_environment=False, set_static_folders=False
+            ),
+        )
+    )
+    app_config = AppConfig(route_handlers=[user_ws] if register_user_root_ws else [])
+
+    with patch("litestar_vite.plugin._core.create_ssr_ws_proxy_handler", wraps=lambda **kw: kw) as mock_ws_proxy:
+        with patch("litestar_vite.plugin._core.create_ssr_http_proxy_handler", return_value=Mock()):
+            with patch("litestar_vite.plugin._core.create_vite_hmr_handler", return_value=Mock()):
+                plugin._configure_ssr_proxy(app_config, tmp_path / "hot")
+
+    assert mock_ws_proxy.call_args.kwargs["paths"] == expected_ws_paths

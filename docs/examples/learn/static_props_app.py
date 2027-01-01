@@ -1,7 +1,5 @@
 """Build-time Static Props injected into the Vite virtual module bridge."""
 
-from __future__ import annotations
-
 from litestar import Litestar
 from msgspec import Struct
 

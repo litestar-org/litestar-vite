@@ -1040,11 +1040,11 @@ def test_extract_inertia_pages_resolves_colliding_model_names_via_reference_ref(
             beta: int
 
     @get("/a", opt={"component": "PageA"}, signature_namespace={"Payload": _ScopeA.Payload}, sync_to_thread=False)
-    def page_a() -> "_ScopeA.Payload":
+    def page_a() -> _ScopeA.Payload:
         return _ScopeA.Payload(alpha="x")
 
     @get("/b", opt={"component": "PageB"}, signature_namespace={"Payload": _ScopeB.Payload}, sync_to_thread=False)
-    def page_b() -> "_ScopeB.Payload":
+    def page_b() -> _ScopeB.Payload:
         return _ScopeB.Payload(beta=1)
 
     app = Litestar([page_a, page_b], signature_namespace={"_ScopeA": _ScopeA, "_ScopeB": _ScopeB})

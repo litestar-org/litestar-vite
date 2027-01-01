@@ -460,24 +460,12 @@ def test_path_for_bridge_outside_root_uses_forward_slashes(tmp_path: Path) -> No
 # ============================================================================
 
 
-def test_resolve_proxy_mode_direct_deprecates_to_vite(
-    monkeypatch: pytest.MonkeyPatch, recwarn: pytest.WarningsRecorder
-) -> None:
-    """VITE_PROXY_MODE='direct' emits DeprecationWarning and coerces to 'vite'."""
+@pytest.mark.parametrize("value", ["direct", "bogus"])
+def test_resolve_proxy_mode_invalid_raises(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    """Removed and unknown VITE_PROXY_MODE values raise ValueError listing the canonical set."""
     from litestar_vite.config._runtime import _cached_resolve_proxy_mode, resolve_proxy_mode
 
-    monkeypatch.setenv("VITE_PROXY_MODE", "direct")
-    _cached_resolve_proxy_mode.cache_clear()
-
-    assert resolve_proxy_mode() == "vite"
-    assert any(issubclass(w.category, DeprecationWarning) for w in recwarn.list)
-
-
-def test_resolve_proxy_mode_invalid_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Unknown VITE_PROXY_MODE values raise ValueError listing the canonical set."""
-    from litestar_vite.config._runtime import _cached_resolve_proxy_mode, resolve_proxy_mode
-
-    monkeypatch.setenv("VITE_PROXY_MODE", "bogus")
+    monkeypatch.setenv("VITE_PROXY_MODE", value)
     _cached_resolve_proxy_mode.cache_clear()
 
     with pytest.raises(ValueError, match="vite, proxy, none"):
@@ -620,3 +608,42 @@ def test_runtime_config_wasm_resource_limits_reject_non_positive(kwargs: dict[st
     """RuntimeConfig raises ValueError when any WASM resource limit is zero or negative."""
     with pytest.raises(ValueError, match=expected_message):
         RuntimeConfig(**kwargs)
+
+
+def test_runtime_config_http_backend_defaults_and_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """RuntimeConfig and ViteConfig expose http_backend defaulting to 'httpx' and honoring VITE_HTTP_BACKEND."""
+    monkeypatch.delenv("VITE_HTTP_BACKEND", raising=False)
+    default_cfg = RuntimeConfig()
+    assert default_cfg.http_backend == "httpx"
+    assert ViteConfig(runtime=default_cfg).http_backend == "httpx"
+
+    monkeypatch.setenv("VITE_HTTP_BACKEND", "httpx2")
+    env_cfg = RuntimeConfig()
+    assert env_cfg.http_backend == "httpx2"
+    assert ViteConfig(runtime=env_cfg).http_backend == "httpx2"
+
+    explicit_cfg = RuntimeConfig(http_backend="httpx")
+    assert explicit_cfg.http_backend == "httpx"
+
+
+@pytest.mark.parametrize("backend", ["aiohttp", "urllib", ""])
+def test_runtime_config_http_backend_invalid_raises(monkeypatch: pytest.MonkeyPatch, backend: str) -> None:
+    """Invalid http_backend values raise ValueError."""
+    monkeypatch.delenv("VITE_HTTP_BACKEND", raising=False)
+    with pytest.raises(ValueError, match="Invalid HTTP backend"):
+        RuntimeConfig(http_backend=backend)  # type: ignore[arg-type]
+
+    monkeypatch.setenv("VITE_HTTP_BACKEND", backend)
+    with pytest.raises(ValueError, match="Invalid HTTP backend"):
+        RuntimeConfig()
+
+
+def test_runtime_config_ignores_removed_vite_executor_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Removed VITE_EXECUTOR env alias is ignored; only LITESTAR_VITE_RUNTIME selects executor."""
+    monkeypatch.delenv("LITESTAR_VITE_RUNTIME", raising=False)
+    monkeypatch.setenv("VITE_EXECUTOR", "bun")
+
+    config = RuntimeConfig()
+
+    assert config.executor == "node"
+    assert config.has_explicit_executor is False

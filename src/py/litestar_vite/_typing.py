@@ -2,7 +2,7 @@
 
 from importlib import import_module
 from importlib.util import find_spec
-from typing import Any
+from typing import Any, cast
 
 __all__ = (
     "ADVANCED_ALCHEMY_INSTALLED",
@@ -64,7 +64,7 @@ def _load_exception_types(module_name: str, names: tuple[str, ...]) -> tuple[typ
 
 
 def _placeholder_exception_type(name: str, base: type[Exception] = Exception) -> type[Exception]:
-    return type(name, (base,), {"__module__": __name__})
+    return cast("type[Exception]", type(name, (base,), {"__module__": __name__}))
 
 
 JINJA_INSTALLED = module_installed("jinja2")

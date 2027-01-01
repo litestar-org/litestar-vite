@@ -1,7 +1,5 @@
 """Unit tests for Python API reference pages and mkdocstrings directives."""
 
-from __future__ import annotations
-
 import importlib
 import re
 from pathlib import Path

@@ -11,27 +11,28 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, cast, runtime_checkabl
 from litestar.exceptions import SerializationException
 from litestar.serialization import decode_json
 
-from litestar_vite.config._constants import FSSPEC_INSTALLED, JINJA_INSTALLED, TRUE_VALUES, empty_dict_factory  # pyright: ignore[reportPrivateUsage]
-from litestar_vite.config._deploy import DeployConfig  # pyright: ignore[reportPrivateUsage]
-from litestar_vite.config._inertia import InertiaConfig, InertiaSSRConfig, InertiaTypeGenConfig  # pyright: ignore[reportPrivateUsage]
-from litestar_vite.config._paths import PathConfig  # pyright: ignore[reportPrivateUsage]
+from litestar_vite._http import HttpBackend
+from litestar_vite.config._constants import FSSPEC_INSTALLED, JINJA_INSTALLED, TRUE_VALUES
+from litestar_vite.config._deploy import DeployConfig
+from litestar_vite.config._inertia import InertiaConfig, InertiaSSRConfig, InertiaTypeGenConfig
+from litestar_vite.config._paths import PathConfig
 from litestar_vite.config._runtime import (
-    _UNSET_DEV_MODE,  # pyright: ignore[reportPrivateUsage]
+    _UNSET_DEV_MODE,
     ExternalDevServer,
     RuntimeConfig,
-    _unset_dev_mode,  # pyright: ignore[reportPrivateUsage]
+    _unset_dev_mode,
     detect_runtime,
 )
-from litestar_vite.config._spa import LoggingConfig, SPAConfig  # pyright: ignore[reportPrivateUsage]
-from litestar_vite.config._tauri import TauriConfig  # pyright: ignore[reportPrivateUsage]
-from litestar_vite.config._types import TypeGenConfig  # pyright: ignore[reportPrivateUsage]
+from litestar_vite.config._spa import LoggingConfig, SPAConfig
+from litestar_vite.config._tauri import TauriConfig
+from litestar_vite.config._types import TypeGenConfig
 
 logger = logging.getLogger("litestar_vite")
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from litestar.types import Guard  # pyright: ignore[reportUnknownVariableType]
+    from litestar.types import Guard
 
     from litestar_vite.executor import JSExecutor
     from litestar_vite.plugin._core import VitePlugin
@@ -60,87 +61,12 @@ _JSONC_TRAILING_COMMA_RE = re.compile(r",(\s*[}\]])")
 _REACT_MARKERS = frozenset({"@vitejs/plugin-react", "@vitejs/plugin-react-swc", "react", "react-dom"})
 
 
-def _strip_jsonc(raw: str) -> str:
-    """Strip line/block comments and trailing commas from a JSONC document."""
-    without_comments = _JSONC_COMMENT_RE.sub(lambda m: m.group(1) or "", raw)
-    return _JSONC_TRAILING_COMMA_RE.sub(r"\1", without_comments)
-
-
-def _mapping_contains_react(mapping: dict[str, Any]) -> bool:
-    """Check whether an import map dictionary references React or the Vite React plugin."""
-    for key, value in mapping.items():
-        if key in _REACT_MARKERS or key.startswith("react/"):
-            return True
-        if isinstance(value, str) and (
-            value.startswith(("npm:react@", "npm:react/", "npm:@vitejs/plugin-react"))
-            or value in {"npm:react", "npm:react-dom"}
-        ):
-            return True
-    return False
-
-
-@lru_cache(maxsize=128)
-def _package_json_has_react_plugin(package_json_path: str, stat_mtime_ns: int, stat_size: int) -> bool:
-    """Cache `@vitejs/plugin-react` detection for a concrete package.json snapshot."""
-    try:
-        payload = decode_json(Path(package_json_path).read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, SerializationException):
-        return False
-
-    deps_any = payload.get("dependencies")
-    dev_deps_any = payload.get("devDependencies")
-
-    if isinstance(deps_any, dict) and "@vitejs/plugin-react" in cast("dict[str, Any]", deps_any):
-        return True
-    return bool(isinstance(dev_deps_any, dict) and "@vitejs/plugin-react" in cast("dict[str, Any]", dev_deps_any))
-
-
-@lru_cache(maxsize=128)
-def _deno_config_has_react(deno_config_path: str, stat_mtime_ns: int, stat_size: int) -> bool:
-    """Cache React detection for a concrete deno.json or deno.jsonc snapshot."""
-    del stat_mtime_ns, stat_size
-    try:
-        raw = Path(deno_config_path).read_text(encoding="utf-8")
-        payload = decode_json(_strip_jsonc(raw))
-    except (OSError, UnicodeDecodeError, SerializationException):
-        return False
-
-    if not isinstance(payload, dict):
-        return False
-
-    typed_payload = cast("dict[str, Any]", payload)
-    imports_any = typed_payload.get("imports")
-    if isinstance(imports_any, dict) and _mapping_contains_react(cast("dict[str, Any]", imports_any)):
-        return True
-
-    scopes_any = typed_payload.get("scopes")
-    if isinstance(scopes_any, dict):
-        for scope_map in cast("dict[str, Any]", scopes_any).values():
-            if isinstance(scope_map, dict) and _mapping_contains_react(cast("dict[str, Any]", scope_map)):
-                return True
-
-    return False
-
-
 @runtime_checkable
 class PaginationContainer(Protocol):
     """Protocol for pagination containers (`OffsetPagination`, `ClassicPagination`) unwrapped for Inertia scroll."""
 
     items: "Sequence[Any]"
     """Paginated sequence of item records extracted for the response."""
-
-
-def _to_root_path(root_dir: Path, path: Path) -> Path:
-    """Resolve a path relative to the configured root directory.
-
-    Args:
-        root_dir: Application root directory.
-        path: Path to resolve.
-
-    Returns:
-        Absolute path rooted at ``root_dir`` when ``path`` is relative, otherwise ``path`` unchanged.
-    """
-    return path if path.is_absolute() else (root_dir / path)
 
 
 @dataclass
@@ -169,9 +95,9 @@ class ViteConfig:
     """CDN deployment configuration (`True` for default `DeployConfig()`, `False` to disable)."""
     enabled: "bool | None" = None
     """Whether `VitePlugin` actively wires serving routes and lifespans (`None` auto-detects and skips non-serving CLI runs)."""
-    static_props: "dict[str, Any]" = field(default_factory=empty_dict_factory)
+    static_props: "dict[str, Any]" = field(default_factory=dict)
     """Public build-time dictionary written to `.litestar.json` and exposed via `virtual:litestar-static-props`."""
-    guards: "Sequence[Guard] | None" = None  # pyright: ignore[reportUnknownVariableType]
+    guards: "Sequence[Guard] | None" = None
     """Litestar route guards applied to the `AppHandler` catch-all SPA route."""
     exclude_static_from_auth: bool = True
     """Set `opt={'exclude_from_auth': True}` on static asset routes so auth middleware skips static files."""
@@ -250,7 +176,7 @@ class ViteConfig:
                 package_json_stat = package_json.stat()
             except OSError:
                 package_json_stat = None
-            if package_json_stat is not None and _package_json_has_react_plugin(
+            if package_json_stat is not None and self._package_json_has_react_plugin(
                 str(package_json), package_json_stat.st_mtime_ns, package_json_stat.st_size
             ):
                 self.runtime.is_react = True
@@ -264,7 +190,7 @@ class ViteConfig:
                 deno_stat = deno_config.stat()
             except OSError:
                 continue
-            if _deno_config_has_react(str(deno_config), deno_stat.st_mtime_ns, deno_stat.st_size):
+            if self._deno_config_has_react(str(deno_config), deno_stat.st_mtime_ns, deno_stat.st_size):
                 self.runtime.is_react = True
                 return
 
@@ -440,8 +366,6 @@ class ViteConfig:
             types: Type generation configuration to mutate.
 
         """
-        root_dir = self.root_dir
-
         default_rel = Path("src/generated")
         default_openapi = default_rel / "openapi.json"
         default_routes = default_rel / "routes.json"
@@ -465,26 +389,26 @@ class ViteConfig:
         ):
             types.routes_ts_path = types.output / "routes.ts"
 
-        types.output = _to_root_path(root_dir, types.output)
+        types.output = self._resolve_to_root(types.output)
         types.openapi_path = (
-            _to_root_path(root_dir, types.openapi_path) if types.openapi_path else types.output / "openapi.json"
+            self._resolve_to_root(types.openapi_path) if types.openapi_path else types.output / "openapi.json"
         )
         types.routes_path = (
-            _to_root_path(root_dir, types.routes_path) if types.routes_path else types.output / "routes.json"
+            self._resolve_to_root(types.routes_path) if types.routes_path else types.output / "routes.json"
         )
         types.routes_ts_path = (
-            _to_root_path(root_dir, types.routes_ts_path) if types.routes_ts_path else types.output / "routes.ts"
+            self._resolve_to_root(types.routes_ts_path) if types.routes_ts_path else types.output / "routes.ts"
         )
         types.page_props_path = (
-            _to_root_path(root_dir, types.page_props_path)
+            self._resolve_to_root(types.page_props_path)
             if types.page_props_path
             else types.output / "inertia-pages.json"
         )
         types.asyncapi_path = (
-            _to_root_path(root_dir, types.asyncapi_path) if types.asyncapi_path else types.output / "asyncapi.json"
+            self._resolve_to_root(types.asyncapi_path) if types.asyncapi_path else types.output / "asyncapi.json"
         )
         types.channels_ts_path = (
-            _to_root_path(root_dir, types.channels_ts_path) if types.channels_ts_path else types.output / "channels.ts"
+            self._resolve_to_root(types.channels_ts_path) if types.channels_ts_path else types.output / "channels.ts"
         )
 
     def _ensure_spa_default(self) -> None:
@@ -624,14 +548,7 @@ class ViteConfig:
         Returns:
             An instance of the selected JSExecutor.
         """
-        from litestar_vite.executor import (
-            BunExecutor,
-            DenoExecutor,
-            NodeenvExecutor,
-            NodeExecutor,
-            PnpmExecutor,
-            YarnExecutor,
-        )
+        from litestar_vite.executor import BunExecutor, DenoExecutor, NodeExecutor, PnpmExecutor, YarnExecutor
 
         executor_type = self.runtime.executor or "node"
         silent = self.logging_config.suppress_npm_output
@@ -645,8 +562,6 @@ class ViteConfig:
             return YarnExecutor(silent=silent, provisioning_mode=mode)
         if executor_type == "pnpm":
             return PnpmExecutor(silent=silent, provisioning_mode=mode)
-        if self.runtime.detect_nodeenv:
-            return NodeenvExecutor(self, silent=silent, _warn=False)
         return NodeExecutor(silent=silent, provisioning_mode=mode)
 
     @property
@@ -718,7 +633,6 @@ class ViteConfig:
         Returns:
             The resolved absolute Path.
         """
-
         if path.is_absolute():
             return path
         return self.root_dir / path
@@ -947,18 +861,13 @@ class ViteConfig:
         return self.runtime.set_static_folders
 
     @property
-    def detect_nodeenv(self) -> bool:
-        """Check if deprecated nodeenv detection is enabled.
-
-        Deprecated:
-            Prefer PEP 425 runtime wheel extras (``litestar-vite[node]``,
-            ``litestar-vite[bun]``, or ``litestar-vite[deno]``) with
-            ``RuntimeConfig.provisioning_mode``.
+    def http_backend(self) -> HttpBackend:
+        """Get the configured HTTP client backend for dev proxy and health checks.
 
         Returns:
-            True if nodeenv detection is enabled, otherwise False.
+            The active HTTP backend identifier (``'httpx'`` or ``'httpx2'``).
         """
-        return self.runtime.detect_nodeenv
+        return self.runtime.http_backend
 
     @property
     def proxy_mode(self) -> "Literal['vite', 'proxy'] | None":
@@ -1175,3 +1084,68 @@ class ViteConfig:
         from litestar_vite.plugin._core import VitePlugin
 
         return VitePlugin(config=self)
+
+    @staticmethod
+    def _strip_jsonc(raw: str) -> str:
+        """Strip line/block comments and trailing commas from a JSONC document."""
+        without_comments = _JSONC_COMMENT_RE.sub(lambda m: m.group(1) or "", raw)
+        return _JSONC_TRAILING_COMMA_RE.sub(r"\1", without_comments)
+
+    @staticmethod
+    def _mapping_contains_react(mapping: dict[str, Any]) -> bool:
+        """Check whether an import map dictionary references React or the Vite React plugin."""
+        for key, value in mapping.items():
+            if key in _REACT_MARKERS or key.startswith("react/"):
+                return True
+            if isinstance(value, str) and (
+                value.startswith(("npm:react@", "npm:react/", "npm:@vitejs/plugin-react"))
+                or value in {"npm:react", "npm:react-dom"}
+            ):
+                return True
+        return False
+
+    @staticmethod
+    @lru_cache(maxsize=128)
+    def _package_json_has_react_plugin(package_json_path: str, stat_mtime_ns: int, stat_size: int) -> bool:
+        """Cache `@vitejs/plugin-react` detection for a concrete package.json snapshot."""
+        del stat_mtime_ns, stat_size
+        try:
+            payload = decode_json(Path(package_json_path).read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, SerializationException):
+            return False
+
+        deps_any = payload.get("dependencies")
+        dev_deps_any = payload.get("devDependencies")
+
+        if isinstance(deps_any, dict) and "@vitejs/plugin-react" in cast("dict[str, Any]", deps_any):
+            return True
+        return bool(isinstance(dev_deps_any, dict) and "@vitejs/plugin-react" in cast("dict[str, Any]", dev_deps_any))
+
+    @staticmethod
+    @lru_cache(maxsize=128)
+    def _deno_config_has_react(deno_config_path: str, stat_mtime_ns: int, stat_size: int) -> bool:
+        """Cache React detection for a concrete deno.json or deno.jsonc snapshot."""
+        del stat_mtime_ns, stat_size
+        try:
+            raw = Path(deno_config_path).read_text(encoding="utf-8")
+            payload = decode_json(ViteConfig._strip_jsonc(raw))
+        except (OSError, UnicodeDecodeError, SerializationException):
+            return False
+
+        if not isinstance(payload, dict):
+            return False
+
+        typed_payload = cast("dict[str, Any]", payload)
+        imports_any = typed_payload.get("imports")
+        if isinstance(imports_any, dict) and ViteConfig._mapping_contains_react(cast("dict[str, Any]", imports_any)):
+            return True
+
+        scopes_any = typed_payload.get("scopes")
+        if isinstance(scopes_any, dict):
+            for scope_map in cast("dict[str, Any]", scopes_any).values():
+                if isinstance(scope_map, dict) and ViteConfig._mapping_contains_react(
+                    cast("dict[str, Any]", scope_map)
+                ):
+                    return True
+
+        return False

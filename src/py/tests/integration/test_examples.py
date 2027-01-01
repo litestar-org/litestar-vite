@@ -85,9 +85,12 @@ def load_app_from_example(example_name: str) -> Litestar:
         pytest.fail(f"Failed to load {example_name}/app.py: {e}")
 
     try:
-        return module.app
+        app = module.app
     except AttributeError:
         pytest.fail(f"Example {example_name} has no 'app' attribute")
+    if not isinstance(app, Litestar):
+        pytest.fail(f"Example {example_name} 'app' is not a Litestar instance")
+    return app
 
 
 def get_vite_plugin(app: Litestar) -> VitePlugin | None:
@@ -235,8 +238,7 @@ def test_example_proxy_mode_config(example_name: str, has_spa: bool, has_inertia
 
     config = vite_plugin.config
 
-    # Proxy mode should be one of the valid values or None
-    valid_modes = {"vite", "direct", "proxy", None}
+    valid_modes = {"vite", "proxy", None}
     assert config.proxy_mode in valid_modes, (
         f"{example_name}: proxy_mode should be one of {valid_modes}, got {config.proxy_mode}"
     )

@@ -2,7 +2,7 @@
 
 import hashlib
 import time
-from typing import Any
+from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -12,6 +12,7 @@ from litestar.middleware.session.server_side import ServerSideSessionConfig
 from litestar.stores.memory import MemoryStore
 from litestar.template.config import TemplateConfig
 from litestar.testing import create_test_client
+from litestar.types import HTTPScope
 
 from litestar_vite.config import InertiaConfig
 from litestar_vite.inertia import InertiaHeaders, InertiaPlugin
@@ -20,24 +21,6 @@ from litestar_vite.inertia.helpers import clear_history, error, flash, lazy, scr
 from litestar_vite.inertia.response import InertiaRedirect, InertiaResponse
 from litestar_vite.inertia.state import _REDIRECT_COOKIE_DOMAIN_PREFIX, _REDIRECT_COOKIE_NAME, _encode_redirect_cookie
 from litestar_vite.plugin import VitePlugin
-
-
-def test_materialize_shared_props_to_session_is_deprecated_compatibility_shim(recwarn: pytest.WarningsRecorder) -> None:
-    """The former materializer should persist staged state for one deprecation cycle."""
-    from litestar_vite.inertia.helpers import materialize_shared_props_to_session, share
-    from litestar_vite.inertia.state import peek_transient_state
-
-    request = MagicMock()
-    request.scope = {"session": {}}
-    share(request, "auth", {"user": "Ada"})
-
-    materialize_shared_props_to_session(request)
-
-    assert request.scope["session"]["_shared"] == {"auth": {"user": "Ada"}}
-    assert peek_transient_state(request) is None
-    warning = recwarn.pop(DeprecationWarning)
-    assert "will be removed in v0.30.0" in str(warning.message)
-
 
 # =====================================================
 # scroll_props() Helper Tests
@@ -53,7 +36,7 @@ def test_get_shared_props_includes_csrf_token_from_scope() -> None:
     request = MagicMock()
     request.headers.get.return_value = None
     request.session = {}
-    request.scope = {}
+    request.scope = cast("HTTPScope", {})
     ScopeState.from_scope(request.scope).csrf_token = "scope-csrf-token"
     request.logger = MagicMock()
 
@@ -1056,26 +1039,23 @@ def test_optional_callback_only_called_when_needed() -> None:
     """Test optional() callback only evaluated when prop is requested."""
     from litestar_vite.inertia.helpers import optional
 
-    call_count = 0
+    call_count = [0]
 
     def expensive_query() -> list[int]:
-        nonlocal call_count
-        call_count += 1
+        call_count[0] += 1
         return [1, 2, 3]
 
     prop = optional("data", expensive_query)
 
-    assert call_count == 0  # Not called yet
+    assert call_count[0] == 0
 
-    # Render the prop
     result = prop.render()
     assert result == [1, 2, 3]
-    assert call_count == 1
+    assert call_count[0] == 1
 
-    # Cached on second render
     result2 = prop.render()
     assert result2 == [1, 2, 3]
-    assert call_count == 1
+    assert call_count[0] == 1
 
 
 def test_optional_is_recognized_by_type_guard() -> None:
@@ -1199,7 +1179,7 @@ def test_extract_once_props_mixed() -> None:
     """Test extract_once_props with mixed prop types."""
     from litestar_vite.inertia.helpers import defer, extract_once_props, lazy, once
 
-    props = {
+    props: dict[str, Any] = {
         "user": "Alice",
         "settings": once("settings", {"theme": "dark"}),
         "lazy_data": lazy("lazy_data", "value"),
@@ -1555,7 +1535,9 @@ def test_lazy_render_sequence_special_props_and_mixed_dicts(
     """Sequences preserve plain keys and empty nested dicts while filtering special props."""
     from litestar_vite.inertia.helpers import lazy_render, optional
 
-    payload = {"items": [lazy("item_lazy", "v"), {"id": 1, "meta": {}, "extra": optional("extra", lambda: 2)}]}
+    payload: dict[str, Any] = {
+        "items": [lazy("item_lazy", "v"), {"id": 1, "meta": {}, "extra": optional("extra", lambda: 2)}]
+    }
 
     result = lazy_render(payload, partial_data=partial_data, partial_except=partial_except)
 
@@ -1588,7 +1570,7 @@ def test_lazy_render_nested_mapping_tree_preserves_dot_path_filtering() -> None:
     """Pure mapping trees keep dot-path partial_data inclusion and partial_except ancestor exclusion."""
     from litestar_vite.inertia.helpers import lazy_render, optional
 
-    payload = {
+    payload: dict[str, Any] = {
         "profile": {"name": "Ada", "permissions": optional("permissions", lambda: ["read"])},
         "profile_extra": {"label": "keep"},
     }
@@ -1640,11 +1622,10 @@ async def test_async_props_in_sequences_resolve_only_when_in_scope() -> None:
         resolve_async_props,
     )
 
-    calls = 0
+    calls = [0]
 
     async def load_extra() -> str:
-        nonlocal calls
-        calls += 1
+        calls[0] += 1
         return "resolved"
 
     extra_prop: OptionalProp[str, str] = optional("extra", load_extra)
@@ -1652,16 +1633,16 @@ async def test_async_props_in_sequences_resolve_only_when_in_scope() -> None:
 
     assert has_unresolved_async_props(payload, partial_data={"other"}) is False
     await resolve_async_props(payload, partial_data={"other"})
-    assert calls == 0
+    assert calls[0] == 0
 
     assert has_unresolved_async_props(payload, partial_data={"items"}) is False
     await resolve_async_props(payload, partial_data={"items"})
-    assert calls == 0
+    assert calls[0] == 0
     assert lazy_render(payload, partial_data={"items"}) == {"items": [{"id": 1}, {"id": 2, "name": "Ada"}]}
 
     assert has_unresolved_async_props(payload, partial_data={"items", "extra"}) is True
     await resolve_async_props(payload, partial_data={"items", "extra"})
-    assert calls == 1
+    assert calls[0] == 1
     assert has_unresolved_async_props(payload, partial_data={"items", "extra"}) is False
     assert lazy_render(payload, partial_data={"items", "extra"}) == {
         "items": [{"id": 1, "extra": "resolved"}, {"id": 2, "name": "Ada"}]
@@ -1809,11 +1790,10 @@ def test_shared_sync_prop_returning_none_cached_within_single_request(
     """A shared sync prop returning None is evaluated once per request and preserves None."""
     from litestar_vite.inertia.helpers import OnceProp, once, share
 
-    calls = 0
+    calls = [0]
 
     def compute_none() -> None:
-        nonlocal calls
-        calls += 1
+        calls[0] += 1
         return
 
     shared_prop: OnceProp[str, None] = once("empty", compute_none)
@@ -1834,14 +1814,14 @@ def test_shared_sync_prop_returning_none_cached_within_single_request(
         assert resp1.status_code == 200
         assert resp1.json()["props"]["shared_empty"] is None
         assert resp1.json()["props"]["route_empty"] is None
-        assert calls == 1
+        assert calls[0] == 1
         assert shared_prop._evaluated is False
 
         resp2 = client.get("/", headers={InertiaHeaders.ENABLED.value: "true"})
         assert resp2.status_code == 200
         assert resp2.json()["props"]["shared_empty"] is None
         assert resp2.json()["props"]["route_empty"] is None
-        assert calls == 2
+        assert calls[0] == 2
         assert shared_prop._evaluated is False
 
 
