@@ -2,7 +2,6 @@
 
 import inspect
 import logging
-import warnings
 from collections import defaultdict
 from collections.abc import Callable, Coroutine, Iterable, Iterator, Mapping
 from dataclasses import dataclass
@@ -22,7 +21,6 @@ from litestar_vite.inertia.state import (
     get_prop_eval_cache,
     peek_redirect_cookie_shared,
     peek_transient_state,
-    persist_transient_state_for_redirect,
     stage_clear_history,
     stage_error,
     stage_flash,
@@ -49,34 +47,26 @@ DEFAULT_DEFERRED_GROUP = "default"
 
 
 @overload
-def lazy(key: str, value_or_callable: "None" = None) -> "StaticProp[str, None]": ...  # pyright: ignore[reportOverlappingOverload]
+def lazy(key: str, value_or_callable: "None" = None) -> "StaticProp[str, None]": ...
 
 
 @overload
-def lazy(key: str, value_or_callable: "T") -> "StaticProp[str, T]": ...
+def lazy(key: str, value_or_callable: "Callable[..., Coroutine[Any, Any, None]]") -> "DeferredProp[str, None]": ...
 
 
 @overload
-def lazy(key: str, value_or_callable: "Callable[..., None]" = ...) -> "DeferredProp[str, None]": ...
+def lazy(key: str, value_or_callable: "Callable[..., None]") -> "DeferredProp[str, None]": ...
 
 
 @overload
-def lazy(
-    key: str, value_or_callable: "Callable[..., Coroutine[Any, Any, None]]" = ...
-) -> "DeferredProp[str, None]": ...
+def lazy(key: str, value_or_callable: "Callable[..., T | Coroutine[Any, Any, T]]") -> "DeferredProp[str, T]": ...
 
 
 @overload
-def lazy(
-    key: str,
-    value_or_callable: "Callable[..., T | Coroutine[Any, Any, T]]" = ...,  # pyright: ignore[reportInvalidTypeVarUse]
-) -> "DeferredProp[str, T]": ...
+def lazy(key: str, value_or_callable: "T") -> "StaticProp[str, T] | DeferredProp[str, Any]": ...
 
 
-def lazy(
-    key: str,
-    value_or_callable: "T | Callable[..., Coroutine[Any, Any, None]] | Callable[..., T] | Callable[..., T | Coroutine[Any, Any, T]] | None" = None,
-) -> "StaticProp[str, None] | StaticProp[str, T] | DeferredProp[str, T] | DeferredProp[str, None]":
+def lazy(key: str, value_or_callable: Any = None) -> "StaticProp[str, Any] | DeferredProp[str, Any]":
     """Create a lazy prop only included during partial reloads.
 
     Lazy props are excluded from the initial page load and only sent when
@@ -118,9 +108,9 @@ def lazy(
         return StaticProp[str, None](key=key, value=None)
 
     if not callable(value_or_callable):
-        return StaticProp[str, T](key=key, value=value_or_callable)
+        return StaticProp[str, Any](key=key, value=value_or_callable)
 
-    return DeferredProp[str, T](key=key, value=cast("Callable[..., T | Coroutine[Any, Any, T]]", value_or_callable))
+    return DeferredProp[str, Any](key=key, value=value_or_callable)
 
 
 def defer(
@@ -179,6 +169,7 @@ def once(key: str, value_or_callable: "T | Callable[..., T | Coroutine[Any, Any,
         ```python
         from litestar_vite.inertia import once, InertiaResponse
 
+
         @get("/dashboard", component="Dashboard")
         async def dashboard() -> InertiaResponse:
             return InertiaResponse({
@@ -220,6 +211,7 @@ def optional(key: str, callback: "Callable[..., T | Coroutine[Any, Any, T]]") ->
         ```python
         from litestar.params import FromPath
         from litestar_vite.inertia import optional, InertiaResponse
+
 
         @get("/posts/{post_id}", component="Posts/Show")
         async def show_post(post_id: FromPath[int]) -> InertiaResponse:
@@ -270,6 +262,7 @@ def always(key: str, value: "T") -> "AlwaysProp[str, T]":
     Example:
         ```python
         from litestar_vite.inertia import always, lazy, InertiaResponse
+
 
         @get("/dashboard", component="Dashboard")
         async def dashboard(request: Request) -> InertiaResponse:
@@ -325,17 +318,11 @@ def only(*keys: str) -> PropFilter:
         ```python
         from litestar_vite.inertia import only, InertiaResponse
 
+
         @get("/users", component="Users")
-        async def list_users(
-            request: InertiaRequest,
-            user_service: UserService,
-        ) -> InertiaResponse:
+        async def list_users(request: InertiaRequest, user_service: UserService) -> InertiaResponse:
             return InertiaResponse(
-                {
-                    "users": user_service.list(),
-                    "teams": team_service.list(),
-                    "stats": stats_service.get(),
-                },
+                {"users": user_service.list(), "teams": team_service.list(), "stats": stats_service.get()},
                 prop_filter=only("users"),
             )
         ```
@@ -363,17 +350,11 @@ def except_(*keys: str) -> PropFilter:
         ```python
         from litestar_vite.inertia import except_, InertiaResponse
 
+
         @get("/users", component="Users")
-        async def list_users(
-            request: InertiaRequest,
-            user_service: UserService,
-        ) -> InertiaResponse:
+        async def list_users(request: InertiaRequest, user_service: UserService) -> InertiaResponse:
             return InertiaResponse(
-                {
-                    "users": user_service.list(),
-                    "teams": team_service.list(),
-                    "stats": expensive_stats(),
-                },
+                {"users": user_service.list(), "teams": team_service.list(), "stats": expensive_stats()},
                 prop_filter=except_("stats"),
             )
         ```
@@ -425,7 +406,7 @@ class MergeProp(Generic[PropKeyT, T]):
     @property
     def strategy(self) -> "Literal['append', 'prepend', 'deep']":
         """Return the configured merge strategy (`'append'`, `'prepend'`, or `'deep'`)."""
-        return self._strategy  # pyright: ignore[reportReturnType]
+        return self._strategy
 
     @property
     def match_on(self) -> "list[str] | None":
@@ -493,6 +474,7 @@ def scroll_props(
         ```python
         from litestar.params import FromQuery
         from litestar_vite.inertia import scroll_props, InertiaResponse
+
 
         @get("/posts", component="Posts")
         async def list_posts(page: FromQuery[int] = 1) -> InertiaResponse:
@@ -571,8 +553,6 @@ def extract_merge_props(props: "Mapping[str, Any]") -> "tuple[list[str], list[st
                     prepend_list.append(key)
                 case "deep":
                     deep_merge_list.append(key)
-                case _:
-                    pass
 
             if value.match_on:
                 match_on_paths.extend(f"{key}.{match_key}" for match_key in value.match_on)
@@ -1075,7 +1055,7 @@ def is_or_contains_lazy_prop(value: "Any") -> "bool":
     if isinstance(value, Mapping):
         return any(is_or_contains_lazy_prop(v) for v in cast("Mapping[str, Any]", value).values())
     if isinstance(value, Iterable):
-        return any(is_or_contains_lazy_prop(v) for v in cast("Iterable[Any]", value))
+        return any(is_or_contains_lazy_prop(v) for v in value)
     return False
 
 
@@ -1097,7 +1077,7 @@ def is_or_contains_special_prop(value: "Any") -> "bool":
     if isinstance(value, Mapping):
         return any(is_or_contains_special_prop(v) for v in cast("Mapping[str, Any]", value).values())
     if isinstance(value, Iterable):
-        return any(is_or_contains_special_prop(v) for v in cast("Iterable[Any]", value))
+        return any(is_or_contains_special_prop(v) for v in value)
     return False
 
 
@@ -1106,7 +1086,7 @@ def _is_cached_callable_prop(value: "Any") -> "TypeGuard[_CachedCallableProp[Any
 
 
 def _is_async_special_prop(value: "_CachedCallableProp[Any, Any]") -> bool:
-    cb = value._value  # pyright: ignore[reportPrivateUsage]
+    cb = value._value
     return callable(cb) and inspect.iscoroutinefunction(cb)
 
 
@@ -1114,7 +1094,7 @@ def _is_prop_evaluated(value: "_CachedCallableProp[Any, Any]", eval_cache: "dict
     if eval_cache is not None:
         cached = eval_cache.get(id(value))
         return cached is not None and cached[0] is value
-    return value._evaluated  # pyright: ignore[reportPrivateUsage]
+    return value._evaluated
 
 
 def _render_special_prop(
@@ -1125,7 +1105,7 @@ def _render_special_prop(
             allow_instance_async_result
             and eval_cache is not None
             and _is_async_special_prop(value)
-            and value._evaluated  # pyright: ignore[reportPrivateUsage]
+            and value._evaluated
         ):
             cached = eval_cache.get(id(value))
             if cached is None or cached[0] is not value:
@@ -1458,7 +1438,7 @@ def _lazy_render(  # noqa: PLR0911
     if is_always_prop(value):
         return cast("T", value.render())
 
-    return cast("T", value)
+    return value
 
 
 def lazy_render(
@@ -1522,8 +1502,7 @@ def has_unresolved_async_props(  # noqa: PLR0911
     _in_sequence: bool = False,
     _eval_cache: "dict[int, tuple[Any, Any]] | None" = None,
 ) -> bool:
-    """Return ``True`` if ``value`` (recursively) contains a prop that will be
-    rendered for this request AND whose async callback hasn't been evaluated yet.
+    """Return ``True`` if ``value`` contains a prop needing async resolution.
 
     Mirrors `should_render` filtering so out-of-scope props (an
     ``optional()`` on a full page load, a ``defer()`` not in ``partial_data``)
@@ -1871,9 +1850,7 @@ def get_shared_props(
 _UNMATERIALIZABLE_SHARED = object()
 
 
-def _materialize_shared_value(  # pyright: ignore[reportUnusedFunction]
-    value: "Any", *, cache: "dict[int, tuple[Any, Any]] | None" = None
-) -> "Any":
+def _materialize_shared_value(value: "Any", *, cache: "dict[int, tuple[Any, Any]] | None" = None) -> "Any":
     """Convert top-level special props into session-serializable values for share().
 
     Called by ``inertia.state.persist_transient_state_for_redirect`` via a function-local
@@ -1895,25 +1872,6 @@ def _materialize_shared_value(  # pyright: ignore[reportUnusedFunction]
         except RuntimeError:
             return _UNMATERIALIZABLE_SHARED
     return value
-
-
-def materialize_shared_props_to_session(connection: "ASGIConnection[Any, Any, Any, Any]") -> None:
-    """Persist staged Inertia state through the compatibility session handoff.
-
-    Deprecated:
-        This compatibility shim will be removed in v0.30.0. Redirect responses
-        persist transient state automatically.
-
-    Args:
-        connection: The current ASGI connection.
-    """
-    warnings.warn(
-        "materialize_shared_props_to_session() is deprecated and will be removed in v0.30.0; "
-        "redirect responses persist transient Inertia state automatically.",
-        DeprecationWarning,
-        stacklevel=2,
-    )
-    persist_transient_state_for_redirect(connection)
 
 
 def share(connection: "ASGIConnection[Any, Any, Any, Any]", key: "str", value: "Any") -> "bool":
@@ -1981,6 +1939,7 @@ def flash(connection: "ASGIConnection[Any, Any, Any, Any]", message: "str", cate
         ```python
         from litestar_vite.inertia import flash
 
+
         @post("/create")
         async def create_item(request: Request) -> InertiaResponse:
             flash(request, "Item created successfully!", "success")
@@ -2007,6 +1966,7 @@ def clear_history(connection: "ASGIConnection[Any, Any, Any, Any]") -> None:
     Example:
         ```python
         from litestar_vite.inertia import clear_history
+
 
         @post("/logout")
         async def logout(request: Request) -> InertiaRedirect:

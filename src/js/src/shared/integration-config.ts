@@ -14,7 +14,7 @@ import { type RequiredTypeGenConfig, resolveTypesConfig, type TypesConfigShape }
 type IntegrationExecutor = "node" | "bun" | "deno" | "yarn" | "pnpm"
 
 /** Proxy strategy reported by the Python side in `.litestar.json`. */
-type IntegrationProxyMode = "vite" | "direct" | "proxy" | null
+type IntegrationProxyMode = "vite" | "proxy" | null
 
 /**
  * User-facing options accepted by every framework integration.

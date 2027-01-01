@@ -4,7 +4,7 @@ import os
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from litestar_vite.config._constants import TRUE_VALUES, default_content_types, default_storage_options
+from litestar_vite.config._constants import TRUE_VALUES, default_content_types
 
 __all__ = ("DeployConfig",)
 
@@ -17,7 +17,7 @@ class DeployConfig:
     """Enable CDN deployment features."""
     storage_backend: "str | None" = field(default_factory=lambda: os.getenv("VITE_DEPLOY_STORAGE"))
     """`fsspec` storage URL for the target location (for example, `gcs://bucket/path`)."""
-    storage_options: dict[str, Any] = field(default_factory=default_storage_options)
+    storage_options: dict[str, Any] = field(default_factory=dict)
     """Provider options forwarded to `fsspec` (credentials, region, endpoint)."""
     asset_url: "str | None" = field(default_factory=lambda: os.getenv("VITE_DEPLOY_ASSET_URL"))
     """Public CDN URL prefix written to `.litestar.json` as `deployAssetUrl` during `vite build`."""

@@ -31,8 +31,8 @@ class ViteProcess:
     top-level signals; one atexit hook remains as a last-resort cleanup path.
     """
 
-    _instances: "list[ViteProcess]" = []
-    _atexit_registered: bool = False
+    _instances: ClassVar[list["ViteProcess"]] = []
+    _atexit_registered: ClassVar[bool] = False
     _RESTART_BACKOFFS: ClassVar[tuple[float, ...]] = (1.0, 2.0, 4.0)
     _RESTART_STABILITY_SECONDS: ClassVar[float] = 5.0
     _COOPERATIVE_SHUTDOWN_SECONDS: ClassVar[float] = 2.0

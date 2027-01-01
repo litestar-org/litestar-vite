@@ -1,6 +1,6 @@
 import sys
 from pathlib import Path, PosixPath
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import pytest
 
@@ -16,7 +16,7 @@ from litestar_vite.config import (
 )
 from litestar_vite.config._inertia import InertiaConfig, InertiaSSRConfig
 from litestar_vite.config._runtime import _cached_resolve_proxy_mode
-from litestar_vite.executor import BunExecutor, NodeenvExecutor, NodeExecutor
+from litestar_vite.executor import BunExecutor, NodeExecutor
 from litestar_vite.inertia.helpers import always, defer, lazy, merge, once, optional
 
 # C2 narrowed ViteConfig.mode to a Literal union; parametrize over `str` for
@@ -39,12 +39,6 @@ def test_default_vite_config() -> None:
 def test_default_executor_node() -> None:
     config = ViteConfig()
     assert isinstance(config.executor, NodeExecutor)
-
-
-def test_opt_in_nodeenv_executor() -> None:
-    with pytest.warns(DeprecationWarning, match="detect_nodeenv=True"):
-        config = ViteConfig(runtime=RuntimeConfig(detect_nodeenv=True))
-    assert isinstance(config.executor, NodeenvExecutor)
 
 
 def test_config_health_check_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -136,21 +130,6 @@ def test_proxy_mode_defaults_to_none(monkeypatch: pytest.MonkeyPatch) -> None:
     assert config.proxy_mode is None
 
 
-def test_proxy_mode_direct_env_coerces_to_vite(
-    monkeypatch: pytest.MonkeyPatch, recwarn: pytest.WarningsRecorder
-) -> None:
-    """VITE_PROXY_MODE=direct is deprecated; coerces to vite with DeprecationWarning."""
-    from litestar_vite.config._runtime import _cached_resolve_proxy_mode
-
-    monkeypatch.setenv("VITE_PROXY_MODE", "direct")
-    _cached_resolve_proxy_mode.cache_clear()
-
-    config = RuntimeConfig()
-
-    assert config.proxy_mode == "vite"
-    assert any(issubclass(w.category, DeprecationWarning) for w in recwarn.list)
-
-
 def test_proxy_mode_respects_none_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Test VITE_PROXY_MODE=none disables proxy."""
     monkeypatch.setenv("VITE_PROXY_MODE", "none")
@@ -169,10 +148,11 @@ def test_proxy_mode_respects_proxy_env(monkeypatch: pytest.MonkeyPatch) -> None:
     assert config.proxy_mode == "proxy"
 
 
-@pytest.mark.parametrize("value", ["vite_direct", "ssr", "external_proxy", "external", "disabled", "off", ""])
+@pytest.mark.parametrize("value", ["direct", "vite_direct", "ssr", "external_proxy", "external", "disabled", "off", ""])
 def test_proxy_mode_invalid_env_raises(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
     """Test legacy/invalid VITE_PROXY_MODE values raise (no compatibility aliases)."""
     monkeypatch.setenv("VITE_PROXY_MODE", value)
+    _cached_resolve_proxy_mode.cache_clear()
     with pytest.raises(ValueError, match="VITE_PROXY_MODE"):
         RuntimeConfig()
 
@@ -1218,7 +1198,8 @@ def test_vite_config_proxy_mode_none_in_production(monkeypatch: pytest.MonkeyPat
     monkeypatch.delenv("VITE_PROXY_MODE", raising=False)
     _cached_resolve_proxy_mode.cache_clear()
 
-    for mode in ("spa", "hybrid", "template", "framework"):
+    modes: tuple[Literal["spa", "hybrid", "template", "framework"], ...] = ("spa", "hybrid", "template", "framework")
+    for mode in modes:
         config = ViteConfig(mode=mode, runtime=RuntimeConfig(dev_mode=False))
         assert config.proxy_mode is None, f"{mode!r} should not have a proxy_mode in production"
 
@@ -1258,7 +1239,6 @@ def test_vite_config_auto_detects_executor_from_root_dir(tmp_path: Path, monkeyp
     from litestar_vite.executor import DenoExecutor
 
     monkeypatch.delenv("LITESTAR_VITE_RUNTIME", raising=False)
-    monkeypatch.delenv("VITE_EXECUTOR", raising=False)
     (tmp_path / "deno.json").write_text('{"tasks": {"dev": "vite"}}', encoding="utf-8")
 
     config = ViteConfig(paths=PathConfig(root=tmp_path))

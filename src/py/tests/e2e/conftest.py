@@ -5,7 +5,7 @@ from collections.abc import Generator
 
 import pytest
 
-from .server_manager import EXAMPLES_DIR, RUNNING_PROCS, ExampleServer
+from tests.e2e.server_manager import EXAMPLES_DIR, RUNNING_PROCS, ExampleServer
 
 # Default timeout for E2E tests (seconds per test)
 # Can be overridden with E2E_TEST_TIMEOUT env var or @pytest.mark.timeout(X)
@@ -58,7 +58,7 @@ def _cleanup_processes_after_session() -> Generator[None, None, None]:
     import signal
     import subprocess
 
-    from .server_manager import EXAMPLE_PORTS
+    from tests.e2e.server_manager import EXAMPLE_PORTS
 
     yield
 

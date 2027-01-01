@@ -12,9 +12,10 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from litestar_vite import executor as executor_module
 from litestar_vite.config import PathConfig, RuntimeConfig, ViteConfig
 from litestar_vite.exceptions import ViteExecutableNotFoundError, ViteExecutionError
-from litestar_vite.executor import BunExecutor, DenoExecutor, NodeenvExecutor, NodeExecutor, PnpmExecutor, YarnExecutor
+from litestar_vite.executor import BunExecutor, DenoExecutor, NodeExecutor, PnpmExecutor, YarnExecutor
 
 
 @pytest.fixture(autouse=True)
@@ -549,222 +550,6 @@ def test_executor_update_failure(mock_which: Mock, mock_run: Mock) -> None:
         executor.update(Path("/tmp"))
 
 
-# =====================================================
-# NodeenvExecutor Tests
-# =====================================================
-
-
-@patch("litestar_vite.executor.NodeenvExecutor._find_npm_in_venv")
-@patch("subprocess.run")
-def test_nodeenv_executor_install_without_detection(mock_run: Mock, mock_find: Mock) -> None:
-    """Test NodeenvExecutor install without nodeenv detection."""
-    config = ViteConfig(runtime=RuntimeConfig(detect_nodeenv=False))
-    with pytest.warns(DeprecationWarning, match="NodeenvExecutor is deprecated"):
-        executor = NodeenvExecutor(config)
-    mock_find.return_value = "/venv/bin/npm"
-    mock_run.return_value = Mock(returncode=0)
-
-    executor.install(Path("/tmp"))
-
-    assert mock_run.call_count == 1
-    args, _ = mock_run.call_args
-    assert args[0] == ["/venv/bin/npm", "install"]
-
-
-@patch("litestar_vite.executor.NodeenvExecutor._get_nodeenv_command")
-@patch("litestar_vite.executor.NodeenvExecutor._find_npm_in_venv")
-@patch("subprocess.run")
-@patch("importlib.util.find_spec")
-def test_nodeenv_executor_install_with_detection(
-    mock_find_spec: Mock, mock_run: Mock, mock_find_npm: Mock, mock_get_cmd: Mock
-) -> None:
-    """Test NodeenvExecutor install with nodeenv detection enabled."""
-    with pytest.warns(DeprecationWarning, match="detect_nodeenv"):
-        config = ViteConfig(runtime=RuntimeConfig(detect_nodeenv=True))
-    with pytest.warns(DeprecationWarning, match="NodeenvExecutor is deprecated"):
-        executor = NodeenvExecutor(config)
-    mock_find_spec.return_value = True
-    mock_get_cmd.return_value = "nodeenv"
-    mock_find_npm.return_value = "/venv/bin/npm"
-    mock_run.return_value = Mock(returncode=0)
-
-    executor.install(Path("/tmp"))
-
-    assert mock_run.call_count == 2
-    args1, _ = mock_run.call_args_list[0]
-    assert args1[0][0] == "nodeenv"
-    args2, _ = mock_run.call_args_list[1]
-    assert args2[0] == ["/venv/bin/npm", "install"]
-
-
-@patch("litestar_vite.executor.NodeenvExecutor._find_npm_in_venv")
-@patch("subprocess.run")
-def test_nodeenv_install_raises_vite_execution_error(mock_run: Mock, mock_find: Mock) -> None:
-    """Non-zero npm install returncode in NodeenvExecutor.install must raise ViteExecutionError."""
-    config = ViteConfig(runtime=RuntimeConfig(detect_nodeenv=False))
-    with pytest.warns(DeprecationWarning, match="NodeenvExecutor is deprecated"):
-        executor = NodeenvExecutor(config)
-    mock_find.return_value = "/venv/bin/npm"
-    mock_run.return_value = Mock(returncode=1)
-
-    with pytest.raises(ViteExecutionError) as exc_info:
-        executor.install(Path("/tmp/project"))
-
-    assert "['/venv/bin/npm', 'install']" in str(exc_info.value)
-    assert "return code 1" in str(exc_info.value)
-    assert "package install failed" in str(exc_info.value)
-
-
-@patch("litestar_vite.executor.NodeenvExecutor._find_npm_in_venv")
-@patch("subprocess.run")
-def test_nodeenv_install_succeeds_on_zero_returncode(mock_run: Mock, mock_find: Mock) -> None:
-    """Zero returncode in NodeenvExecutor.install succeeds without exception."""
-    config = ViteConfig(runtime=RuntimeConfig(detect_nodeenv=False))
-    with pytest.warns(DeprecationWarning, match="NodeenvExecutor is deprecated"):
-        executor = NodeenvExecutor(config)
-    mock_find.return_value = "/venv/bin/npm"
-    mock_run.return_value = Mock(returncode=0)
-
-    executor.install(Path("/tmp/project"))
-    assert mock_run.call_count == 1
-
-
-@patch("litestar_vite.executor.NodeenvExecutor._find_npm_in_venv")
-@patch("subprocess.Popen")
-def test_nodeenv_executor_run(mock_popen: Mock, mock_find: Mock) -> None:
-    """Test NodeenvExecutor run command."""
-    config = ViteConfig()
-    with pytest.warns(DeprecationWarning, match="NodeenvExecutor is deprecated"):
-        executor = NodeenvExecutor(config)
-    mock_find.return_value = "/venv/bin/npm"
-    mock_process = Mock()
-    mock_popen.return_value = mock_process
-
-    process = executor.run(["dev"], Path("/tmp"))
-
-    assert process == mock_process
-    mock_popen.assert_called_once()
-    args, _kwargs = mock_popen.call_args
-    assert args[0] == ["/venv/bin/npm", "dev"]
-
-
-@patch("litestar_vite.executor.NodeenvExecutor._find_npm_in_venv")
-@patch("subprocess.Popen")
-def test_nodeenv_executor_run_rewrites_bare_npm_to_venv_path(mock_popen: Mock, mock_find: Mock) -> None:
-    """Bare npm commands should be rewritten to the nodeenv-local npm path."""
-    config = ViteConfig()
-    with pytest.warns(DeprecationWarning, match="NodeenvExecutor is deprecated"):
-        executor = NodeenvExecutor(config)
-    mock_find.return_value = "/venv/bin/npm"
-    mock_process = Mock()
-    mock_popen.return_value = mock_process
-
-    process = executor.run(["npm", "run", "dev"], Path("/tmp"))
-
-    assert process == mock_process
-    args, _kwargs = mock_popen.call_args
-    assert args[0] == ["/venv/bin/npm", "run", "dev"]
-
-
-@patch("litestar_vite.executor.NodeenvExecutor._find_npm_in_venv")
-@patch("subprocess.Popen")
-def test_nodeenv_executor_run_rewrites_bare_npm_with_silent_flag(mock_popen: Mock, mock_find: Mock) -> None:
-    """Silent flag insertion should preserve normalized bare npm command order."""
-    config = ViteConfig()
-    with pytest.warns(DeprecationWarning, match="NodeenvExecutor is deprecated"):
-        executor = NodeenvExecutor(config, silent=True)
-    mock_find.return_value = "/venv/bin/npm"
-    mock_process = Mock()
-    mock_popen.return_value = mock_process
-
-    process = executor.run(["npm", "run", "dev"], Path("/tmp"))
-
-    assert process == mock_process
-    args, _kwargs = mock_popen.call_args
-    assert args[0] == ["/venv/bin/npm", "run", "--silent", "dev"]
-
-
-@patch("litestar_vite.executor.NodeenvExecutor._find_npm_in_venv")
-@patch("subprocess.run")
-def test_nodeenv_executor_execute_success(mock_run: Mock, mock_find: Mock) -> None:
-    """Test NodeenvExecutor execute command succeeds."""
-    config = ViteConfig()
-    with pytest.warns(DeprecationWarning, match="NodeenvExecutor is deprecated"):
-        executor = NodeenvExecutor(config)
-    mock_find.return_value = "/venv/bin/npm"
-    mock_run.return_value = Mock(returncode=0)
-
-    executor.execute(["build"], Path("/tmp"))
-
-    mock_run.assert_called_once()
-    args, _kwargs = mock_run.call_args
-    assert args[0] == ["/venv/bin/npm", "build"]
-
-
-@patch("litestar_vite.executor.NodeenvExecutor._find_npm_in_venv")
-@patch("subprocess.run")
-def test_nodeenv_executor_execute_rewrites_bare_npm_to_venv_path(mock_run: Mock, mock_find: Mock) -> None:
-    """Bare npm execute commands should be rewritten to the nodeenv-local npm path."""
-    config = ViteConfig()
-    with pytest.warns(DeprecationWarning, match="NodeenvExecutor is deprecated"):
-        executor = NodeenvExecutor(config)
-    mock_find.return_value = "/venv/bin/npm"
-    mock_run.return_value = Mock(returncode=0)
-
-    executor.execute(["npm", "run", "build"], Path("/tmp"))
-
-    args, _kwargs = mock_run.call_args
-    assert args[0] == ["/venv/bin/npm", "run", "build"]
-
-
-@patch("litestar_vite.executor.NodeenvExecutor._find_npm_in_venv")
-@patch("subprocess.run")
-def test_nodeenv_executor_execute_failure(mock_run: Mock, mock_find: Mock) -> None:
-    """Test NodeenvExecutor execute command raises on failure."""
-    config = ViteConfig()
-    with pytest.warns(DeprecationWarning, match="NodeenvExecutor is deprecated"):
-        executor = NodeenvExecutor(config)
-    mock_find.return_value = "/venv/bin/npm"
-    mock_run.return_value = Mock(returncode=1, stderr=b"error")
-
-    with pytest.raises(ViteExecutionError):
-        executor.execute(["build"], Path("/tmp"))
-
-
-@patch("litestar_vite.executor.NodeenvExecutor._find_npm_in_venv")
-@patch("subprocess.run")
-def test_nodeenv_executor_update(mock_run: Mock, mock_find: Mock) -> None:
-    """Test NodeenvExecutor update command."""
-    config = ViteConfig()
-    with pytest.warns(DeprecationWarning, match="NodeenvExecutor is deprecated"):
-        executor = NodeenvExecutor(config)
-    mock_find.return_value = "/venv/bin/npm"
-    mock_run.return_value = Mock(returncode=0)
-
-    executor.update(Path("/tmp"))
-
-    mock_run.assert_called_once()
-    args, _ = mock_run.call_args
-    assert args[0] == ["/venv/bin/npm", "update"]
-
-
-@patch("litestar_vite.executor.NodeenvExecutor._find_npm_in_venv")
-@patch("subprocess.run")
-def test_nodeenv_executor_update_latest(mock_run: Mock, mock_find: Mock) -> None:
-    """Test NodeenvExecutor update command with --latest."""
-    config = ViteConfig()
-    with pytest.warns(DeprecationWarning, match="NodeenvExecutor is deprecated"):
-        executor = NodeenvExecutor(config)
-    mock_find.return_value = "/venv/bin/npm"
-    mock_run.return_value = Mock(returncode=0)
-
-    executor.update(Path("/tmp"), latest=True)
-
-    mock_run.assert_called_once()
-    args, _ = mock_run.call_args
-    assert args[0] == ["/venv/bin/npm", "update", "--save"]
-
-
 def test_executor_resolve_executable_prioritizes_venv_bin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """JSExecutor._resolve_executable prioritizes binaries in Path(sys.executable).parent over PATH."""
     fake_venv_bin = tmp_path / "venv" / "bin"
@@ -824,7 +609,7 @@ def test_deno_executor_resolves_deno_wheel_find_deno_bin(tmp_path: Path, monkeyp
 
 
 def test_runtime_config_provisioning_mode() -> None:
-    """RuntimeConfig supports provisioning_mode Literal['auto', 'wheel', 'nodeenv', 'system']."""
+    """RuntimeConfig supports provisioning_mode Literal['auto', 'wheel', 'system'] and rejects nodeenv."""
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         default_cfg = RuntimeConfig()
@@ -832,37 +617,18 @@ def test_runtime_config_provisioning_mode() -> None:
         system_cfg = RuntimeConfig(provisioning_mode="system")
     assert [item for item in caught if issubclass(item.category, DeprecationWarning)] == []
     assert default_cfg.provisioning_mode == "auto"
-    assert default_cfg.detect_nodeenv is False
     assert wheel_cfg.provisioning_mode == "wheel"
     assert system_cfg.provisioning_mode == "system"
 
-    with pytest.warns(DeprecationWarning, match="provisioning_mode='nodeenv'") as record:
-        nodeenv_cfg = RuntimeConfig(provisioning_mode="nodeenv")
-    assert len(record) == 1
-    assert nodeenv_cfg.provisioning_mode == "nodeenv"
-    assert nodeenv_cfg.detect_nodeenv is True
+    with pytest.raises(ValueError, match="Invalid provisioning_mode"):
+        RuntimeConfig(provisioning_mode="nodeenv")  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize(
-    ("kwargs", "expected_pattern"),
-    [
-        ({"detect_nodeenv": True}, "detect_nodeenv=True"),
-        ({"provisioning_mode": "nodeenv"}, "provisioning_mode='nodeenv'"),
-    ],
-)
-def test_vite_config_nodeenv_warns_once_without_duplicate_on_executor_access(
-    kwargs: dict[str, Any], expected_pattern: str
-) -> None:
-    """Accessing ViteConfig.executor emits only the RuntimeConfig deprecation warning."""
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        config = ViteConfig(runtime=RuntimeConfig(**kwargs))
-        executor = config.executor
-
-    deprecations = [item for item in caught if issubclass(item.category, DeprecationWarning)]
-    assert len(deprecations) == 1
-    assert expected_pattern in str(deprecations[0].message)
-    assert isinstance(executor, NodeenvExecutor)
+def test_nodeenv_removed() -> None:
+    """Removed nodeenv API symbols are no longer exposed."""
+    assert not hasattr(executor_module, "NodeenvExecutor")
+    assert not hasattr(RuntimeConfig(), "detect_nodeenv")
+    assert not hasattr(ViteConfig(), "detect_nodeenv")
 
 
 def test_pyproject_declares_wheel_provisioning_extras() -> None:

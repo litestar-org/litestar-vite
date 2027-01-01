@@ -423,7 +423,6 @@ class ViteDeployer:
         Returns:
             SyncPlan listing upload and delete actions.
         """
-
         to_upload: list[str] = []
         for path, info in local.items():
             remote_info = remote.get(path)
@@ -449,7 +448,6 @@ class ViteDeployer:
         Returns:
             SyncResult summarizing the deployment.
         """
-
         local_files = self.collect_local_files()
         remote_files = self.collect_remote_files()
 
@@ -530,7 +528,6 @@ class ViteDeployer:
         Returns:
             Set of file paths.
         """
-
         try:
             manifest_data: Any = decode_json(manifest_path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, SerializationException):
@@ -556,7 +553,6 @@ class ViteDeployer:
         Returns:
             The remote path relative to the deployment root.
         """
-
         if "://" in full_path:
             full_path = full_path.split("://", 1)[1]
         if "://" in base:
@@ -574,7 +570,6 @@ class ViteDeployer:
         Returns:
             The full remote path.
         """
-
         if not self.remote_path:
             return relative_path
         return f"{self.remote_path.rstrip('/')}/{relative_path.lstrip('/')}"
@@ -586,7 +581,6 @@ def format_bytes(size: int) -> str:
     Returns:
         The formatted byte size string.
     """
-
     units = ["B", "KB", "MB", "GB", "TB"]
     value = float(size)
     for unit in units:

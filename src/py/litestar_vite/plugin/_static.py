@@ -27,11 +27,11 @@ if TYPE_CHECKING:
     from litestar.openapi.spec import SecurityRequirement
     from litestar.response import Response
     from litestar.types import (
-        AfterRequestHookHandler,  # pyright: ignore[reportUnknownVariableType]
-        AfterResponseHookHandler,  # pyright: ignore[reportUnknownVariableType]
-        BeforeRequestHookHandler,  # pyright: ignore[reportUnknownVariableType]
+        AfterRequestHookHandler,
+        AfterResponseHookHandler,
+        BeforeRequestHookHandler,
         ExceptionHandlersMap,
-        Guard,  # pyright: ignore[reportUnknownVariableType]
+        Guard,
         Middleware,
     )
 
@@ -252,13 +252,6 @@ def build_static_before_request_hook(
     return _StaticBeforeRequestHook(asset_url=asset_url, blocked_paths=blocked, user_hook=user_hook)
 
 
-def build_static_after_request_hook(
-    *, immutable_cache_headers: bool, user_hook: Any = None
-) -> "_StaticAfterRequestHook":
-    """Build a static router after_request hook that attaches immutable Cache-Control to hashed assets."""
-    return _StaticAfterRequestHook(immutable_cache_headers=immutable_cache_headers, user_hook=user_hook)
-
-
 class StaticPlacement(StrEnum):
     """Where static files are served from.
 
@@ -335,7 +328,7 @@ class StaticFilesConfig:
     """Default `Cache-Control` header configuration for the static files router."""
     exception_handlers: "ExceptionHandlersMap | None" = None
     """Custom exception handlers registered on the static files router."""
-    guards: "list[Guard] | None" = None  # pyright: ignore[reportUnknownVariableType]
+    guards: "list[Guard] | None" = None
     """Route guards applied to static asset requests."""
     middleware: "Sequence[Middleware] | None" = None
     """ASGI middleware sequence applied to the static files router."""

@@ -11,8 +11,8 @@ from urllib.parse import urlsplit
 from litestar.exceptions import SerializationException
 from litestar.serialization import decode_json, encode_json
 
-from litestar_vite.config._runtime import ExternalDevServer  # pyright: ignore[reportPrivateUsage]
-from litestar_vite.config._types import TypeGenConfig  # pyright: ignore[reportPrivateUsage]
+from litestar_vite.config._runtime import ExternalDevServer
+from litestar_vite.config._types import TypeGenConfig
 
 if TYPE_CHECKING:
     from litestar_vite.config import ViteConfig

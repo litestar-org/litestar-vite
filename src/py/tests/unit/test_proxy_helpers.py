@@ -1,9 +1,9 @@
+import importlib
 import os
 from pathlib import Path
 from typing import Any, Self, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import httpx2
 import litestar
 import pytest
 from litestar.exceptions import WebSocketDisconnect
@@ -18,7 +18,6 @@ from litestar_vite.plugin._proxy import (
     _stream_request_body,
     build_hmr_target_url,
     build_proxy_url,
-    check_http2_support,
     create_hmr_target_getter,
     create_ssr_http_proxy_handler,
     create_ssr_ws_proxy_handler,
@@ -277,17 +276,21 @@ def test_hmr_target_getter_caches(tmp_path: Path) -> None:
 
 
 def _mock_proxy_client(
-    monkeypatch: pytest.MonkeyPatch, response_headers: list[tuple[str, str]] | None = None
-) -> list[httpx2.Request]:
-    requests: list[httpx2.Request] = []
+    monkeypatch: pytest.MonkeyPatch,
+    response_headers: list[tuple[str, str]] | None = None,
+    *,
+    http_backend: str = "httpx",
+) -> list[Any]:
+    http_mod = importlib.import_module(http_backend)
+    requests: list[Any] = []
 
-    def handle(request: httpx2.Request) -> httpx2.Response:
+    def handle(request: Any) -> Any:
         requests.append(request)
-        return httpx2.Response(200, headers=response_headers, stream=httpx2.ByteStream(b"ok"))
+        return http_mod.Response(200, headers=response_headers, stream=http_mod.ByteStream(b"ok"))
 
     monkeypatch.setattr(
         "litestar_vite.plugin._proxy.create_proxy_client",
-        lambda **_kwargs: httpx2.AsyncClient(transport=httpx2.MockTransport(handle)),
+        lambda **_kwargs: http_mod.AsyncClient(transport=http_mod.MockTransport(handle)),
     )
     return requests
 
@@ -402,7 +405,7 @@ async def test_vite_hmr_handler_accepts_multiple_subprotocols(tmp_path: Path) ->
         async def __aexit__(self, *_args: object) -> None:
             return None
 
-        def __aiter__(self) -> "_DummyUpstream":
+        def __aiter__(self) -> Self:
             return self
 
         async def __anext__(self) -> bytes:
@@ -581,10 +584,9 @@ async def test_ssr_proxy_middleware_bypasses_non_http_scopes() -> None:
     inner_app.assert_awaited_once_with(scope, receive, send)
 
 
-def test_build_proxy_url_and_http2_support() -> None:
+def test_build_proxy_url() -> None:
     assert build_proxy_url("http://localhost:3000", "/path", "a=1") == "http://localhost:3000/path?a=1"
     assert build_proxy_url("http://localhost:3000", "/path", "") == "http://localhost:3000/path"
-    assert check_http2_support(False) is False
 
 
 @pytest.mark.parametrize("method", ["GET", "HEAD", "OPTIONS"])
@@ -635,11 +637,12 @@ def test_create_ssr_ws_proxy_handler_defaults_to_catch_all_paths() -> None:
     assert handler.opt.get("exclude_from_auth") is True
 
 
-def test_create_ssr_ws_proxy_handler_honors_explicit_paths() -> None:
-    """Callers can narrow the WS paths when the framework uses a single HMR endpoint."""
-    handler = create_ssr_ws_proxy_handler(target="http://localhost:3000", paths=["/_hmr"])
+@pytest.mark.parametrize("paths", [["/_hmr"], ("/_hmr", "/ws")])
+def test_create_ssr_ws_proxy_handler_honors_explicit_paths(paths: Any) -> None:
+    """Callers can narrow the WS paths when the framework uses explicit HMR endpoints."""
+    handler = create_ssr_ws_proxy_handler(target="http://localhost:3000", paths=paths)
 
-    assert handler.paths == {"/_hmr"}
+    assert handler.paths == set(paths)
 
 
 def test_ssr_proxy_middleware_falls_through_to_user_root_route(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1042,18 +1045,24 @@ def test_ssr_http_proxy_handler_returns_503_when_target_missing() -> None:
     assert response.headers["content-type"].startswith("text/plain")
 
 
+@pytest.mark.parametrize("http_backend", ["httpx", "httpx2"])
 @pytest.mark.parametrize(
     ("method", "path", "body"), [("GET", "/posts?page=2", None), ("POST", "/submit", b"hello=world")]
 )
 def test_ssr_http_proxy_handler_dispatches_active_target(
-    monkeypatch: pytest.MonkeyPatch, method: str, path: str, body: bytes | None
+    monkeypatch: pytest.MonkeyPatch, http_backend: str, method: str, path: str, body: bytes | None
 ) -> None:
     """create_ssr_http_proxy_handler dispatches _ProxyASGIResponse through Litestar."""
     from litestar import Litestar
     from litestar.testing import TestClient
 
-    requests = _mock_proxy_client(monkeypatch)
-    app = Litestar(route_handlers=[create_ssr_http_proxy_handler(target="http://localhost:3000", http2=False)])
+    requests = _mock_proxy_client(monkeypatch, http_backend=http_backend)
+    plugin = MagicMock()
+    plugin.config.http_backend = http_backend
+    plugin.proxy_client = None
+    app = Litestar(
+        route_handlers=[create_ssr_http_proxy_handler(target="http://localhost:3000", http2=False, plugin=plugin)]
+    )
 
     with TestClient(app=app) as client:
         response = client.request(method, path, content=body)
@@ -1077,8 +1086,8 @@ def test_proxy_asgi_response_is_slotted_and_accepts_v2_and_v3_signatures() -> No
 
     assert _ProxyASGIResponse.__slots__ == ("_asgi_app",)
     assert not hasattr(wrapper, "__dict__")
-    assert wrapper.to_asgi_response(None, request) is inner_asgi
-    assert wrapper.to_asgi_response(request=request) is inner_asgi
+    assert cast("Any", wrapper.to_asgi_response(None, request)) is inner_asgi
+    assert cast("Any", wrapper.to_asgi_response(request=request)) is inner_asgi
 
 
 @pytest.mark.parametrize(

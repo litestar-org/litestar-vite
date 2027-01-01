@@ -729,19 +729,16 @@ async function findIndexHtmlPath(server: ViteDevServer, pluginConfig: ResolvedPl
     path.join(root, pluginConfig.staticDir.replace(/^\//, ""), "index.html"),
     path.join(root, pluginConfig.bundleDir.replace(/^\//, ""), "index.html"),
   ]
-  // console.log("Checking paths:", possiblePaths); // Debug log
 
   for (const indexPath of possiblePaths) {
     try {
       // Use async access check
       await fs.promises.access(indexPath)
-      // console.log("Found index.html at:", indexPath); // Debug log
       return indexPath
     } catch {
       // File doesn't exist at this path, continue checking
     }
   }
-  // console.log("index.html not found in checked paths."); // Debug log
   return null
 }
 
@@ -825,8 +822,7 @@ function resolveLitestarPlugin(pluginConfig: ResolvedPluginConfig, rawConfig?: s
         return Object.fromEntries(entries) as ServerProxyConfig
       }
       const explicitServerOrigin = typeof userConfig.server?.origin === "string" && userConfig.server.origin.length > 0 ? userConfig.server.origin : undefined
-      const shouldForceDirectServerOrigin = explicitServerOrigin !== undefined || pythonDefaults?.proxyMode === "direct"
-      const proxyOriginDefault = !explicitServerOrigin && pythonDefaults?.proxyMode === "vite" ? effectiveAppUrl : undefined
+      const proxyOriginDefault = explicitServerOrigin === undefined && pythonDefaults?.proxyMode === "vite" ? effectiveAppUrl : undefined
       const devBase = pluginConfig.assetUrl.startsWith("/") ? pluginConfig.assetUrl : pluginConfig.assetUrl.replace(/\/+$/, "")
 
       const hotFileDenyEntries: string[] = []
@@ -859,7 +855,7 @@ function resolveLitestarPlugin(pluginConfig: ResolvedPluginConfig, rawConfig?: s
             ...userConfig.server?.fs,
             deny: fsDeny,
           },
-          origin: shouldForceDirectServerOrigin ? (explicitServerOrigin ?? "__litestar_vite_placeholder__") : proxyOriginDefault,
+          origin: explicitServerOrigin ?? proxyOriginDefault,
           // Auto-configure the HMR WebSocket to use a path that routes through the Litestar proxy.
           // Auto-configure the HMR WebSocket to route through the Litestar proxy.
           // Vite 8.1 moved the HMR network options (path/host/port/clientPort/protocol/timeout)
@@ -976,8 +972,6 @@ function resolveLitestarPlugin(pluginConfig: ResolvedPluginConfig, rawConfig?: s
       // Added '_id' for context
       // Avoid transforming unrelated files during serve if placeholder isn't present
       if (resolvedConfig.command === "serve" && code.includes("__litestar_vite_placeholder__")) {
-        // Debug log transformation
-        // console.log(`Transforming ${id} with dev server URL: ${viteDevServerUrl}`);
         const transformedCode = code.replace(/__litestar_vite_placeholder__/g, viteDevServerUrl)
         // Apply user transform *only* if the placeholder was found and replaced
         return pluginConfig.transformOnServe(transformedCode, viteDevServerUrl)

@@ -7,15 +7,15 @@ Litestar Vite connects the Litestar backend to a Vite toolchain. It supports SPA
 ## Python Package
 
 - Package: `litestar-vite`
-- Version: 0.39.0
+- Version: 0.40.0
 - Python: >=3.11
-- Key dependencies: `litestar>=2.25.0`, `anyio>=4.0`, `httpx2>=2.13.1`, `markupsafe>=2.0`, `msgspec>=0.18.0`, `websockets>=12.0`
-- Optional extras: `cli` (`click`), `jinja` (`jinja2>=3.1.6`), `node` (`nodejs-wheel`), `bun` (`bun-wheel`), `deno` (`deno`), `wasm` (`quickjs`), `asyncapi` (`litestar-asyncapi`), `http2` (`h2`), `nodeenv` (deprecated)
+- Key dependencies: `litestar>=2.25.0`, `anyio>=4.0`, `markupsafe>=2.0`, `msgspec>=0.18.0`, `websockets>=12.0`
+- Optional extras: `cli` (`click`), `httpx` (`httpx>=0.28.0`), `httpx2` (`httpx2>=2.13.1`), `jinja` (`jinja2>=3.1.6`), `node` (`nodejs-wheel`), `bun` (`bun-wheel`), `deno` (`deno`), `wasm` (`quickjs`), `asyncapi` (`litestar-asyncapi`), `http2` (`h2`)
 
 ## npm Package
 
 - Package: `litestar-vite-plugin`
-- Version: 0.39.0
+- Version: 0.40.0
 - Node: `>=22.12.0`
 - Peer dependency: `vite ^7.3.7 || >=8.3.3`
 - Exports: `.` (main plugin), `./helpers` (route/csrf/htmx/preload/channel helpers), `./inertia-helpers`, `./react`, `./vue`, `./svelte`, `./astro`, `./sveltekit`, `./nuxt`, `./inertia` (types), `./dev-ssr`, `./ssr-worker`, `./fragments`, `./fragments/client`, `./fragments/react`, `./fragments/vue`, `./fragments/svelte`, `./virtual` (virtual module types)
@@ -29,7 +29,7 @@ Litestar Vite connects the Litestar backend to a Vite toolchain. It supports SPA
 
 **ViteAssetLoader** (`litestar_vite.loader.ViteAssetLoader`): Reads the Vite manifest and generates HTML script/link tags, modulepreload links, and RFC 8288 Link / 103 Early Hints preload headers for production assets. Lazily initialized and exposes a `version_id` derived from the manifest digest.
 
-**Proxy modes**: `vite` (default, proxies Vite assets only), `proxy` (meta-frameworks, proxies everything except Litestar routes), `None` (production, no proxy). `direct` is deprecated and coerced to `vite` (`VITE_PROXY_MODE=direct` emits a `DeprecationWarning`). Mode aliases (normalized at construction): `"ssr"`/`"ssg"` -> `"framework"`, `"inertia"` -> `"hybrid"`, `"htmx"` -> `"template"`, and `"external"` -> `"framework"` (requires `external_dev_server`). The four canonical modes after normalization are `spa`, `template`, `hybrid`, `framework`.
+**Proxy modes**: `vite` (default, proxies Vite assets only), `proxy` (meta-frameworks, proxies everything except Litestar routes), `None` (production, no proxy). Mode aliases (normalized at construction): `"ssr"`/`"ssg"` -> `"framework"`, `"inertia"` -> `"hybrid"`, `"htmx"` -> `"template"`, and `"external"` -> `"framework"` (requires `external_dev_server`). The four canonical modes after normalization are `spa`, `template`, `hybrid`, `framework`. Development proxying, dev HTML fetch, and TCP SSR IPC use an opt-in HTTP backend selected via `RuntimeConfig.http_backend` (`"httpx"` default via `litestar-vite[httpx]`, or `"httpx2"` via `litestar-vite[httpx2]`); production static serving needs no HTTP client extra.
 
 **Code generation** (`litestar_vite.codegen`): Exports OpenAPI schema, route metadata (JSON + TypeScript), AsyncAPI channels, and Inertia page props metadata. Triggered via `ViteConfig(types=True)` or `litestar assets generate-types`.
 
@@ -79,7 +79,7 @@ litestar run --reload
 - `litestar_vite.ipc` -- StdioIPCTransport, TCPStreamIPCTransport, WasmIPCTransport, SSRCircuitBreaker
 - `litestar_vite.fragments` -- FragmentEngine, ComponentResponse
 - `litestar_vite.loader` -- ViteAssetLoader, EarlyHintsASGIResponse
-- `litestar_vite.executor` -- JS runtime executors (NodeExecutor, BunExecutor, DenoExecutor, YarnExecutor, PnpmExecutor, NodeenvExecutor)
+- `litestar_vite.executor` -- JS runtime executors (NodeExecutor, BunExecutor, DenoExecutor, YarnExecutor, PnpmExecutor)
 - `litestar_vite.deploy` -- CDN deployment via fsspec (`ViteDeployer`)
 - `litestar_vite.doctor` -- diagnostic tooling (`ViteDoctor`)
 - `litestar_vite.cli` -- Click CLI command implementations

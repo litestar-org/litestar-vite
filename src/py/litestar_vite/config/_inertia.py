@@ -5,8 +5,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
 
-from litestar_vite.config._constants import empty_dict_factory, empty_set_factory
-
 __all__ = ("InertiaConfig", "InertiaSSRConfig", "InertiaTypeGenConfig")
 
 
@@ -34,9 +32,9 @@ def _contains_dynamic_prop(
 
     children: Iterable[Any] | None = None
     if isinstance(value, Mapping):
-        children = cast("Mapping[Any, Any]", value).values()
+        children = value.values()
     elif isinstance(value, (list, tuple)):
-        children = cast("list[Any] | tuple[Any, ...]", value)
+        children = value
 
     if children is None:
         return False
@@ -89,9 +87,9 @@ class InertiaConfig:
     """Optional URL path to redirect unauthenticated (`401`/`403`) Inertia requests."""
     redirect_404: str | None = None
     """Optional URL path to redirect `404 Not Found` Inertia requests."""
-    extra_static_page_props: dict[str, Any] = field(default_factory=empty_dict_factory)
+    extra_static_page_props: dict[str, Any] = field(default_factory=dict)
     """Static key-value props automatically merged into every Inertia page response."""
-    extra_session_page_props: set[str] | dict[str, type] = field(default_factory=empty_set_factory)
+    extra_session_page_props: set[str] | dict[str, type] = field(default_factory=set)
     """Session key names (or mapping of session keys to Python types) copied into page props when a session exists."""
     shared_page_prop_types: dict[str, Any] | None = None
     """Type-only mapping of `share()` prop keys to Python type annotations for OpenAPI/TypeScript generation."""

@@ -3,6 +3,8 @@
 from pathlib import Path
 
 from litestar.serialization import decode_json
+
+from litestar_vite.cli import vite_group
 from tools.docs.generate_cli_docs import render_cli_reference
 from tools.docs.generate_ts_docs import (
     _format_code_cell,
@@ -10,8 +12,6 @@ from tools.docs.generate_ts_docs import (
     collect_subpath_docs,
     render_ts_reference_pages,
 )
-
-from litestar_vite.cli import vite_group
 
 REPO_ROOT = Path(__file__).resolve().parents[5]
 

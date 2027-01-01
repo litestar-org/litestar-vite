@@ -232,3 +232,19 @@ def test_load_optional_click_returns_none_when_import_fails(monkeypatch: pytest.
     monkeypatch.setattr(importlib, "import_module", lambda _name: (_ for _ in ()).throw(ModuleNotFoundError("click")))
     assert _cli_compat._load_optional_click() is None
     assert isinstance(SimpleNamespace(rich_installed=_cli_compat.RICH_INSTALLED).rich_installed, bool)
+
+
+def test_cli_get_vite_plugin_missing_raises_cli_exception() -> None:
+    from litestar import Litestar
+
+    from litestar_vite.cli import LitestarCLIException, _get_vite_plugin
+    from litestar_vite.config import ViteConfig
+    from litestar_vite.plugin import VitePlugin
+
+    bare_app = Litestar(route_handlers=[])
+    with pytest.raises(LitestarCLIException, match="VitePlugin is not registered"):
+        _get_vite_plugin(bare_app)
+
+    plugin = VitePlugin(config=ViteConfig())
+    registered_app = Litestar(route_handlers=[], plugins=[plugin])
+    assert _get_vite_plugin(registered_app) is plugin

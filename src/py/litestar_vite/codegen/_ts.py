@@ -10,6 +10,8 @@ from litestar_vite.codegen._refs import resolve_component_schema_name as _resolv
 
 _PATH_PARAM_TYPE_PATTERN = re.compile(r"\{([^:}]+):[^}]+\}")
 _VALID_TS_IDENTIFIER_RE = re.compile(r"\A[A-Za-z_$][A-Za-z0-9_$]*\Z")
+_VALID_OPENAPI_SCHEMA_NAME_RE = re.compile(r"\A[A-Za-z_$][A-Za-z0-9_$]*(?:[.-][A-Za-z0-9_$]+)*\Z")
+_SCHEMA_NAME_SEPARATOR_RE = re.compile(r"[.-]+")
 
 
 def ts_string_literal(value: str) -> str:
@@ -20,6 +22,37 @@ def ts_string_literal(value: str) -> str:
 def is_valid_ts_identifier(name: str) -> bool:
     """Return True when ``name`` is a valid unquoted TypeScript identifier."""
     return _VALID_TS_IDENTIFIER_RE.fullmatch(name) is not None
+
+
+def is_valid_openapi_schema_name(name: str) -> bool:
+    """Return True when ``name`` is a safe OpenAPI component schema name (allowing ``-`` and ``.`` separators)."""
+    return _VALID_OPENAPI_SCHEMA_NAME_RE.fullmatch(name) is not None
+
+
+def sanitize_ts_identifier(name: str) -> str:
+    """Convert a validated OpenAPI component schema name into a TypeScript identifier.
+
+    Matches ``@hey-api/openapi-ts`` identifier folding for hyphenated Litestar 3
+    input/output schema names (for example, ``User-Output`` becomes ``UserOutput``
+    and ``User-Input`` becomes ``UserInput``) while rejecting injection characters,
+    whitespace, trailing separators, leading digits, and path traversal tokens.
+
+    Args:
+        name: Raw OpenAPI component schema name.
+
+    Raises:
+        ValueError: When ``name`` is not a valid OpenAPI component schema name.
+
+    Returns:
+        A valid TypeScript identifier.
+    """
+    if not is_valid_openapi_schema_name(name):
+        msg = f"Invalid TypeScript identifier: {name!r}"
+        raise ValueError(msg)
+    if is_valid_ts_identifier(name):
+        return name
+    parts = _SCHEMA_NAME_SEPARATOR_RE.split(name)
+    return parts[0] + "".join(part[:1].upper() + part[1:] for part in parts[1:])
 
 
 def format_ts_property_key(name: str) -> str:
@@ -62,10 +95,10 @@ def _resolve_ref_ts_type(ref: str, components_schemas: dict[str, Any] | None) ->
     ref_name = _extract_schema_ref_name(ref)
     if ref_name is None:
         fallback_name = ref.rsplit("/", maxsplit=1)[-1]
-        if not is_valid_ts_identifier(fallback_name):
+        if not is_valid_openapi_schema_name(fallback_name):
             msg = f"Invalid TypeScript identifier in $ref: {ref!r}"
             raise ValueError(msg)
-        return fallback_name
+        return sanitize_ts_identifier(fallback_name)
 
     resolved_type = ref_name
     is_enum_literal_union = False
@@ -76,16 +109,17 @@ def _resolve_ref_ts_type(ref: str, components_schemas: dict[str, Any] | None) ->
             resolved_schema_t = cast("dict[str, Any]", resolved_schema)
             enum_values = resolved_schema_t.get("enum")
             if isinstance(enum_values, list) and enum_values:
-                enum_values_t = cast("list[Any]", enum_values)
-                resolved_type = " | ".join(ts_literal(v) for v in enum_values_t)
+                resolved_type = " | ".join(ts_literal(v) for v in enum_values)
                 is_enum_literal_union = True
             else:
                 resolved_type = resolved_name
         else:
             resolved_type = resolved_name
-    if not is_enum_literal_union and not is_valid_ts_identifier(resolved_type):
-        msg = f"Invalid TypeScript identifier in $ref: {ref!r}"
-        raise ValueError(msg)
+    if not is_enum_literal_union:
+        if not is_valid_openapi_schema_name(resolved_type):
+            msg = f"Invalid TypeScript identifier in $ref: {ref!r}"
+            raise ValueError(msg)
+        return sanitize_ts_identifier(resolved_type)
     return resolved_type
 
 
@@ -115,7 +149,7 @@ def ts_type_from_openapi(schema_dict: dict[str, Any], components_schemas: dict[s
         return _resolve_ref_ts_type(ref, components_schemas)
 
     if "anyOf" in schema_dict and isinstance(schema_dict["anyOf"], list) and schema_dict["anyOf"]:
-        schemas = cast("list[Any]", schema_dict["anyOf"])
+        schemas = schema_dict["anyOf"]
         union = {ts_type_from_subschema(s, components_schemas=components_schemas) for s in schemas}
         return join_union(union)
 
@@ -124,17 +158,14 @@ def ts_type_from_openapi(schema_dict: dict[str, Any], components_schemas: dict[s
         case {"const": const}:
             result = ts_literal(const)
         case {"enum": enum} if isinstance(enum, list) and enum:
-            enum_values = cast("list[Any]", enum)
-            result = " | ".join(ts_literal(v) for v in enum_values)
+            result = " | ".join(ts_literal(v) for v in enum)
         case {"oneOf": one_of} if isinstance(one_of, list) and one_of:
-            schemas = cast("list[Any]", one_of)
-            union = {ts_type_from_subschema(s, components_schemas=components_schemas) for s in schemas}
+            union = {ts_type_from_subschema(s, components_schemas=components_schemas) for s in one_of}
             result = join_union(union)
         case {"allOf": all_of} if isinstance(all_of, list) and all_of:
-            schemas = cast("list[Any]", all_of)
             parts = [
                 part
-                for s in schemas
+                for s in all_of
                 if (part := ts_type_from_subschema(s, components_schemas=components_schemas)) and part != "any"
             ]
             if not parts:
@@ -219,7 +250,7 @@ def collect_ref_names(schema_dict: Any) -> set[str]:
         for v in schema_dict_t.values():
             refs.update(collect_ref_names(v))
     elif isinstance(schema_dict, list):
-        for item in cast("list[Any]", schema_dict):
+        for item in schema_dict:
             refs.update(collect_ref_names(item))
     return refs
 
@@ -262,7 +293,7 @@ def ts_type_from_openapi_type_entry(
             required_list = schema_dict.get("required")
             required: set[str] = set()
             if isinstance(required_list, list):
-                required = {v for v in cast("list[Any]", required_list) if isinstance(v, str)}
+                required = {v for v in required_list if isinstance(v, str)}
 
             lines: list[str] = ["{"]
             for name, prop_schema in cast("dict[str, Any]", properties).items():

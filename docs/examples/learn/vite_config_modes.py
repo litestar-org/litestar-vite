@@ -1,7 +1,5 @@
 """Comparison of the four ViteConfig operating modes in Litestar Vite."""
 
-from __future__ import annotations
-
 from pathlib import Path
 
 from litestar_vite import InertiaConfig, PathConfig, RuntimeConfig, TypeGenConfig, ViteConfig

@@ -55,7 +55,7 @@ jobs:
 
       - name: Execute prek
         run: uv run prek run --show-diff-on-failure --color=always --all-files
-  mypy:
+  zuban:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -69,25 +69,8 @@ jobs:
       - name: Install dependencies
         run: uv sync --all-extras --dev
 
-      - name: Run mypy
-        run: uv run mypy
-
-  pyright:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-
-      - name: Set up Python
-        run: uv python install 3.12
-
-      - name: Install dependencies
-        run: uv sync --all-extras --dev
-
-      - name: Run pyright
-        run: uv run pyright
+      - name: Run zuban
+        run: uv run zuban check
 
   slotscheck:
     runs-on: ubuntu-latest
@@ -200,7 +183,7 @@ jobs:
             uninstall-cli: true
             continue-on-error: false
           - label: "litestar v3"
-            install-extra: '--prerelease=allow "litestar @ git+https://github.com/litestar-org/litestar.git@main"'
+            install-extra: '--prerelease=if-necessary "litestar @ git+https://github.com/litestar-org/litestar.git@main"'
             uninstall-cli: false
             continue-on-error: true
     defaults:
@@ -222,36 +205,55 @@ jobs:
           uv venv .venv-bare --python 3.12
           LITESTAR_VITE_SKIP_JS_BUILD=1 uv pip install --python .venv-bare/bin/python . ${{ matrix.install-extra }}
           if [[ "${{ matrix.uninstall-cli }}" == "true" ]]; then
-            uv pip uninstall --python .venv-bare/bin/python click rich rich-click
+            uv pip uninstall --python .venv-bare/bin/python click rich rich-click httpx
           fi
           .venv-bare/bin/python - <<'PY'
           import importlib
+          import importlib.metadata
           from pathlib import Path
           import sys
           import tempfile
+
+          requires = importlib.metadata.requires("litestar-vite") or []
+          base_requires = [req.split(";", maxsplit=1)[0].strip().lower() for req in requires if "extra ==" not in req]
+          assert not any(req.startswith(("httpx", "httpx2")) for req in base_requires), (
+              f"httpx/httpx2 must remain optional extras, found in base requires: {base_requires}"
+          )
 
           import litestar_vite
           import litestar_vite._compat
 
           assert "click" not in sys.modules, "click should not be imported on bare import"
           assert "rich" not in sys.modules, "rich should not be imported on bare import"
+          assert "httpx" not in sys.modules, "httpx should not be imported on bare import"
+          assert "httpx2" not in sys.modules, "httpx2 should not be imported on bare import"
           assert "litestar_vite._cli_compat" not in sys.modules, "_cli_compat should not be imported on bare import"
 
           from litestar import Litestar
           from litestar_vite import PathConfig, ViteConfig, VitePlugin
           from litestar_vite.exceptions import MissingDependencyError
+          from litestar_vite.plugin._utils import create_proxy_client
 
           app = Litestar(plugins=[VitePlugin(ViteConfig())])
           assert app is not None
           assert "click" not in sys.modules, "click should not be imported during app construction"
           assert "rich" not in sys.modules, "rich should not be imported during app construction"
           assert "rich_click" not in sys.modules, "rich_click should not be imported during app construction"
+          assert "httpx" not in sys.modules, "httpx should not be imported during app construction"
+          assert "httpx2" not in sys.modules, "httpx2 should not be imported during app construction"
           assert "litestar.cli" not in sys.modules, "litestar.cli should not be imported during app construction"
           assert "litestar_vite._cli_compat" not in sys.modules, "_cli_compat should not be imported during app construction"
           assert isinstance(
               litestar_vite._compat.console,
               litestar_vite._compat._FallbackConsole,
           )
+
+          try:
+              create_proxy_client()
+          except MissingDependencyError as exc:
+              assert "litestar-vite[httpx]" in str(exc), f"Unexpected error for create_proxy_client: {exc}"
+          else:
+              raise AssertionError("Expected MissingDependencyError from create_proxy_client without httpx")
 
           from litestar_vite.doctor import ViteDoctor
 
@@ -292,10 +294,13 @@ jobs:
         run: uv sync --all-extras --dev
 
       - name: Install Litestar 3 pre-release
-        run: uv pip install --prerelease=allow "litestar[standard,cryptography,jwt,jinja,htmx,pydantic,testing] @ git+https://github.com/litestar-org/litestar.git@main"
+        run: uv pip install --prerelease=if-necessary "litestar[standard,cryptography,jwt,jinja,htmx,pydantic,testing] @ git+https://github.com/litestar-org/litestar.git@main"
 
       - name: Set PYTHONPATH
         run: echo "PYTHONPATH=$PWD" >> $GITHUB_ENV
+
+      - name: Run slotscheck on Litestar 3
+        run: PYTHONPATH=$PWD/src/py uv run --no-sync slotscheck -m litestar_vite
 
       - name: Test on Litestar 3
         run: uv run --no-sync pytest --dist "loadgroup" -m "not e2e" -n 2 -W error::litestar.exceptions.LitestarDeprecationWarning

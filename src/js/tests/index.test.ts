@@ -433,7 +433,8 @@ describe("litestar-vite-plugin", () => {
     }
   })
 
-  it("keeps direct mode compatibility by setting placeholder origin", () => {
+  it("rejects deprecated direct proxyMode and leaves server.origin undefined", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
     const configPath = createRuntimeConfig({
       proxyMode: "direct",
       appUrl: "http://localhost:5006",
@@ -443,8 +444,10 @@ describe("litestar-vite-plugin", () => {
       const plugin = litestar({ input: "resources/js/app.ts" })[0]
       const config = plugin.config({}, { command: "serve", mode: "development" })
 
-      expect(config.server?.origin).toBe("__litestar_vite_placeholder__")
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('"proxyMode" must be one of: vite, proxy'))
+      expect(config.server?.origin).toBeUndefined()
     } finally {
+      warnSpy.mockRestore()
       cleanupRuntimeConfig(configPath)
     }
   })

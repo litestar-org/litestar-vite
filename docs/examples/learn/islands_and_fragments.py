@@ -1,7 +1,5 @@
 """Islands architecture and HTMX server-rendered component fragments."""
 
-from __future__ import annotations
-
 from litestar import Litestar, get
 
 from litestar_vite import ComponentResponse, FragmentEngine, RuntimeConfig, ViteConfig, VitePlugin

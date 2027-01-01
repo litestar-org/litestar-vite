@@ -2,6 +2,28 @@
 
 Notable changes to this project are documented in this file.
 
+## 0.40.0 - 2027-01-01
+
+### Added
+
+- Added opt-in selectable HTTP client backends (`litestar-vite[httpx]` default and `litestar-vite[httpx2]` opt-in) via `RuntimeConfig.http_backend` (`ViteConfig.http_backend`, `VITE_HTTP_BACKEND`) and `litestar_vite._http`, removing the required runtime `httpx2` dependency so production static serving needs no HTTP client installed.
+- Added `VitePlugin.populate_repl_namespace()` exposing `vite_plugin`, `vite_config`, and `vite_asset_loader` to Litestar 3's `litestar shell` command. ([#406](https://github.com/litestar-org/litestar-vite/issues/406))
+- Added `RouteInventory`, `collect_route_inventory()`, and `create_static_files_router_compat()` to `litestar_vite._compat` for Litestar 2/3 route collision checks and `allow_symlinks_outside_directory=False` support. ([#406](https://github.com/litestar-org/litestar-vite/issues/406))
+
+### Changed
+
+- **Breaking:** Removed deprecated `nodeenv` provisioning (`litestar-vite[nodeenv]`, `NodeenvExecutor`, `RuntimeConfig.detect_nodeenv`, and `provisioning_mode="nodeenv"`), deprecated `"direct"` proxy mode across Python (`VITE_PROXY_MODE`) and TypeScript (`.litestar.json` `BridgeProxyMode`), overdue `materialize_shared_props_to_session()`, legacy `VITE_EXECUTOR` env fallback, unused `read_text_file()`, `check_http2_support()`, `resolvePackageExecutor()`, and per-framework `*TypesConfig` aliases (`AstroTypesConfig`, `NuxtTypesConfig`, `SvelteKitTypesConfig`).
+- Declared `is_cacheable = False` explicitly on `InertiaResponse`, `ComponentResponse`, and `_PreloadHTMLResponse` for Litestar 3 response caching, and configured `[tool.slotscheck]` for Litestar 3's unslotted `CLIPlugin`. ([#406](https://github.com/litestar-org/litestar-vite/issues/406))
+- Consolidated single-class module helpers onto `ViteConfig`, `ViteDoctor`, `InertiaResponse`, and `ScrollPagination`, removed no-op `_check_plugin_spread()`, and simplified internal header and dataclass factory helpers.
+- Replaced `mypy` and `pyright` with strict `zuban` type checking, aligned `[tool.ruff]` with `ban-relative-imports`, banned `from __future__ import annotations`, and tightened lint rules, and switched Litestar 3 CI jobs from `--prerelease=allow` to `--prerelease=if-necessary`.
+
+### Fixed
+
+- Updated `register_typed_provider()` in `litestar_vite._compat` to prefer the `"app"` dependency scope whenever present in `app_config.dependency_scopes` before falling back to `dependency_scopes[0]`. ([#406](https://github.com/litestar-org/litestar-vite/issues/406))
+- Updated `try_create_openapi_context()`, `resolve_page_props_field_definition()`, `sanitize_ts_identifier()`, and Inertia page-props codegen in `litestar_vite.codegen` to resolve Litestar 3 `TypePlugin` instances via `app.plugins.get_configurable(TypePlugin)`, forward `schema_mode="encode"`, `plugin_configs` (`plugin_configs_number`), `handler_type_encoders`, and `signature_namespace` on Litestar 3, and handle hyphenated `-Input`/`-Output` component `$ref` names cleanly. ([#406](https://github.com/litestar-org/litestar-vite/issues/406))
+- Updated `VitePlugin.on_app_init()`, `_configure_ssr_proxy()`, `create_ssr_ws_proxy_handler()`, `AppHandler`, and `spa_handler_prod()` to avoid duplicate `:path` static/catch-all mounts when `asset_url="/"` (serving matching production root assets inline with metadata and symlink-escape guards inside `spa_handler_prod()`) and respect per-method HTTP and WebSocket root routes on Litestar 3. ([#406](https://github.com/litestar-org/litestar-vite/issues/406))
+- Updated `litestar_vite.cli` to use public `plugin.config`, drop private `litestar.cli._utils` type imports, and raise `LitestarCLIException` cleanly when `VitePlugin` is not registered, and updated `strip_rich_markup()` to preserve escaped brackets. ([#406](https://github.com/litestar-org/litestar-vite/issues/406))
+
 ## 0.39.0 - 2027-01-01
 
 ### Added

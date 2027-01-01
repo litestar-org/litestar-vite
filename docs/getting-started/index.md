@@ -35,7 +35,9 @@ Install the Python package in your backend environment:
     poetry add litestar-vite
     ```
 
-!!! tip "Optional Extras (`jinja`, `asyncapi`, `node`, `bun`, `deno`, `wasm`)"
+!!! tip "Optional Extras (`httpx`, `httpx2`, `cli`, `jinja`, `asyncapi`, `node`, `bun`, `deno`, `wasm`)"
+    - **Development proxy, dev HTML fetch, and TCP SSR IPC (`httpx` default, `httpx2` opt-in)**: `uv add "litestar-vite[httpx]"` (or `"litestar-vite[httpx2]"` with `RuntimeConfig(http_backend="httpx2")`). Production static serving needs no HTTP client extra.
+    - **CLI (`litestar assets`)**: `uv add "litestar-vite[cli]"`
     - **Jinja2 templates (`mode="template"`)**: `uv add "litestar-vite[jinja]"`
     - **AsyncAPI channel codegen (`generate_channels=True`)**: `uv add "litestar-vite[asyncapi]"`
     - **Self-contained JS runtime wheels (no host Node/Bun/Deno needed)**: `uv add "litestar-vite[node]"`, `"litestar-vite[bun]"`, or `"litestar-vite[deno]"`

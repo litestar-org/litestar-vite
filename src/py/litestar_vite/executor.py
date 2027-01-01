@@ -10,18 +10,16 @@ import platform
 import shutil
 import subprocess
 import sys
-import warnings
 from abc import ABC, abstractmethod
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Any, ClassVar, Literal, Protocol, runtime_checkable
+from typing import Any, ClassVar, Literal
 
-from litestar_vite._compat import console
 from litestar_vite.config import InertiaConfig, InertiaSSRConfig, PathConfig, ViteConfig
 from litestar_vite.config._paths import resolve_ssr_bundle_path
 from litestar_vite.exceptions import ViteExecutableNotFoundError, ViteExecutionError
 
-ProvisioningMode = Literal["auto", "wheel", "nodeenv", "system"]
+ProvisioningMode = Literal["auto", "wheel", "system"]
 
 _DENO_SUBCOMMANDS: frozenset[str] = frozenset({
     "add",
@@ -65,10 +63,7 @@ def _windows_create_new_process_group_flag() -> int:
     Returns:
         The ``creationflags`` value to start a new process group on Windows, otherwise ``0``.
     """
-    try:
-        return subprocess.CREATE_NEW_PROCESS_GROUP  # type: ignore[attr-defined]
-    except AttributeError:
-        return 0
+    return int(getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
 
 
 _create_new_process_group = _windows_create_new_process_group_flag()
@@ -173,9 +168,9 @@ class JSExecutor(ABC):
         Args:
             executable_path: Explicit path to the runtime binary; bypasses discovery.
             silent: Apply the executor's silent flag to package-manager commands.
-            provisioning_mode: Binary discovery policy. ``"auto"``/``"nodeenv"``
-                prefer the active virtual environment then ``PATH``; ``"wheel"``
-                requires the binary to come from the virtual environment (PEP 425
+            provisioning_mode: Binary discovery policy. ``"auto"`` prefers the
+                active virtual environment then ``PATH``; ``"wheel"`` requires
+                the binary to come from the virtual environment (PEP 425
                 runtime wheels); ``"system"`` skips the virtual environment and
                 only consults ``PATH``.
         """
@@ -233,8 +228,8 @@ class JSExecutor(ABC):
         Unlike `_resolve_executable`, this ignores ``executable_path`` because the
         package-manager binary (``npm``/``pnpm``/``yarn``) is not the SSR runtime. The lookup
         honours ``provisioning_mode``: ``"system"`` returns the bare name for PATH lookup by
-        the OS, ``"wheel"`` requires the virtual-environment binary, and ``"auto"``/``"nodeenv"``
-        prefer the virtual-environment binary and otherwise fall back to the bare name.
+        the OS, ``"wheel"`` requires the virtual-environment binary, and ``"auto"``
+        prefers the virtual-environment binary and otherwise falls back to the bare name.
 
         Args:
             bin_name: Bare runtime binary name (``node``, ``bun`` or ``deno``).
@@ -475,150 +470,6 @@ class PnpmExecutor(CommandExecutor):
 
     __slots__ = ()
     bin_name = "pnpm"
-
-
-class NodeenvExecutor(JSExecutor):
-    """Deprecated Nodeenv executor.
-
-    Deprecated:
-        ``NodeenvExecutor`` is deprecated and will be removed in a future release.
-        Install a PEP 425 runtime wheel extra (``litestar-vite[node]``,
-        ``litestar-vite[bun]``, or ``litestar-vite[deno]``) and use
-        ``NodeExecutor``, ``BunExecutor``, or ``DenoExecutor`` with
-        ``provisioning_mode="wheel"`` or ``"auto"`` instead.
-    """
-
-    bin_name = "nodeenv"
-    __slots__ = ("_detect_nodeenv", "config")
-
-    @runtime_checkable
-    class _SupportsDetectNodeenv(Protocol):
-        detect_nodeenv: bool
-
-    def __init__(self, config: Any = None, *, silent: bool = False, _warn: bool = True) -> None:
-        """Initialize NodeenvExecutor.
-
-        Args:
-            config: Optional ViteConfig for detecting nodeenv.
-            silent: Whether to suppress npm output with --silent flag.
-            _warn: Internal flag controlling whether direct instantiation emits
-                a ``DeprecationWarning``.
-        """
-        if _warn:
-            warnings.warn(
-                "NodeenvExecutor is deprecated and will be removed in a future release. "
-                "Install a PEP 425 runtime wheel extra (`litestar-vite[node]`, `litestar-vite[bun]`, or "
-                "`litestar-vite[deno]`) and use NodeExecutor, BunExecutor, or DenoExecutor with "
-                "provisioning_mode='wheel' or 'auto' instead.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-        super().__init__(None, silent=silent)
-        self.config = config
-        self._detect_nodeenv = bool(config.detect_nodeenv) if isinstance(config, self._SupportsDetectNodeenv) else False
-
-    def _get_nodeenv_command(self) -> str:
-        """Return the nodeenv executable to run.
-
-        Returns:
-            Absolute path to the nodeenv binary if present next to the Python
-            interpreter, otherwise the string ``"nodeenv"`` for PATH lookup.
-        """
-        candidate = Path(sys.executable).with_name("nodeenv")
-        if candidate.exists():
-            return str(candidate)
-        return "nodeenv"
-
-    def install_nodeenv(self, cwd: Path) -> None:
-        """Install nodeenv when available in the environment."""
-        if find_spec("nodeenv") is None:
-            console.print("[yellow]Nodeenv not found. Skipping installation.[/]")
-            return
-
-        install_dir = os.environ.get("VIRTUAL_ENV", sys.prefix)
-        console.rule("Starting [blue]Nodeenv[/] installation", align="left")
-
-        command = [self._get_nodeenv_command(), install_dir, "--force", "--quiet"]
-        subprocess.run(command, cwd=cwd, check=False)
-
-    def install(self, cwd: Path) -> None:
-        """Run npm install within the nodeenv environment.
-
-        Args:
-            cwd: The working directory for the installation.
-
-        Raises:
-            ViteExecutionError: If package installation exits with a non-zero status.
-        """
-        if self._detect_nodeenv:
-            self.install_nodeenv(cwd)
-
-        npm_path = self._find_npm_in_venv()
-        command = [npm_path, "install"]
-        process = subprocess.run(command, cwd=cwd, shell=False, check=False)
-        if process.returncode != 0:
-            raise ViteExecutionError(command, process.returncode, "package install failed")
-
-    def update(self, cwd: Path, *, latest: bool = False) -> None:
-        """Run `npm update` inside the active `nodeenv` virtual environment."""
-        npm_path = self._find_npm_in_venv()
-        command = [npm_path, "update"]
-        if latest:
-            command.append("--save")
-        process = subprocess.run(command, cwd=cwd, shell=False, check=False)
-        if process.returncode != 0:
-            raise ViteExecutionError(command, process.returncode, "package update failed")
-
-    def run(self, args: list[str], cwd: Path) -> "subprocess.Popen[Any]":
-        """Start a long-running `npm` subprocess inside the `nodeenv` environment."""
-        npm_path = self._find_npm_in_venv()
-        args = self._apply_silent_flag(args)
-        command = _normalize_command(npm_path, args, binary_name="npm")
-        return subprocess.Popen(command, **_popen_server_kwargs(cwd))
-
-    def execute(self, args: list[str], cwd: Path) -> None:
-        """Execute an `npm` command synchronously inside the `nodeenv` environment."""
-        npm_path = self._find_npm_in_venv()
-        args = self._apply_silent_flag(args)
-        command = _normalize_command(npm_path, args, binary_name="npm")
-        process = subprocess.run(command, cwd=cwd, shell=False, check=False, capture_output=True)
-        if process.returncode != 0:
-            raise ViteExecutionError(command, process.returncode, process.stderr.decode())
-
-    def _find_npm_in_venv(self) -> str:
-        """Locate npm within the active virtual environment or fall back to PATH.
-
-        Returns:
-            Path to ``npm`` inside the virtual environment when available, or
-            ``"npm"`` to defer to PATH resolution.
-        """
-        venv_path = os.environ.get("VIRTUAL_ENV", sys.prefix)
-        bin_dir = "Scripts" if platform.system() == "Windows" else "bin"
-        npm_path = Path(venv_path) / bin_dir / "npm"
-        if platform.system() == "Windows":
-            npm_path = npm_path.with_suffix(".cmd")
-
-        if npm_path.exists():
-            return str(npm_path)
-        return "npm"
-
-    @property
-    def start_command(self) -> list[str]:
-        """Get the default command to start the dev server using nodeenv npm.
-
-        Returns:
-            The argv list used to start the dev server.
-        """
-        return [self._find_npm_in_venv(), "run", "start"]
-
-    @property
-    def build_command(self) -> list[str]:
-        """Get the default command to build for production using nodeenv npm.
-
-        Returns:
-            The argv list used to build production assets.
-        """
-        return [self._find_npm_in_venv(), "run", "build"]
 
 
 def resolve_ssr_command(config: "ViteConfig | None" = None, ssr_config: "InertiaSSRConfig | None" = None) -> list[str]:

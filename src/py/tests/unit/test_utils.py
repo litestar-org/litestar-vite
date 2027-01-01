@@ -14,7 +14,7 @@ from litestar.config.csrf import CSRFConfig
 from litestar.connection import Request
 from litestar.serialization import decode_json
 
-from litestar_vite import _compat, cli, doctor, executor
+from litestar_vite import _compat, cli, doctor
 from litestar_vite.config import DeployConfig, PathConfig, RuntimeConfig, TypeGenConfig, ViteConfig
 from litestar_vite.plugin import _utils as utils
 from litestar_vite.scaffolding import generator
@@ -49,11 +49,8 @@ def test_check_h2_available_import_error(monkeypatch: pytest.MonkeyPatch) -> Non
 
     monkeypatch.setattr(builtins, "__import__", fake_import)
     try:
-        assert utils._check_h2_available() is False
+        assert utils.check_h2_available() is False
     finally:
-        # Reset the module-level cache so subsequent tests don't observe the
-        # monkeypatched outcome (would otherwise leak into integration tests
-        # that try to construct a real HTTP/2 client when h2 is missing).
         utils._h2_available = None
 
 
@@ -74,7 +71,7 @@ def test_check_h2_available_success(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(builtins, "__import__", fake_import)
     try:
-        assert utils._check_h2_available() is True
+        assert utils.check_h2_available() is True
     finally:
         utils._h2_available = None
 
@@ -446,6 +443,6 @@ def test_runtime_helpers_tolerate_slotted_minimal_app(tmp_path: Path, monkeypatc
     assert prefixes == ("/api/items",)
 
 
-@pytest.mark.parametrize("module", [utils, executor, generator, doctor, cli])
+@pytest.mark.parametrize("module", [utils, generator, doctor, cli])
 def test_runtime_modules_share_compat_console(module: Any) -> None:
     assert module.console is _compat.console

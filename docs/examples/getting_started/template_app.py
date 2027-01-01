@@ -1,7 +1,5 @@
 """Jinja2 server-rendered templates with Vite assets and interactive islands."""
 
-from __future__ import annotations
-
 from pathlib import Path
 
 from litestar import Litestar, get

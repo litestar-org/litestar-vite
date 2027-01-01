@@ -4,9 +4,9 @@ import importlib
 import inspect
 import sys
 import warnings
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from types import MappingProxyType, ModuleType, SimpleNamespace
-from typing import Any, cast
+from typing import Any, Self, cast
 
 import pytest
 from litestar import Controller, Litestar, Response, Router, get, websocket
@@ -30,13 +30,17 @@ from litestar_vite._compat import (
     HAS_OWNERSHIP_LAYERS,
     HAS_V3_DI,
     HAS_V3_RESPONSE,
+    STATIC_ROUTER_HAS_SYMLINK_OPTION,
+    RouteInventory,
     _FallbackConsole,
     _LazyConsole,
     build_middleware_constraints,
+    collect_route_inventory,
     console,
     create_asgi_response,
     create_dto_openapi_schema,
     create_openapi_parameters,
+    create_static_files_router_compat,
     get_csrf_token,
     get_openapi_context_types,
     get_plugin,
@@ -62,14 +66,18 @@ EXPECTED_EXPORTS = (
     "HAS_OWNERSHIP_LAYERS",
     "HAS_V3_DI",
     "HAS_V3_RESPONSE",
+    "STATIC_ROUTER_HAS_SYMLINK_OPTION",
     "LitestarCLIPrimitives",
+    "RouteInventory",
     "_FallbackConsole",
     "_LazyConsole",
     "build_middleware_constraints",
+    "collect_route_inventory",
     "console",
     "create_asgi_response",
     "create_dto_openapi_schema",
     "create_openapi_parameters",
+    "create_static_files_router_compat",
     "get_csrf_token",
     "get_openapi_context_types",
     "get_plugin",
@@ -143,7 +151,7 @@ def test_resolve_to_asgi_request_matrix(app_arg: Any, request_arg: Any, expect_e
         with pytest.raises(TypeError, match="to_asgi_response requires a request argument"):
             resolve_to_asgi_request(app_arg, request_arg)
     else:
-        assert resolve_to_asgi_request(app_arg, request_arg) == "req-sentinel"
+        assert cast("Any", resolve_to_asgi_request(app_arg, request_arg)) == "req-sentinel"
 
 
 def test_to_asgi_response_live_no_deprecation_warning() -> None:
@@ -302,7 +310,7 @@ def test_handler_fn_and_converter_helpers_on_live_handler() -> None:
     assert callable(original_converter)
 
     async def wrapped_converter(data: Any, **kwargs: Any) -> Any:
-        return await cast("Awaitable[Any]", original_converter(data=data, **kwargs))
+        return await original_converter(data=data, **kwargs)
 
     set_response_type_handler(registered, wrapped_converter)
     assert get_response_type_handler(registered) is wrapped_converter
@@ -311,11 +319,12 @@ def test_handler_fn_and_converter_helpers_on_live_handler() -> None:
 def test_has_inherited_route_opt_live_layers_and_v3_app_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     class _DemoController(Controller):
         path = "/ctrl"
-        opt = {"ctrl_opt": True}
 
         @get("/item", opt={"handler_opt": True}, sync_to_thread=False)
         def item(self) -> str:
             return "ok"
+
+    _DemoController.opt = {"ctrl_opt": True}
 
     router = Router(path="/r", opt={"router_opt": True}, route_handlers=[_DemoController])
     app = Litestar(route_handlers=[router], opt={"app_opt": True})
@@ -404,7 +413,7 @@ def test_create_dto_openapi_schema_dual_dispatch(monkeypatch: pytest.MonkeyPatch
         route_handler=handler,
         schema_creator=schema_creator,
     )
-    assert result == {"type": "object"}
+    assert cast("Any", result) == {"type": "object"}
     assert captured["field_definition"] is field_def
     assert captured["schema_creator"] is schema_creator
     if takes_handler:
@@ -460,9 +469,15 @@ def test_register_typed_provider_v3_containers(
 
 @pytest.mark.parametrize(
     ("dependency_scopes", "expected_scope"),
-    [(None, "app"), ((), "app"), (("app", "request", "handler"), "app"), (("request", "handler"), "request")],
+    [
+        (None, "app"),
+        ((), "app"),
+        (("app", "request", "handler"), "app"),
+        (("process", "app", "request", "handler"), "app"),
+        (("request", "handler"), "request"),
+    ],
 )
-def test_register_typed_provider_uses_outermost_scope(
+def test_register_typed_provider_prefers_app_scope_with_fallback(
     monkeypatch: pytest.MonkeyPatch, dependency_scopes: tuple[str, ...] | None, expected_scope: str
 ) -> None:
     monkeypatch.setattr(_compat, "HAS_V3_DI", True)
@@ -499,6 +514,11 @@ def test_register_typed_provider_skips_existing_overrides(monkeypatch: pytest.Mo
         ("[#ff0000]Red[/#ff0000] [dim]note[/]", "Red note"),
         ("plain text 123", "plain text 123"),
         ("[/]", ""),
+        (r"\[bold]literal[/]", "[bold]literal"),
+        (r"litestar-vite\[cli]", "litestar-vite[cli]"),
+        (r"\\[bold]hi", r"\hi"),
+        (r"\\\[bold]hi", r"\[bold]hi"),
+        ("[red]a[/red] [0]", "a [0]"),
     ],
 )
 def test_strip_rich_markup(raw: str, expected: str) -> None:
@@ -564,8 +584,8 @@ def test_build_middleware_constraints_when_unavailable_and_available(monkeypatch
         def __init__(self, before: tuple[Any, ...] = ()) -> None:
             self.before = before
 
-        def apply_before(self, target: Any) -> "_FakeConstraints":
-            return _FakeConstraints((*self.before, target))
+        def apply_before(self, target: Any) -> Self:
+            return type(self)((*self.before, target))
 
     fake_mod = ModuleType("litestar.middleware.constraints")
     setattr(fake_mod, "MiddlewareConstraints", _FakeConstraints)
@@ -682,23 +702,22 @@ def test_lazy_console_defers_resolution_and_forwards_calls(monkeypatch: pytest.M
             calls.append(("rule", (title, kwargs)))
 
     fake = _FakeConsole()
-    loads = 0
+    loads = [0]
 
     def _load() -> Any:
-        nonlocal loads
-        loads += 1
+        loads[0] += 1
         return fake
 
     lazy = _LazyConsole()
     monkeypatch.setattr(_LazyConsole, "_load_console", staticmethod(_load))
 
-    assert loads == 0
+    assert loads[0] == 0
     assert lazy.is_terminal is True
-    assert loads == 1
+    assert loads[0] == 1
     lazy.print("hello", style="bold")
     lazy.rule("Header", align="left")
     assert lazy.custom_attr == "sentinel"
-    assert loads == 1
+    assert loads[0] == 1
     assert calls == [("print", (("hello",), {"style": "bold"})), ("rule", ("Header", {"align": "left"}))]
 
 
@@ -725,3 +744,140 @@ def test_lazy_console_falls_back_to_fallback_console_when_rich_fails(monkeypatch
 
     resolved = _LazyConsole._load_console()
     assert isinstance(resolved, _FallbackConsole)
+
+
+@pytest.mark.parametrize(
+    ("has_symlink_option", "input_kwargs", "expected_kwargs"),
+    [
+        (
+            True,
+            {"path": "/static", "directories": ["."]},
+            {"path": "/static", "directories": ["."], "allow_symlinks_outside_directory": False},
+        ),
+        (
+            True,
+            {"path": "/static", "directories": ["."], "allow_symlinks_outside_directory": True},
+            {"path": "/static", "directories": ["."], "allow_symlinks_outside_directory": True},
+        ),
+        (
+            False,
+            {"path": "/static", "directories": ["."], "allow_symlinks_outside_directory": True},
+            {"path": "/static", "directories": ["."]},
+        ),
+        (False, {"path": "/static", "directories": ["."]}, {"path": "/static", "directories": ["."]}),
+    ],
+)
+def test_create_static_files_router_compat(
+    monkeypatch: pytest.MonkeyPatch,
+    has_symlink_option: bool,
+    input_kwargs: dict[str, Any],
+    expected_kwargs: dict[str, Any],
+) -> None:
+    captured: dict[str, Any] = {}
+    sentinel = object()
+
+    def spy_factory(**kwargs: Any) -> Any:
+        captured.update(kwargs)
+        return sentinel
+
+    monkeypatch.setattr(_compat, "STATIC_ROUTER_HAS_SYMLINK_OPTION", has_symlink_option)
+    monkeypatch.setattr(_compat, "create_static_files_router", spy_factory)
+
+    result = create_static_files_router_compat(**input_kwargs)
+    assert result is sentinel
+    assert captured == expected_kwargs
+    assert isinstance(STATIC_ROUTER_HAS_SYMLINK_OPTION, bool)
+
+
+def test_collect_route_inventory_v2_and_v3_shapes() -> None:
+    class _BaseController(Controller):
+        path = "/ctrl"
+
+        @get("/inherited", sync_to_thread=False)
+        def inherited(self) -> str:
+            return "base"
+
+        @get("/items", sync_to_thread=False)
+        def items(self) -> str:
+            return "base"
+
+    class _ChildController(_BaseController):
+        @get("/items", sync_to_thread=False)
+        def items(self) -> str:
+            return "child"
+
+        @websocket("/stream")
+        async def stream(self, socket: WebSocket[Any, Any, Any]) -> None:
+            await socket.accept()
+
+    @get("/health", sync_to_thread=False)
+    def health() -> str:
+        return "ok"
+
+    @get("/{slug:str}", sync_to_thread=False)
+    def catch_slug(slug: str) -> str:
+        return slug
+
+    @websocket("/ws/live")
+    async def live_ws(socket: WebSocket[Any, Any, Any]) -> None:
+        await socket.accept()
+
+    v2_router = Router(path="/api", route_handlers=[health, _ChildController])
+    v2_inventory = collect_route_inventory([v2_router, catch_slug, live_ws])
+    assert isinstance(v2_inventory, RouteInventory)
+    assert v2_inventory.has_http_path("/api/health") is True
+    assert v2_inventory.has_http_path("/api/health/", methods=["get"]) is True
+    assert v2_inventory.has_http_path("/api/health", methods=["DELETE"]) is False
+    assert v2_inventory.has_http_path("/api/ctrl/inherited") is True
+    assert v2_inventory.has_http_path("/api/ctrl/items") is True
+    assert v2_inventory.has_http_path("/missing") is False
+    assert v2_inventory.has_websocket_path("/api/ctrl/stream") is True
+    assert v2_inventory.has_websocket_path("/ws/live/") is True
+    assert v2_inventory.has_websocket_path("/ws/other") is False
+    assert v2_inventory.has_path_param_at_prefix("/") is True
+    assert v2_inventory.has_path_param_at_prefix("/api") is False
+
+    @get("/v1/users/{user_id:int}", sync_to_thread=False)
+    def full_path_handler(user_id: int) -> str:
+        return str(user_id)
+
+    @get("/relative", sync_to_thread=False)
+    def relative_handler() -> str:
+        return "rel"
+
+    @websocket("/v1/ws/{room:str}")
+    async def full_ws(socket: WebSocket[Any, Any, Any], room: str) -> None:
+        await socket.accept()
+
+    v3_inner = SimpleNamespace(path="/v1", route_handlers=[full_path_handler, relative_handler, full_ws])
+    v3_outer = SimpleNamespace(path="/v1", route_handlers=[v3_inner])
+    v3_inventory = collect_route_inventory([v3_outer])
+    assert v3_inventory.has_http_path("/v1/users/{user_id:int}", methods=["GET"]) is True
+    assert v3_inventory.has_http_path("/v1/relative", methods=["GET"]) is True
+    assert v3_inventory.has_websocket_path("/v1/ws/{room:str}") is True
+    assert v3_inventory.has_path_param_at_prefix("/v1/users") is True
+    assert v3_inventory.has_path_param_at_prefix("/v1/ws") is True
+    assert v3_inventory.has_path_param_at_prefix("/v1") is False
+    assert v3_inventory.has_path_param_at_prefix("/") is False
+
+
+@pytest.mark.parametrize(
+    ("http_paths", "ws_paths", "prefix", "expected"),
+    [
+        (["/{slug:str}"], [], "/", True),
+        (["/{path:path}"], [], "/", True),
+        ([], ["/{channel:str}"], "/", True),
+        (["/users/{id:int}"], [], "/", False),
+        (["/users/{id:int}"], [], "/users", True),
+        (["/users/profile/{id:int}"], [], "/users", False),
+        (["/users2/{id:int}"], [], "/users", False),
+        (["/{}"], [], "/", False),
+    ],
+)
+def test_route_inventory_has_path_param_at_prefix(
+    http_paths: list[str], ws_paths: list[str], prefix: str, expected: bool
+) -> None:
+    inventory = RouteInventory(
+        http_methods_by_path={path: {"GET"} for path in http_paths}, websocket_paths=set(ws_paths)
+    )
+    assert inventory.has_path_param_at_prefix(prefix) is expected

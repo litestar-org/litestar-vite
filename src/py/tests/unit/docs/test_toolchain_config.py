@@ -1,7 +1,5 @@
 """Tests for documentation configuration, brand assets, Jinja overrides, and pyproject.toml metadata."""
 
-from __future__ import annotations
-
 import tokenize
 import tomllib
 from pathlib import Path
@@ -99,7 +97,7 @@ def test_pyproject_doc_group_and_urls() -> None:
     assert "zensical>=0.0.71" in doc_deps
     assert "mkdocstrings-python>=2.0.1" in doc_deps
     assert "pymdown-extensions>=10.16" in doc_deps
-    assert "ruff>=0.15.0" in doc_deps
+    assert "ruff>=0.17.7" in doc_deps
 
     dev_includes = [item.get("include-group") for item in dep_groups["dev"] if isinstance(item, dict)]
     assert "doc" not in dev_includes

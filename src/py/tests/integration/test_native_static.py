@@ -49,7 +49,7 @@ class _StaticHeaderMiddleware:
         await self.app(scope, receive, send_with_header)
 
 
-def _require_static_access(connection: ASGIConnection, _: BaseRouteHandler) -> None:
+def _require_static_access(connection: ASGIConnection[Any, Any, Any, Any], _: BaseRouteHandler) -> None:
     if connection.headers.get("x-static-access") != "allowed":
         raise NotAuthorizedException
 

@@ -1,7 +1,7 @@
 """ASGI middleware enforcing Inertia.js asset version checks and `409 Conflict` reloads."""
 
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 from litestar import Request
 from litestar.enums import ScopeType
@@ -89,13 +89,13 @@ def find_request_in_args(args: tuple[Any, ...], kwargs: "Mapping[str, Any]") -> 
     """
     request_arg = kwargs.get("request")
     if isinstance(request_arg, Request):
-        return cast("Request[Any, Any, Any]", request_arg)
+        return request_arg
     for value in kwargs.values():
         if isinstance(value, Request):
-            return cast("Request[Any, Any, Any]", value)
+            return value
     for arg in args:
         if isinstance(arg, Request):
-            return cast("Request[Any, Any, Any]", arg)
+            return arg
     return get_current_inertia_request()
 
 

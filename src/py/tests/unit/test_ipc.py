@@ -1,6 +1,7 @@
 """Unit tests for cross-platform IPC transports and circuit breaker."""
 
 import sys
+from typing import Any, cast
 
 import anyio
 import anyio.abc
@@ -45,7 +46,7 @@ async def test_stdio_transport_roundtrip_and_stderr_drain() -> None:
     finally:
         await transport.close()
 
-    assert not transport.is_running
+    assert not cast("Any", transport).is_running
     assert res1["result"]["echo"] == {"component": "A"}
     assert res2["result"]["echo"] == {"component": "B"}
 
@@ -102,9 +103,9 @@ async def test_circuit_breaker_state_transitions() -> None:
     assert cb.allow_request()
 
     cb.record_failure()
-    assert cb.state == CircuitState.CLOSED
+    assert cast("Any", cb).state == CircuitState.CLOSED
     cb.record_failure()
-    assert cb.state == CircuitState.OPEN
+    assert cast("Any", cb).state == CircuitState.OPEN
     assert not cb.allow_request()
 
     with pytest.raises(CircuitBreakerOpenError):
@@ -113,10 +114,10 @@ async def test_circuit_breaker_state_transitions() -> None:
 
     await anyio.sleep(0.06)
     assert cb.allow_request()
-    assert cb.state == CircuitState.HALF_OPEN
+    assert cast("Any", cb).state == CircuitState.HALF_OPEN
 
     cb.record_success()
-    assert cb.state == CircuitState.CLOSED
+    assert cast("Any", cb).state == CircuitState.CLOSED
 
 
 async def test_stdio_timeout_includes_stalled_request_write() -> None:

@@ -14,9 +14,7 @@ Example:
     from litestar import Litestar
     from litestar_vite import VitePlugin, ViteConfig
 
-    app = Litestar(
-        plugins=[VitePlugin(config=ViteConfig(dev_mode=True))],
-    )
+    app = Litestar(plugins=[VitePlugin(config=ViteConfig(dev_mode=True))])
     ```
 """
 

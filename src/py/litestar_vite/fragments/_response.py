@@ -1,6 +1,6 @@
 """ComponentResponse for server-rendered UI component fragments."""
 
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
 
 from litestar.enums import MediaType
 from litestar.exceptions import ImproperlyConfiguredException
@@ -23,9 +23,12 @@ class ComponentResponse(Response[str]):
 
     Renders UI component fragments (React, Vue, Svelte, Astro) into HTML
     markup for HTMX partial swaps and micro-frontend architectures.
+    Marks ``is_cacheable`` as ``False`` because fragment rendering returns an
+    ASGI callable rather than a pre-rendered ``ASGIResponse``.
     """
 
     __slots__ = ("component", "mode", "props")
+    is_cacheable: ClassVar[bool] = False
 
     def __init__(
         self,
@@ -96,6 +99,7 @@ class ComponentResponse(Response[str]):
         """
         from litestar_vite.plugin import VitePlugin
 
+        del media_type, type_encoders
         resolved_request = resolve_to_asgi_request(app, request)
         resolved_headers = self.headers if headers is None else {**headers, **self.headers}
         resolved_status = status_code if status_code is not None else self.status_code
@@ -106,24 +110,19 @@ class ComponentResponse(Response[str]):
                 msg = "VitePlugin must be registered on the application to render ComponentResponse."
                 raise ImproperlyConfiguredException(msg)
 
-            rendered_html: str = ""
-            render_fn: Any = getattr(vite_plugin, "render_fragment", None)
-            if callable(render_fn):
-                coro = cast("Callable[..., Awaitable[Any]]", render_fn)(
+            target_render: Any = getattr(vite_plugin, "render_fragment", None)
+            if not callable(target_render):
+                engine_obj: Any = getattr(vite_plugin, "fragment_engine", None)
+                target_render = getattr(engine_obj, "render_fragment", None) if engine_obj is not None else None
+            if not callable(target_render):
+                msg = "Active VitePlugin does not support fragment rendering."
+                raise ImproperlyConfiguredException(msg)
+
+            rendered_html = str(
+                await cast("Callable[..., Awaitable[Any]]", target_render)(
                     component=self.component, props=self.props, mode=self.mode
                 )
-                rendered_html = str(await coro)
-            else:
-                engine_obj: Any = getattr(vite_plugin, "fragment_engine", None)
-                engine_render_fn: Any = getattr(engine_obj, "render_fragment", None) if engine_obj else None
-                if callable(engine_render_fn):
-                    coro = cast("Callable[..., Awaitable[Any]]", engine_render_fn)(
-                        component=self.component, props=self.props, mode=self.mode
-                    )
-                    rendered_html = str(await coro)
-                else:
-                    msg = "Active VitePlugin does not support fragment rendering."
-                    raise ImproperlyConfiguredException(msg)
+            )
 
             body_bytes = rendered_html.encode(self.encoding)
             inner_response = create_asgi_response(

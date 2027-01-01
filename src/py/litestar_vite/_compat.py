@@ -4,17 +4,19 @@ import importlib
 import inspect
 import re
 import sys
+import types
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, MutableMapping, Sequence
 from typing import TYPE_CHECKING, Any, ClassVar, TypeVar, cast
 
 from litestar import Controller, Router
 from litestar import di as litestar_di
 from litestar.dto import AbstractDTO
-from litestar.handlers import HTTPRouteHandler
+from litestar.handlers import HTTPRouteHandler, WebsocketRouteHandler
 from litestar.handlers.base import BaseRouteHandler
 from litestar.response import Response
 from litestar.response.base import ASGIResponse
-from litestar.routes import HTTPRoute
+from litestar.routes import HTTPRoute, WebSocketRoute
+from litestar.static_files import create_static_files_router
 from litestar.template.base import csrf_token as litestar_csrf_token
 
 from litestar_vite._typing import module_installed
@@ -33,14 +35,18 @@ __all__ = (
     "HAS_OWNERSHIP_LAYERS",
     "HAS_V3_DI",
     "HAS_V3_RESPONSE",
+    "STATIC_ROUTER_HAS_SYMLINK_OPTION",
     "LitestarCLIPrimitives",
+    "RouteInventory",
     "_FallbackConsole",
     "_LazyConsole",
     "build_middleware_constraints",
+    "collect_route_inventory",
     "console",
     "create_asgi_response",
     "create_dto_openapi_schema",
     "create_openapi_parameters",
+    "create_static_files_router_compat",
     "get_csrf_token",
     "get_openapi_context_types",
     "get_plugin",
@@ -69,8 +75,196 @@ HAS_V3_RESPONSE: bool = (
 )
 DTO_SCHEMA_TAKES_HANDLER: bool = "route_handler" in inspect.signature(AbstractDTO.create_openapi_schema).parameters
 HAS_OWNERSHIP_LAYERS: bool = hasattr(BaseRouteHandler, "ownership_layers")
+STATIC_ROUTER_HAS_SYMLINK_OPTION: bool = (
+    "allow_symlinks_outside_directory" in inspect.signature(create_static_files_router).parameters
+)
 
-_RICH_MARKUP_RE: re.Pattern[str] = re.compile(r"\[(?:/[^\]]*|[a-zA-Z#@][^\]]*)\]")
+_RICH_MARKUP_RE: re.Pattern[str] = re.compile(r"((\\*)\[(?:/[^\]]*|[a-zA-Z#@][^\]]*)\])")
+
+
+def _normalize_inventory_path(path: str) -> str:
+    """Normalize a route path with a single leading slash and no trailing slash."""
+    segments = [part for part in path.split("/") if part]
+    return "/" + "/".join(segments)
+
+
+def _join_route_path(prefix: str, path: str, *, deduplicate_prefix: bool = False) -> str:
+    """Combine a parent route prefix and child path, avoiding Litestar 3 prefix doubling."""
+    norm_prefix = _normalize_inventory_path(prefix) if prefix else ""
+    norm_path = _normalize_inventory_path(path)
+    if not norm_prefix or norm_prefix == "/":
+        return norm_path
+    if deduplicate_prefix and (norm_path == norm_prefix or norm_path.startswith(f"{norm_prefix}/")):
+        return norm_path
+    if norm_path == "/":
+        return norm_prefix
+    return f"{norm_prefix}{norm_path}"
+
+
+def _iter_controller_handlers(controller_cls: type[Controller]) -> Iterator[HTTPRouteHandler | WebsocketRouteHandler]:
+    """Yield HTTP and WebSocket handlers from a controller class without touching slot descriptors."""
+    seen_names: set[str] = set()
+    for cls in controller_cls.__mro__:
+        for name, value in cls.__dict__.items():
+            if name in seen_names:
+                continue
+            seen_names.add(name)
+            if isinstance(value, types.MemberDescriptorType):
+                continue
+            if isinstance(value, (HTTPRouteHandler, WebsocketRouteHandler)):
+                yield value
+
+
+class RouteInventory:
+    """Collected HTTP and WebSocket routes across Litestar 2 and 3.
+
+    Attributes:
+        http_methods_by_path: Mapping from normalized HTTP path to uppercase method names.
+        websocket_paths: Set of normalized WebSocket route paths.
+    """
+
+    __slots__ = ("http_methods_by_path", "websocket_paths")
+
+    def __init__(
+        self, http_methods_by_path: dict[str, set[str]] | None = None, websocket_paths: set[str] | None = None
+    ) -> None:
+        self.http_methods_by_path: dict[str, set[str]] = (
+            http_methods_by_path if http_methods_by_path is not None else {}
+        )
+        self.websocket_paths: set[str] = websocket_paths if websocket_paths is not None else set()
+
+    def has_http_path(self, path: str, methods: Iterable[str] | None = None) -> bool:
+        """Return whether ``path`` is registered for any HTTP method or any method in ``methods``.
+
+        Args:
+            path: Route path to look up.
+            methods: Optional iterable of HTTP method names (case-insensitive).
+
+        Returns:
+            ``True`` when a matching HTTP registration exists, otherwise ``False``.
+        """
+        registered = self.http_methods_by_path.get(_normalize_inventory_path(path))
+        if not registered:
+            return False
+        if methods is None:
+            return True
+        wanted = {str(method).upper() for method in methods}
+        return bool(registered & wanted)
+
+    def has_websocket_path(self, path: str) -> bool:
+        """Return whether ``path`` is registered as a WebSocket route.
+
+        Args:
+            path: WebSocket route path to look up.
+
+        Returns:
+            ``True`` when a matching WebSocket registration exists, otherwise ``False``.
+        """
+        return _normalize_inventory_path(path) in self.websocket_paths
+
+    def has_path_param_at_prefix(self, prefix: str) -> bool:
+        """Return whether any registered route has a dynamic ``{...}`` segment immediately under ``prefix``.
+
+        Args:
+            prefix: Parent path prefix to inspect (for example, ``"/"`` or ``"/users"``).
+
+        Returns:
+            ``True`` if an HTTP or WebSocket route has a ``{...}`` segment directly beneath ``prefix``.
+        """
+        normalized_prefix = _normalize_inventory_path(prefix)
+        child_prefix = "/" if normalized_prefix == "/" else f"{normalized_prefix}/"
+        for path in (*self.http_methods_by_path, *self.websocket_paths):
+            if not path.startswith(child_prefix):
+                continue
+            remainder = path[len(child_prefix) :]
+            if not remainder:
+                continue
+            segment = remainder.split("/", 1)[0]
+            if segment.startswith("{") and segment.endswith("}") and len(segment) > 2:
+                return True
+        return False
+
+
+def _record_route_item(
+    item: Any, inventory: RouteInventory, prefix: str = "", *, deduplicate_prefix: bool = False
+) -> None:
+    """Recursively collect route paths and methods from handlers, controllers, and routers."""
+    if isinstance(item, HTTPRouteHandler):
+        methods = {str(method).upper() for method in item.http_methods}
+        for path in item.paths:
+            normalized = _join_route_path(prefix, path, deduplicate_prefix=deduplicate_prefix)
+            inventory.http_methods_by_path.setdefault(normalized, set()).update(methods)
+        return
+
+    if isinstance(item, WebsocketRouteHandler):
+        for path in item.paths:
+            normalized = _join_route_path(prefix, path, deduplicate_prefix=deduplicate_prefix)
+            inventory.websocket_paths.add(normalized)
+        return
+
+    if isinstance(item, type) and issubclass(item, Controller):
+        ctrl_path_attr = getattr(item, "path", "")
+        ctrl_path = ctrl_path_attr if isinstance(ctrl_path_attr, str) else ""
+        ctrl_prefix = _join_route_path(prefix, ctrl_path, deduplicate_prefix=deduplicate_prefix)
+        for handler in _iter_controller_handlers(item):
+            _record_route_item(handler, inventory, ctrl_prefix, deduplicate_prefix=deduplicate_prefix)
+        return
+
+    if hasattr(item, "routes"):
+        for route in item.routes:
+            if isinstance(route, HTTPRoute):
+                normalized = _join_route_path(prefix, route.path, deduplicate_prefix=False)
+                methods = {str(method).upper() for method in route.methods}
+                inventory.http_methods_by_path.setdefault(normalized, set()).update(methods)
+            elif isinstance(route, WebSocketRoute):
+                normalized = _join_route_path(prefix, route.path, deduplicate_prefix=False)
+                inventory.websocket_paths.add(normalized)
+        return
+
+    if isinstance(item, Router) or hasattr(item, "route_handlers"):
+        raw_router_path = getattr(item, "path", "")
+        router_path = raw_router_path if isinstance(raw_router_path, str) else ""
+        router_prefix = _join_route_path(prefix, router_path, deduplicate_prefix=True)
+        for child in getattr(item, "route_handlers", ()):
+            _record_route_item(child, inventory, router_prefix, deduplicate_prefix=True)
+
+
+def collect_route_inventory(route_handlers: Iterable[Any]) -> RouteInventory:
+    """Walk route handlers, controllers, and routers into a normalized ``RouteInventory``.
+
+    Supports Litestar 2 (``Router.routes``) and Litestar 3 (``Router.route_handlers``
+    with slotted ``Controller`` classes and joined ``handler.paths``).
+
+    Args:
+        route_handlers: Iterable of handlers, controllers, or routers.
+
+    Returns:
+        A populated ``RouteInventory`` instance.
+    """
+    inventory = RouteInventory()
+    for item in route_handlers:
+        _record_route_item(item, inventory)
+    return inventory
+
+
+def create_static_files_router_compat(**kwargs: Any) -> Router:
+    """Create a Litestar static files router across Litestar 2 and 3.
+
+    Defaults ``allow_symlinks_outside_directory`` to ``False`` on Litestar 3 when
+    not supplied, and drops that keyword argument on Litestar 2 where it is absent.
+
+    Args:
+        **kwargs: Keyword arguments forwarded to ``litestar.static_files.create_static_files_router``.
+
+    Returns:
+        Configured Litestar ``Router`` serving static files.
+    """
+    resolved_kwargs = dict(kwargs)
+    if STATIC_ROUTER_HAS_SYMLINK_OPTION:
+        resolved_kwargs.setdefault("allow_symlinks_outside_directory", False)
+    else:
+        resolved_kwargs.pop("allow_symlinks_outside_directory", None)
+    return create_static_files_router(**resolved_kwargs)
 
 
 class LitestarCLIPrimitives:
@@ -104,7 +298,7 @@ def get_plugin(app: Any, plugin_type: type[PluginT]) -> PluginT | None:
         except KeyError:
             pass
     if isinstance(plugins, Iterable):
-        for plugin in cast("Iterable[Any]", plugins):
+        for plugin in plugins:
             if isinstance(plugin, plugin_type):
                 return plugin
     return None
@@ -597,12 +791,13 @@ def create_dto_openapi_schema(
 
 
 def register_typed_provider(app_config: "AppConfig", dep_type: type[Any], factory: Callable[[], Any]) -> bool:
-    """Register a typed ``litestar.di.Provider`` in the outermost configured scope on Litestar 3.
+    """Register a typed ``litestar.di.Provider`` in the app scope on Litestar 3.
 
     Handles ``None``, mapping (mutable or immutable), and sequence (list or tuple)
     forms of ``app_config.dependencies`` without overwriting pre-existing keys or
-    providers targeting ``dep_type``. Uses ``app_config.dependency_scopes[0]`` when
-    non-empty, falling back to ``"app"``.
+    providers targeting ``dep_type``. Prefers ``"app"`` whenever
+    ``app_config.dependency_scopes`` is unset, empty, or contains ``"app"``, falling
+    back to ``app_config.dependency_scopes[0]`` only when ``"app"`` is absent.
 
     Args:
         app_config: Litestar ``AppConfig`` passed to ``on_app_init``.
@@ -617,7 +812,10 @@ def register_typed_provider(app_config: "AppConfig", dep_type: type[Any], factor
         return False
 
     dependency_scopes = getattr(app_config, "dependency_scopes", None)
-    scope: Any = dependency_scopes[0] if dependency_scopes else "app"
+    if not dependency_scopes or "app" in dependency_scopes:
+        scope: Any = "app"
+    else:
+        scope = dependency_scopes[0]
     deps: Any = app_config.dependencies
     registered = False
     if deps is None:
@@ -626,37 +824,50 @@ def register_typed_provider(app_config: "AppConfig", dep_type: type[Any], factor
         }
         registered = True
     elif isinstance(deps, Mapping):
-        deps_map = cast("Mapping[Any, Any]", deps)
-        if dep_type not in deps_map and not any(getattr(val, "key", None) == dep_type for val in deps_map.values()):
+        if dep_type not in deps and not any(getattr(val, "key", None) == dep_type for val in deps.values()):
             provider = provider_cls(factory, key=dep_type, scope=scope, sync_to_thread=False)
             if isinstance(deps, MutableMapping):
-                cast("MutableMapping[Any, Any]", deps)[dep_type] = provider
+                deps[dep_type] = provider
             else:
-                cast("Any", app_config).dependencies = {**deps_map, dep_type: provider}
+                cast("Any", app_config).dependencies = {**deps, dep_type: provider}
             registered = True
-    elif isinstance(deps, Sequence) and not isinstance(deps, (str, bytes)):
-        deps_seq = cast("Sequence[Any]", deps)
-        if not any(getattr(val, "key", None) == dep_type for val in deps_seq):
-            provider = provider_cls(factory, key=dep_type, scope=scope, sync_to_thread=False)
-            if isinstance(deps, list):
-                cast("list[Any]", deps).append(provider)
-            else:
-                cast("Any", app_config).dependencies = [*deps_seq, provider]
-            registered = True
+    elif (
+        isinstance(deps, Sequence)
+        and not isinstance(deps, (str, bytes))
+        and not any(getattr(val, "key", None) == dep_type for val in deps)
+    ):
+        provider = provider_cls(factory, key=dep_type, scope=scope, sync_to_thread=False)
+        if isinstance(deps, list):
+            deps.append(provider)
+        else:
+            cast("Any", app_config).dependencies = [*deps, provider]
+        registered = True
 
     return registered
 
 
+def _replace_rich_markup(match: re.Match[str]) -> str:
+    """Strip unescaped Rich markup tags while preserving escaped brackets."""
+    full_text, escapes = match.groups()
+    if not escapes:
+        return ""
+    backslashes, escaped = divmod(len(escapes), 2)
+    prefix = "\\" * backslashes
+    if escaped:
+        return f"{prefix}{full_text[len(escapes) :]}"
+    return prefix
+
+
 def strip_rich_markup(text: str) -> str:
-    """Strip Rich inline markup tags from ``text``.
+    """Strip Rich inline markup tags from ``text``, preserving escaped brackets.
 
     Args:
         text: String that may contain Rich markup tags such as ``[bold]`` or ``[/]``.
 
     Returns:
-        Plain text with Rich markup tags removed.
+        Plain text with unescaped Rich markup tags removed and escaped sequences decoded.
     """
-    return _RICH_MARKUP_RE.sub("", text)
+    return _RICH_MARKUP_RE.sub(_replace_rich_markup, text)
 
 
 class _FallbackConsole:
@@ -675,6 +886,7 @@ class _FallbackConsole:
             end: Trailing string appended after the rendered output.
             **kwargs: Extra Rich keyword arguments ignored in plain mode.
         """
+        del kwargs
         rendered = [strip_rich_markup(obj) if isinstance(obj, str) else str(obj) for obj in objects]
         sys.stdout.write(f"{sep.join(rendered)}{end}")
 
@@ -685,6 +897,7 @@ class _FallbackConsole:
             title: Optional rule heading text.
             **kwargs: Extra Rich keyword arguments ignored in plain mode.
         """
+        del kwargs
         cleaned = strip_rich_markup(title)
         if cleaned:
             sys.stdout.write(f"{cleaned}\n")

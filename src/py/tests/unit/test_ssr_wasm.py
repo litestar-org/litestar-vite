@@ -158,7 +158,7 @@ async def test_wasm_ipc_transport_lifecycle_and_requests(tmp_path: Path, monkeyp
     assert transport.bundle_path == bundle
 
     await transport.start()
-    assert transport.is_running is True
+    assert cast("Any", transport).is_running is True
 
     ping_res = await transport.send_request({"method": "ping"})
     assert ping_res["result"] == {"status": "pong"}
@@ -167,7 +167,7 @@ async def test_wasm_ipc_transport_lifecycle_and_requests(tmp_path: Path, monkeyp
     assert frag_res["result"] == {"html": "<div>Card</div>", "head": []}
 
     await transport.close()
-    assert transport.is_running is False
+    assert cast("Any", transport).is_running is False
 
 
 async def test_wasm_ipc_transport_drains_async_promise_jobs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -587,11 +587,11 @@ async def test_wasm_ipc_transport_real_quickjs_resource_limits_and_recovery(
 
     with pytest.raises(IPCWorkerCrashError):
         await transport.send_request({"method": failure_method}, timeout=5.0)
-    assert transport.is_running is False
+    assert cast("Any", transport).is_running is False
 
     recovered = await transport.send_request({"method": "render"}, timeout=5.0)
     assert recovered["result"] == {"html": expected_html, "head": []}
-    assert transport.is_running is True
+    assert cast("Any", transport).is_running is True
     await transport.close()
 
 
@@ -620,5 +620,5 @@ globalThis.__litestar_ssr_dispatch__ = (line) => {
 
     recovered = await transport.send_request({"method": "render"}, timeout=5.0)
     assert recovered["result"] == {"html": "<p>ok</p>", "head": []}
-    assert transport.is_running is True
+    assert cast("Any", transport).is_running is True
     await transport.close()

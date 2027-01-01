@@ -1,7 +1,5 @@
 """Build documentation site and copy artifacts into the target output directory."""
 
-from __future__ import annotations
-
 import argparse
 import shutil
 import subprocess

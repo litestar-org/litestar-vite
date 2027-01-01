@@ -93,7 +93,7 @@ On application startup (and before CLI asset commands), `VitePlugin` writes `.li
 | `hotFile` | `string` | `PathConfig.hot_file` | Relative file name inside `bundleDir` where the running Vite server writes its origin URL. |
 | `manifest` | `string` | `PathConfig.manifest_name` | Vite asset manifest filename inside `bundleDir`. |
 | `mode` | <code>"spa" &#124; "template" &#124; "hybrid" &#124; "framework" &#124; "external"</code> | `ViteConfig.mode` | Resolved operating mode. |
-| `proxyMode` | <code>"vite" &#124; "direct" &#124; "proxy" &#124; null</code> | `RuntimeConfig.proxy_mode` | Active development proxy strategy (`null` when disabled). |
+| `proxyMode` | <code>"vite" &#124; "proxy" &#124; null</code> | `RuntimeConfig.proxy_mode` | Active development proxy strategy (`null` when disabled). |
 | `host` | `string` | `RuntimeConfig.host` | Vite dev server bind address (`"127.0.0.1"` by default). |
 | `port` | `number` | `RuntimeConfig.port` | Vite dev server port (`5173` by default). |
 | `ssrOutDir` | <code>string &#124; null</code> | `PathConfig.ssr_output_dir` | Output directory for compiled SSR bundles. |

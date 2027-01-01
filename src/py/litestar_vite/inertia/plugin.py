@@ -46,9 +46,7 @@ class InertiaPlugin(InitPlugin):
         ```python
         from litestar_vite.inertia import InertiaPlugin, InertiaConfig
 
-        app = Litestar(
-            plugins=[InertiaPlugin(InertiaConfig())],
-        )
+        app = Litestar(plugins=[InertiaPlugin(InertiaConfig())])
         ```
     """
 
@@ -126,10 +124,7 @@ class InertiaPlugin(InitPlugin):
         """
         from litestar.exceptions import HTTPException, ValidationException
 
-        from litestar_vite.inertia.exception_handler import (
-            _register_exception_handlers,  # pyright: ignore[reportPrivateUsage]
-            exception_to_http_response,
-        )
+        from litestar_vite.inertia.exception_handler import _register_exception_handlers, exception_to_http_response
         from litestar_vite.inertia.helpers import DeferredProp, StaticProp
         from litestar_vite.inertia.middleware import InertiaMiddleware
         from litestar_vite.inertia.precognition import create_precognition_exception_handler
@@ -150,15 +145,15 @@ class InertiaPlugin(InitPlugin):
         _register_exception_handlers(exception_handlers=exception_handlers, default_handler=exception_to_http_response)
 
         for exc_key, exc_handler in exception_handlers.items():
-            app_config.exception_handlers.setdefault(exc_key, exc_handler)  # pyright: ignore[reportUnknownMemberType]
+            app_config.exception_handlers.setdefault(exc_key, exc_handler)
         if self.config.precognition:
-            existing_validation_handler: Any = app_config.exception_handlers.get(ValidationException)  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
-            app_config.exception_handlers[ValidationException] = create_precognition_exception_handler(  # pyright: ignore[reportUnknownMemberType]
+            existing_validation_handler: Any = app_config.exception_handlers.get(ValidationException)
+            app_config.exception_handlers[ValidationException] = create_precognition_exception_handler(
                 fallback_handler=existing_validation_handler or exception_to_http_response
             )
-        if app_config.request_class is None:  # pyright: ignore[reportUnknownMemberType]
+        if app_config.request_class is None:
             app_config.request_class = InertiaRequest
-        if app_config.response_class is None:  # pyright: ignore[reportUnknownMemberType]
+        if app_config.response_class is None:
             app_config.response_class = InertiaResponse
         if not any(isinstance(mw, InertiaMiddleware) for mw in app_config.middleware):
             app_config.middleware.append(InertiaMiddleware())
@@ -173,9 +168,9 @@ class InertiaPlugin(InitPlugin):
             (lambda x: x is DeferredProp, lambda t, v: t(v)),
             *(app_config.type_decoders or []),
         ]
-        app_config.lifespan.append(self.lifespan)  # pyright: ignore[reportUnknownMemberType]
+        app_config.lifespan.append(self.lifespan)
 
-        app_config.on_startup.append(  # pyright: ignore[reportUnknownMemberType]
+        app_config.on_startup.append(
             functools.partial(_wrap_app_handlers, component_opt_keys=self.config.component_opt_keys)
         )
 
@@ -216,9 +211,9 @@ async def _resolve_inertia_response_data(data: "Any", request: "Request[Any, Any
 
     if isinstance(data, InertiaResponse):
         await data.resolve_async_props(request)
-        return cast("InertiaResponse[Any]", data)
+        return data
     if isinstance(data, (Response, ASGIResponse)):
-        return cast("Response[Any] | ASGIResponse", data)
+        return data
 
     content: "Any"
     if data is None or isinstance(data, Mapping) or is_pagination_container(data):
@@ -227,15 +222,14 @@ async def _resolve_inertia_response_data(data: "Any", request: "Request[Any, Any
         mapped = _as_inertia_prop_mapping(data)
         content = mapped if mapped is not None else data
 
-    response: InertiaResponse[Any] = InertiaResponse(content=content)
-    response._defer_status_to_handler = True  # pyright: ignore[reportPrivateUsage]
+    response = InertiaResponse[Any](content=content)
+    response._defer_status_to_handler = True
     await response.resolve_async_props(request)
     return response
 
 
 def _wrap_handler_fn(handler: "HTTPRouteHandler") -> None:
-    """Wrap ``handler.fn`` so async Inertia prop callbacks resolve inside the
-    DI ``AsyncExitStack`` frame.
+    """Wrap ``handler.fn`` so async Inertia props resolve inside the DI frame.
 
     Litestar resolves layered ``after_request`` hooks by keeping only
     ``after_request_handlers[-1]`` (see ``litestar/handlers/http_handlers/base.py``),
@@ -252,7 +246,7 @@ def _wrap_handler_fn(handler: "HTTPRouteHandler") -> None:
 
     original = handler.fn
 
-    @functools.wraps(original)  # pyright: ignore[reportUnknownArgumentType]
+    @functools.wraps(original)
     async def wrapped(*args: "Any", **kwargs: "Any") -> "Any":
         result = original(*args, **kwargs)
         if inspect.isawaitable(result):
@@ -264,7 +258,7 @@ def _wrap_handler_fn(handler: "HTTPRouteHandler") -> None:
 
         return await _resolve_inertia_response_data(result, request)
 
-    wrapped._inertia_wrapped = True  # type: ignore[attr-defined]  # pyright: ignore[reportFunctionMemberAccess]
+    wrapped._inertia_wrapped = True  # type: ignore[attr-defined]
     set_handler_fn(handler, wrapped)
     handler.has_sync_callable = False
 

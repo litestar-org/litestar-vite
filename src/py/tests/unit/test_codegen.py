@@ -5,7 +5,7 @@ import shutil
 import subprocess
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Self, cast
 from unittest.mock import patch
 from uuid import UUID
 
@@ -408,7 +408,7 @@ def test_generate_routes_ts_is_valid_typescript(tmp_path: Path, empty: bool) -> 
         return path
 
     @websocket("/updates")
-    async def updates(socket: WebSocket) -> None:
+    async def updates(socket: WebSocket[Any, Any, Any]) -> None:
         await socket.accept()
 
     @get("/schema-status", name="status", include_in_schema=False, opt={"litestar_vite_route": "status"})
@@ -540,9 +540,8 @@ def testts_type_from_openapi_array() -> None:
     assert ts_type_from_openapi({"type": "array", "items": {"type": "integer"}}) == "number[]"
     assert ts_type_from_openapi({"type": "array"}) == "unknown[]"  # No items = unknown[]
     # Nested arrays
-    schema = {"type": "array", "items": {"type": "array", "items": {"type": "number"}}}
+    schema: dict[str, Any] = {"type": "array", "items": {"type": "array", "items": {"type": "number"}}}
     assert ts_type_from_openapi(schema) == "number[][]"
-    # Arrays of unions must be parenthesized
     schema = {"type": "array", "items": {"anyOf": [{"type": "string"}, {"type": "integer"}]}}
     assert ts_type_from_openapi(schema) == "(number | string)[]"
 
@@ -1071,7 +1070,7 @@ def test_websocket_route_metadata_and_codegen() -> None:
         return {"ok": "1"}
 
     @websocket("/ws/notifications", name="notifications_ws")
-    async def notifications_ws(socket: WebSocket) -> None:
+    async def notifications_ws(socket: WebSocket[Any, Any, Any]) -> None:
         await socket.accept()
 
     @websocket_listener("/ws/chat/{room_id:str}")
@@ -1273,7 +1272,7 @@ def test_hidden_route_codegen_requires_a_named_handler_opt_in() -> None:
         return {}
 
     @websocket("/ws", name="private_ws", opt={"include_in_schema": False, "litestar_vite_route": "private_ws"})
-    async def private_ws(socket: WebSocket) -> None:
+    async def private_ws(socket: WebSocket[Any, Any, Any]) -> None:
         await socket.accept()
 
     app = Litestar([
@@ -1345,7 +1344,7 @@ def test_mixed_http_and_websocket_route_name_collision_fails() -> None:
         return []
 
     @websocket("/ws/events", name="events")
-    async def stream_events(socket: WebSocket) -> None:
+    async def stream_events(socket: WebSocket[Any, Any, Any]) -> None:
         await socket.accept()
 
     with pytest.raises(ValueError, match=r"events.*GET /events.*WS /ws/events"):
@@ -1356,7 +1355,6 @@ def test_hidden_route_opt_in_layer_inheritance_behavior() -> None:
     class HiddenController(Controller):
         path = "/ctrl"
         include_in_schema = False
-        opt = {"litestar_vite_route": "from_controller"}
 
         @get("/item", name="from_controller")
         async def from_controller(self) -> dict[str, str]:
@@ -1365,6 +1363,8 @@ def test_hidden_route_opt_in_layer_inheritance_behavior() -> None:
         @get("/other", name="other_controller_item")
         async def other_controller_item(self) -> dict[str, str]:
             return {}
+
+    HiddenController.opt = {"litestar_vite_route": "from_controller"}
 
     @get("/app-hidden", name="from_app", include_in_schema=False)
     async def from_app() -> dict[str, str]:
@@ -1559,7 +1559,7 @@ def test_generated_tauri_routes_factory_is_per_origin_and_strictly_typed(tmp_pat
         return book_id
 
     @websocket("/ws/{room:str}", name="chat")
-    async def chat(socket: WebSocket, room: FromPath[str]) -> None:
+    async def chat(socket: WebSocket[Any, Any, Any], room: FromPath[str]) -> None:
         await socket.accept()
         await socket.send_text(room)
 
@@ -1617,3 +1617,380 @@ if (false) {
         [node, str(out_dir / "assertions.mjs")], cwd=tmp_path, capture_output=True, text=True, check=False, timeout=30
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    ("raw_name", "expected"),
+    [
+        ("User", "User"),
+        ("User-Output", "UserOutput"),
+        ("User-Input", "UserInput"),
+        ("api.v2-User-Output", "apiV2UserOutput"),
+        ("_private_1", "_private_1"),
+        ("$special", "$special"),
+    ],
+)
+def test_sanitize_ts_identifier_folds_valid_openapi_names(raw_name: str, expected: str) -> None:
+    from litestar_vite.codegen._ts import sanitize_ts_identifier
+
+    assert sanitize_ts_identifier(raw_name) == expected
+
+
+@pytest.mark.parametrize(
+    "invalid_name",
+    [
+        "",
+        "123Bad",
+        "Bad;Type",
+        "ValidName\n",
+        "User-",
+        "-User",
+        "User..Output",
+        "../Evil",
+        "User Output",
+        'User"Output',
+        "User{}",
+    ],
+)
+def test_sanitize_ts_identifier_and_ref_reject_invalid_names(invalid_name: str) -> None:
+    from litestar_vite.codegen._ts import sanitize_ts_identifier
+
+    with pytest.raises(ValueError, match="Invalid TypeScript identifier"):
+        sanitize_ts_identifier(invalid_name)
+    with pytest.raises(ValueError, match="Invalid TypeScript identifier"):
+        ts_type_from_openapi({"$ref": f"#/components/schemas/{invalid_name}"})
+
+
+@pytest.mark.parametrize(
+    ("ref_value", "components", "expected"),
+    [
+        ("#/components/schemas/User-Output", None, "UserOutput"),
+        ("#/components/schemas/User-Input", None, "UserInput"),
+        ("#/components/schemas/app_schemas_User-Output", {"User-Output": {"type": "object"}}, "UserOutput"),
+        (
+            "#/components/schemas/app_schemas_Status-Output",
+            {"Status-Output": {"enum": ["open", "closed"]}},
+            '"open" | "closed"',
+        ),
+    ],
+)
+def test_ts_type_from_openapi_resolves_hyphenated_refs(
+    ref_value: str, components: dict[str, Any] | None, expected: str
+) -> None:
+    assert ts_type_from_openapi({"$ref": ref_value}, components_schemas=components) == expected
+
+
+def test_inertia_codegen_handles_hyphenated_component_schemas() -> None:
+    from types import SimpleNamespace
+
+    from litestar.openapi.spec import Reference, Schema
+    from litestar.openapi.spec.enums import OpenAPIType
+
+    from litestar_vite.codegen._inertia import (
+        InertiaPageMetadata,
+        finalize_inertia_pages,
+        infer_inertia_props_type,
+        normalize_type_name,
+        normalize_type_string,
+    )
+    from litestar_vite.codegen._openapi import OpenAPISupport
+
+    assert normalize_type_name("User-Output", {"User-Output"}) == "UserOutput"
+    assert normalize_type_name("app_models_User-Output", {"User-Output"}) == "UserOutput"
+    assert normalize_type_name("User-Input", set()) == "UserInput"
+    assert normalize_type_string("any | app_models_User-Output", {"User-Output"}) == "any | UserOutput"
+
+    @get("/users", opt={"component": "Users/Index"}, sync_to_thread=False)
+    def users_page() -> dict[str, Any]:
+        return {}
+
+    app = Litestar([users_page])
+    handler = next(
+        handler
+        for route in app.routes
+        for handler in getattr(route, "route_handlers", ())
+        if getattr(handler, "handler_name", None) == "users_page"
+    )
+    array_schema = Schema(type=OpenAPIType.ARRAY, items=Reference(ref="#/components/schemas/User-Output"))
+    stub_creator = SimpleNamespace(for_field_definition=lambda _field: array_schema)
+    page_refs: dict[str, Reference] = {}
+    page_dicts: dict[str, dict[str, Any]] = {}
+    inferred = infer_inertia_props_type(
+        "Users/Index", handler, stub_creator, page_refs, page_dicts, fallback_type="unknown"
+    )
+    assert inferred == "UserOutput[]"
+
+    openapi_schema: dict[str, Any] = {
+        "components": {
+            "schemas": {
+                "User-Output": {"type": "object", "properties": {"role": {"$ref": "#/components/schemas/Role-Output"}}},
+                "Role-Output": {"type": "object", "properties": {"name": {"type": "string"}}},
+            }
+        }
+    }
+    fake_registry = SimpleNamespace(generate_components_schemas=dict)
+    support = OpenAPISupport(
+        openapi_schema=openapi_schema,
+        context=cast("Any", SimpleNamespace(schema_registry=fake_registry)),
+        schema_creator=cast("Any", stub_creator),
+    )
+    page = InertiaPageMetadata(
+        component="Users/Show", route_path="/users/{id}", schema_ref="#/components/schemas/app_models_User-Output"
+    )
+    finalize_inertia_pages([page], openapi_support=support, page_schema_refs={}, page_schema_dicts={})
+    assert page.ts_type == "UserOutput"
+    assert page.props_type == "UserOutput"
+    assert page.custom_types == ["RoleOutput", "UserOutput"]
+
+
+def test_try_create_openapi_context_forwards_litestar3_encode_mode_and_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    import importlib
+    from types import SimpleNamespace
+
+    from litestar_vite.codegen import _openapi as openapi_mod
+
+    captured_context_kwargs: dict[str, Any] = {}
+    captured_creator_kwargs: dict[str, Any] = {}
+
+    class _FakeTypePlugin:
+        pass
+
+    fake_type_plugin = _FakeTypePlugin()
+    fake_plugins_mod = SimpleNamespace(TypePlugin=_FakeTypePlugin)
+    real_import_module = importlib.import_module
+    monkeypatch.setattr(
+        openapi_mod.importlib,
+        "import_module",
+        lambda name: fake_plugins_mod if name == "litestar.plugins" else real_import_module(name),
+    )
+
+    class _FakeContext:
+        def __init__(self, openapi_config: Any, plugins: Any, type_plugins: Any = ()) -> None:
+            self.type_plugins = type_plugins
+            captured_context_kwargs.update(openapi_config=openapi_config, plugins=plugins, type_plugins=type_plugins)
+
+    class _FakeCreator:
+        def __init__(
+            self,
+            *,
+            schema_mode: str = "decode",
+            type_plugins: Any = (),
+            plugin_configs_number: int = 0,
+            handler_type_encoders: Any = None,
+            signature_namespace: Any = None,
+        ) -> None:
+            captured_creator_kwargs.update(
+                schema_mode=schema_mode,
+                type_plugins=type_plugins,
+                plugin_configs_number=plugin_configs_number,
+                handler_type_encoders=handler_type_encoders,
+                signature_namespace=signature_namespace,
+            )
+
+        @classmethod
+        def from_openapi_context(cls, context: Any, plugin_configs: Any = (), **kwargs: Any) -> Self:
+            captured_creator_kwargs["plugin_configs_arg"] = plugin_configs
+            return cls(type_plugins=context.type_plugins, **kwargs)
+
+    monkeypatch.setattr(openapi_mod, "get_openapi_context_types", lambda: (_FakeContext, _FakeCreator))
+    plugin_cfg = (SimpleNamespace(plugin_class=_FakeTypePlugin, alters_schema=lambda _mode: True),)
+    encoders = {int: str}
+    sig_ns = {"Custom": str}
+    fake_app = SimpleNamespace(
+        openapi_config=object(),
+        plugins=SimpleNamespace(
+            openapi=(), get_configurable=lambda cls: (fake_type_plugin,) if cls is _FakeTypePlugin else ()
+        ),
+        plugin_configs=plugin_cfg,
+        type_encoders=encoders,
+        signature_namespace=sig_ns,
+    )
+
+    context, creator = openapi_mod.try_create_openapi_context(cast("Any", fake_app))
+    assert context is not None
+    assert creator is not None
+    assert captured_context_kwargs["type_plugins"] == (fake_type_plugin,)
+    assert captured_creator_kwargs["schema_mode"] == "encode"
+    assert captured_creator_kwargs["plugin_configs_arg"] == plugin_cfg
+    assert captured_creator_kwargs["handler_type_encoders"] == encoders
+    assert captured_creator_kwargs["signature_namespace"] == sig_ns
+
+
+def test_resolve_page_props_field_definition_uses_replace_for_handler_overrides() -> None:
+    from types import SimpleNamespace
+
+    from litestar_vite.codegen._openapi import resolve_page_props_field_definition
+
+    replace_calls: list[dict[str, Any]] = []
+    registry_mappings: list[dict[Any, Any]] = []
+    field_calls: list[str] = []
+
+    class _FakeTypePlugin:
+        pass
+
+    type_plugin = _FakeTypePlugin()
+    handler_cfg = SimpleNamespace(plugin_class=_FakeTypePlugin, alters_schema=lambda mode: mode == "encode")
+
+    class _FakeRegistry:
+        def get_plugin_configs_number(self, mapping: dict[Any, Any]) -> int:
+            registry_mappings.append(mapping)
+            return 7 if mapping else 0
+
+    class _V3Creator:
+        __slots__ = (
+            "handler_type_encoders",
+            "plugin_configs_number",
+            "schema_mode",
+            "schema_registry",
+            "signature_namespace",
+            "type_plugins",
+        )
+
+        def __init__(
+            self,
+            *,
+            schema_registry: Any = None,
+            type_plugins: tuple[Any, ...] = (),
+            schema_mode: str = "encode",
+            plugin_configs_number: int = 0,
+            handler_type_encoders: Any = None,
+            signature_namespace: Any = None,
+        ) -> None:
+            self.schema_registry = schema_registry or _FakeRegistry()
+            self.type_plugins = type_plugins
+            self.schema_mode = schema_mode
+            self.plugin_configs_number = plugin_configs_number
+            self.handler_type_encoders = handler_type_encoders
+            self.signature_namespace = signature_namespace
+
+        def replace(self, **changes: Any) -> Self:
+            replace_calls.append(dict(changes))
+            slots = {slot: getattr(self, slot) for slot in self.__slots__}
+            return type(self)(**{**slots, **changes})
+
+        def for_field_definition(self, field_definition: Any) -> dict[str, Any]:
+            del field_definition
+            field_calls.append(f"pc={self.plugin_configs_number}")
+            return {"type": "string"}
+
+    @get("/typed-page", type_encoders={UUID: str}, signature_namespace={"Custom": str}, sync_to_thread=False)
+    def typed_page() -> dict[str, Any]:
+        return {}
+
+    app = Litestar([typed_page])
+    handler = next(
+        handler
+        for route in app.routes
+        for handler in getattr(route, "route_handlers", ())
+        if getattr(handler, "handler_name", None) == "typed_page"
+    )
+    handler_proxy = SimpleNamespace(
+        parsed_fn_signature=handler.parsed_fn_signature,
+        resolve_return_dto=handler.resolve_return_dto,
+        resolve_type_encoders=handler.resolve_type_encoders,
+        type_encoders=handler.type_encoders,
+        signature_namespace={"Custom": str},
+        plugin_configs=(handler_cfg,),
+        return_dto=None,
+    )
+    base_creator = _V3Creator(type_plugins=(type_plugin,), schema_mode="encode", plugin_configs_number=0)
+    _field_def, result = resolve_page_props_field_definition(cast("Any", handler_proxy), cast("Any", base_creator))
+    assert cast("Any", result) == {"type": "string"}
+    assert field_calls == ["pc=7"]
+    assert len(replace_calls) == 1
+    assert UUID in replace_calls[0]["handler_type_encoders"]
+    assert replace_calls[0]["signature_namespace"] == {"Custom": str}
+    assert replace_calls[0]["plugin_configs_number"] == 7
+    assert registry_mappings == [{type_plugin: handler_cfg}]
+
+
+def test_extract_inertia_pages_honors_litestar3_plugin_configs_and_type_encoders() -> None:
+    """On Litestar 3, hidden Inertia pages apply route plugin_configs and handler_type_encoders."""
+    import importlib
+
+    from litestar_vite._compat import HAS_V3_DI
+    from litestar_vite.codegen import extract_inertia_pages
+
+    if not HAS_V3_DI:
+        pytest.skip("Requires Litestar 3 SchemaCreator plugin_configs support")
+
+    try:
+        from pydantic import BaseModel, Field
+    except ImportError:
+        pytest.skip("Requires pydantic")
+
+    pydantic_plugins = importlib.import_module("litestar.plugins.pydantic")
+    pydantic_config_cls = getattr(pydantic_plugins, "PydanticConfig", None)
+    if pydantic_config_cls is None:
+        pytest.skip("Requires Litestar 3 PydanticConfig")
+
+    class _ChildBadge(BaseModel):
+        badge_label: str = Field(alias="badgeLabel", serialization_alias="badge_alias")
+
+    class _AliasedPageProps(BaseModel):
+        display_name: str = Field(alias="displayName", serialization_alias="display_alias")
+        badge: _ChildBadge
+
+    @get(
+        "/hidden-aliased",
+        name="hidden_aliased",
+        opt={"component": "AliasedPage", "litestar_vite_route": "hidden_aliased"},
+        include_in_schema=False,
+        plugin_configs=[pydantic_config_cls(by_alias=True)],
+        sync_to_thread=False,
+    )
+    def hidden_aliased() -> _AliasedPageProps:
+        return _AliasedPageProps(displayName="Ada", badge=_ChildBadge(badgeLabel="pro"))
+
+    @get(
+        "/hidden-plain",
+        name="hidden_plain",
+        opt={"component": "PlainPage", "litestar_vite_route": "hidden_plain"},
+        include_in_schema=False,
+        sync_to_thread=False,
+    )
+    def hidden_plain() -> _AliasedPageProps:
+        return _AliasedPageProps(displayName="Ada", badge=_ChildBadge(badgeLabel="pro"))
+
+    app = Litestar([hidden_aliased, hidden_plain])
+    openapi_schema = app.openapi_schema.to_schema()
+    assert not any("AliasedPageProps" in name for name in openapi_schema.get("components", {}).get("schemas", {}))
+    pages = {page.component: page for page in extract_inertia_pages(app, openapi_schema=openapi_schema)}
+
+    assert "AliasedPage" in pages
+    assert "PlainPage" in pages
+    schemas = openapi_schema.get("components", {}).get("schemas", {})
+    aliased_props = pages["AliasedPage"].props_type or ""
+    plain_props = pages["PlainPage"].props_type or ""
+    if schemas:
+        aliased_key = next(
+            name
+            for name, schema in schemas.items()
+            if "AliasedPageProps" in name and "display_alias" in schema.get("properties", {})
+        )
+        plain_key = next(
+            name
+            for name, schema in schemas.items()
+            if "AliasedPageProps" in name and "display_name" in schema.get("properties", {})
+        )
+        assert aliased_key != plain_key
+        assert "display_alias" in schemas[aliased_key]["properties"]
+        assert "display_name" not in schemas[aliased_key]["properties"]
+        assert "display_name" in schemas[plain_key]["properties"]
+        assert "display_alias" not in schemas[plain_key]["properties"]
+    else:
+        assert "display_alias" in aliased_props
+        assert "display_name" not in aliased_props
+        assert "display_name" in plain_props
+        assert "display_alias" not in plain_props
+
+
+@pytest.mark.parametrize("openapi_schema", [{"paths": None}, {"paths": {"/x": None}}, {"paths": "invalid"}])
+def test_update_params_from_openapi_handles_non_dict_paths(openapi_schema: dict[str, Any]) -> None:
+    from litestar_vite.codegen._routes import _update_params_from_openapi
+
+    params = {"id": "string"}
+    query_params: dict[str, str] = {}
+    _update_params_from_openapi(params, query_params, openapi_schema, "/x", ["GET"])
+    assert params == {"id": "string"}
+    assert query_params == {}

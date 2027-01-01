@@ -27,15 +27,6 @@ MergeStrategy = Literal["append", "prepend", "deep"]
 _SNAKE_CASE_PATTERN = re.compile(r"_([a-z])")
 
 
-def _empty_flash_factory() -> "dict[str, list[str]]":
-    """Return an empty flash dict with proper type annotation.
-
-    Returns:
-        Empty dict[str, list[str]] for flash messages.
-    """
-    return {}
-
-
 def to_camel_case(snake_str: str) -> str:
     """Convert snake_case string to camelCase.
 
@@ -70,9 +61,9 @@ def _convert_value(value: Any) -> Any:
     if _is_dataclass_instance(value):
         return to_inertia_dict(value)
     if isinstance(value, dict):
-        return {k: _convert_value(v) for k, v in value.items()}  # pyright: ignore[reportUnknownVariableType]
+        return {k: _convert_value(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
-        return type(value)(_convert_value(v) for v in value)  # pyright: ignore[reportUnknownArgumentType,reportUnknownVariableType]
+        return type(value)(_convert_value(v) for v in value)
     return value
 
 
@@ -164,6 +155,7 @@ class ScrollPagination(Generic[T]):
             ```python
             from dataclasses import dataclass
 
+
             @dataclass
             class OffsetPage:
                 items: list[int]
@@ -171,12 +163,14 @@ class ScrollPagination(Generic[T]):
                 offset: int
                 total: int
 
+
             @dataclass
             class ClassicPage:
                 items: list[int]
                 page_size: int
                 current_page: int
                 total_pages: int
+
 
             offset_page = OffsetPage(items=[1, 2, 3], limit=10, offset=20, total=100)
             scroll = ScrollPagination.create_from(offset_page)
@@ -186,51 +180,51 @@ class ScrollPagination(Generic[T]):
             ```
         """
         items = pagination.items
-        if meta := _extract_offset_pagination(pagination, items):
+        if meta := cls._extract_offset_pagination(pagination, items):
             total, limit, offset = meta
             return cls(items=items, total=total, limit=limit, offset=offset)
-        if meta := _extract_classic_pagination(pagination, items):
+        if meta := cls._extract_classic_pagination(pagination):
             total, limit, offset = meta
             return cls(items=items, total=total, limit=limit, offset=offset)
         return cls(items=items, total=len(items), limit=len(items), offset=0)
 
+    @staticmethod
+    def _extract_offset_pagination(pagination: Any, items: list[Any]) -> tuple[int, int, int] | None:
+        try:
+            limit = pagination.limit
+            offset = pagination.offset
+        except AttributeError:
+            return None
 
-def _extract_offset_pagination(pagination: Any, items: list[Any]) -> tuple[int, int, int] | None:
-    try:
-        limit = pagination.limit
-        offset = pagination.offset
-    except AttributeError:
-        return None
+        try:
+            total = pagination.total
+        except AttributeError:
+            total = len(items)
 
-    try:
-        total = pagination.total
-    except AttributeError:
-        total = len(items)
+        if not (isinstance(limit, int) and isinstance(offset, int) and isinstance(total, int)):
+            return None
 
-    if not (isinstance(limit, int) and isinstance(offset, int) and isinstance(total, int)):
-        return None
+        return total, limit, offset
 
-    return total, limit, offset
+    @staticmethod
+    def _extract_classic_pagination(pagination: Any) -> tuple[int, int, int] | None:
+        try:
+            page_size = pagination.page_size
+            current_page = pagination.current_page
+        except AttributeError:
+            return None
 
+        try:
+            total_pages = pagination.total_pages
+        except AttributeError:
+            total_pages = 1
 
-def _extract_classic_pagination(pagination: Any, items: list[Any]) -> tuple[int, int, int] | None:
-    try:
-        page_size = pagination.page_size
-        current_page = pagination.current_page
-    except AttributeError:
-        return None
+        if not (isinstance(page_size, int) and isinstance(current_page, int) and isinstance(total_pages, int)):
+            return None
 
-    try:
-        total_pages = pagination.total_pages
-    except AttributeError:
-        total_pages = 1
-
-    if not (isinstance(page_size, int) and isinstance(current_page, int) and isinstance(total_pages, int)):
-        return None
-
-    offset = (current_page - 1) * page_size
-    total = total_pages * page_size
-    return total, page_size, offset
+        offset = (current_page - 1) * page_size
+        total = total_pages * page_size
+        return total, page_size, offset
 
 
 @dataclass
@@ -263,7 +257,7 @@ class PageProps(Generic[T]):
     """Metadata mapping for props resolved once and cached client-side across navigations."""
     scroll_props: "dict[str, ScrollPropsConfig] | None" = None
     """Infinite scroll pagination metadata keyed by prop name."""
-    flash: "dict[str, list[str]]" = field(default_factory=_empty_flash_factory)
+    flash: "dict[str, list[str]]" = field(default_factory=dict)
     """Top-level flash messages grouped by category (`v2.3+`, excluded from history state)."""
 
     def to_dict(self) -> dict[str, Any]:

@@ -5,8 +5,6 @@ bridge fields such as ``appUrl``. This helper resolves and parses that file with
 mtime-based caching.
 """
 
-from __future__ import annotations
-
 import json
 import os
 import time

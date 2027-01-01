@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { detectExecutor, resolveInstallHint, resolvePackageExecutor, resolvePackageExecutorArgv } from "../src/install-hint"
+import { detectExecutor, resolveInstallHint, resolvePackageExecutorArgv } from "../src/install-hint"
 import fixtureData from "./__fixtures__/executor-argv-parity.json"
 
 // Mock fs module
@@ -269,124 +269,6 @@ describe("install-hint", () => {
     })
   })
 
-  describe("resolvePackageExecutor", () => {
-    it("returns npx by default", () => {
-      const executor = resolvePackageExecutor("@hey-api/openapi-ts -i schema.json")
-
-      expect(executor).toBe("npx @hey-api/openapi-ts -i schema.json")
-    })
-
-    it("returns bunx for bun runtime", () => {
-      process.env.LITESTAR_VITE_RUNTIME = "bun"
-
-      const executor = resolvePackageExecutor("@hey-api/openapi-ts")
-
-      expect(executor).toBe("bunx @hey-api/openapi-ts")
-    })
-
-    it("returns bunx for BUN runtime (case insensitive)", () => {
-      process.env.LITESTAR_VITE_RUNTIME = "BUN"
-
-      const executor = resolvePackageExecutor("@hey-api/openapi-ts")
-
-      expect(executor).toBe("bunx @hey-api/openapi-ts")
-    })
-
-    it("returns deno run for deno runtime", () => {
-      process.env.LITESTAR_VITE_RUNTIME = "deno"
-
-      const executor = resolvePackageExecutor("@hey-api/openapi-ts")
-
-      expect(executor).toBe("deno run -A npm:@hey-api/openapi-ts")
-    })
-
-    it("returns pnpm dlx for pnpm runtime", () => {
-      process.env.LITESTAR_VITE_RUNTIME = "pnpm"
-
-      const executor = resolvePackageExecutor("@hey-api/openapi-ts")
-
-      expect(executor).toBe("pnpm dlx @hey-api/openapi-ts")
-    })
-
-    it("returns yarn dlx for yarn runtime", () => {
-      process.env.LITESTAR_VITE_RUNTIME = "yarn"
-
-      const executor = resolvePackageExecutor("@hey-api/openapi-ts")
-
-      expect(executor).toBe("yarn dlx @hey-api/openapi-ts")
-    })
-
-    it("prefers explicit executor over env var", () => {
-      process.env.LITESTAR_VITE_RUNTIME = "yarn"
-
-      const executor = resolvePackageExecutor("@hey-api/openapi-ts", "bun")
-
-      expect(executor).toBe("bunx @hey-api/openapi-ts")
-    })
-
-    it("uses env var when executor is undefined", () => {
-      process.env.LITESTAR_VITE_RUNTIME = "pnpm"
-
-      const executor = resolvePackageExecutor("@hey-api/openapi-ts", undefined)
-
-      expect(executor).toBe("pnpm dlx @hey-api/openapi-ts")
-    })
-
-    it("uses detected executor when executor is empty string", () => {
-      vi.mocked(fs.existsSync).mockImplementation((p) => String(p).includes("pnpm-lock.yaml"))
-
-      const executor = resolvePackageExecutor("@hey-api/openapi-ts", "")
-
-      // Empty string triggers lockfile detection
-      expect(executor).toBe("pnpm dlx @hey-api/openapi-ts")
-    })
-
-    it("handles unknown runtime as npx", () => {
-      process.env.LITESTAR_VITE_RUNTIME = "unknown-runtime"
-
-      const executor = resolvePackageExecutor("@hey-api/openapi-ts")
-
-      expect(executor).toBe("npx @hey-api/openapi-ts")
-    })
-
-    it("handles unknown explicit executor as npx", () => {
-      const executor = resolvePackageExecutor("@hey-api/openapi-ts", "unknown")
-
-      expect(executor).toBe("npx @hey-api/openapi-ts")
-    })
-
-    it("works with package command containing arguments", () => {
-      process.env.LITESTAR_VITE_RUNTIME = "bun"
-
-      const executor = resolvePackageExecutor("@hey-api/openapi-ts -i /path/to/schema.json -o src/types -c @hey-api/client-fetch")
-
-      expect(executor).toBe("bunx @hey-api/openapi-ts -i /path/to/schema.json -o src/types -c @hey-api/client-fetch")
-    })
-
-    it("handles 'node' as explicit executor (default)", () => {
-      const executor = resolvePackageExecutor("@hey-api/openapi-ts", "node")
-
-      expect(executor).toBe("npx @hey-api/openapi-ts")
-    })
-
-    it("detects bun from lockfile when no env var set", () => {
-      vi.mocked(fs.existsSync).mockImplementation((p) => String(p).includes("bun.lockb"))
-
-      const executor = resolvePackageExecutor("@hey-api/openapi-ts")
-
-      expect(executor).toBe("bunx @hey-api/openapi-ts")
-    })
-
-    it("reads from .litestar.json when available", () => {
-      vi.mocked(fs.existsSync).mockImplementation((p) => String(p).includes(".litestar.json"))
-      vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ executor: "yarn" }))
-
-      const executor = resolvePackageExecutor("@hey-api/openapi-ts")
-
-      expect(executor).toBe("yarn dlx @hey-api/openapi-ts")
-    })
-  })
-
   describe("resolvePackageExecutorArgv", () => {
     it("returns argv for node package execution without shell joining", () => {
       expect(resolvePackageExecutorArgv(["@hey-api/openapi-ts@0.99.0", "-i", "schema.json"])).toEqual(["npx", "@hey-api/openapi-ts@0.99.0", "-i", "schema.json"])
@@ -466,7 +348,7 @@ describe("install-hint", () => {
       ).toEqual(["bunx", "--package", "litestar-vite-plugin@0.34.0", "litestar-vite-typegen", ...args])
     })
 
-    it("returns package-manager specific argv without changing resolvePackageExecutor string output", () => {
+    it("returns package-manager specific argv", () => {
       expect(resolvePackageExecutorArgv(["@hey-api/openapi-ts@0.99.0", "--file", "openapi-ts.config.ts"], "pnpm")).toEqual([
         "pnpm",
         "dlx",
@@ -476,6 +358,37 @@ describe("install-hint", () => {
       ])
       expect(resolvePackageExecutorArgv(["@hey-api/openapi-ts@0.99.0"], "bun")).toEqual(["bunx", "@hey-api/openapi-ts@0.99.0"])
       expect(resolvePackageExecutorArgv(["@hey-api/openapi-ts@0.99.0"], "yarn")).toEqual(["yarn", "dlx", "@hey-api/openapi-ts@0.99.0"])
+    })
+
+    it.each([
+      ["bun", ["bunx", "@hey-api/openapi-ts"]],
+      ["BUN", ["bunx", "@hey-api/openapi-ts"]],
+      ["deno", ["deno", "run", "-A", "npm:@hey-api/openapi-ts"]],
+      ["pnpm", ["pnpm", "dlx", "@hey-api/openapi-ts"]],
+      ["yarn", ["yarn", "dlx", "@hey-api/openapi-ts"]],
+      ["unknown-runtime", ["npx", "@hey-api/openapi-ts"]],
+    ] as const)("resolves LITESTAR_VITE_RUNTIME=%s when executor is omitted", (runtime, expected) => {
+      process.env.LITESTAR_VITE_RUNTIME = runtime
+      expect(resolvePackageExecutorArgv(["@hey-api/openapi-ts"])).toEqual(expected)
+    })
+
+    it("prefers explicit executor over env var and falls back for empty or unknown values", () => {
+      process.env.LITESTAR_VITE_RUNTIME = "yarn"
+      expect(resolvePackageExecutorArgv(["@hey-api/openapi-ts"], "bun")).toEqual(["bunx", "@hey-api/openapi-ts"])
+      expect(resolvePackageExecutorArgv(["@hey-api/openapi-ts"], "unknown")).toEqual(["npx", "@hey-api/openapi-ts"])
+      process.env.LITESTAR_VITE_RUNTIME = undefined
+      vi.mocked(fs.existsSync).mockImplementation((p) => String(p).includes("pnpm-lock.yaml"))
+      expect(resolvePackageExecutorArgv(["@hey-api/openapi-ts"], "")).toEqual(["pnpm", "dlx", "@hey-api/openapi-ts"])
+    })
+
+    it("reads executor from .litestar.json when env var and explicit executor are unset", () => {
+      vi.mocked(fs.existsSync).mockImplementation((p) => String(p).includes(".litestar.json"))
+      vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ executor: "yarn" }))
+      expect(resolvePackageExecutorArgv(["@hey-api/openapi-ts"])).toEqual(["yarn", "dlx", "@hey-api/openapi-ts"])
+    })
+
+    it("returns bare deno run argv when no args or packageSpec are provided", () => {
+      expect(resolvePackageExecutorArgv([], "deno")).toEqual(["deno", "run", "-A"])
     })
 
     it("keeps package-manager fallback argv compatible with explicit package specs", () => {

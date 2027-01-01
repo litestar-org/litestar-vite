@@ -8,9 +8,9 @@ This ensures we test the real production workflow via the Litestar CLI.
 import httpx
 import pytest
 
-from .conftest import E2E_TEST_TIMEOUT
-from .health_check import check_api_response, check_html_response
-from .server_manager import SSR_EXAMPLES, ExampleServer
+from tests.e2e.conftest import E2E_TEST_TIMEOUT
+from tests.e2e.health_check import check_api_response, check_html_response
+from tests.e2e.server_manager import SSR_EXAMPLES, ExampleServer
 
 # Production tests get extra time for asset building
 PRODUCTION_TIMEOUT = E2E_TEST_TIMEOUT * 2  # 120 seconds

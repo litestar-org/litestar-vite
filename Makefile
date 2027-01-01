@@ -22,7 +22,6 @@ INFO := $(shell printf "$(BLUE)ℹ$(NC)")
 OK := $(shell printf "$(GREEN)✓$(NC)")
 WARN := $(shell printf "$(YELLOW)⚠$(NC)")
 ERROR := $(shell printf "$(RED)✖$(NC)")
-NODEENV ?= 0
 EXTRAS ?=
 UV_SYNC_EXTRAS := $(foreach extra,$(EXTRAS),--extra $(extra))
 
@@ -153,7 +152,7 @@ pre-release:                                       ## Start a pre-release: make 
 .PHONY: clean
 clean:                                              ## Cleanup temporary build artifacts
 	@echo "${INFO} Cleaning working directory... 🧹"
-	@rm -rf pytest_cache .ruff_cache .hypothesis build/ dist/ .eggs/ .coverage coverage.xml coverage.json htmlcov/ .pytest_cache tests/.pytest_cache tests/**/.pytest_cache .mypy_cache .unasyncd_cache/ .auto_pytabs_cache node_modules docs-build coverage >/dev/null 2>&1
+	@rm -rf pytest_cache .ruff_cache .hypothesis build/ dist/ .eggs/ .coverage coverage.xml coverage.json htmlcov/ .pytest_cache tests/.pytest_cache tests/**/.pytest_cache .mypy_cache node_modules docs-build coverage >/dev/null 2>&1
 	@rm -f .litestar*.json >/dev/null 2>&1 || true
 	@if [ "$(KEEP_PACKAGE_LOCK)" != "1" ]; then rm -f package-lock.json; fi
 	@find . -name '*.egg-info' -exec rm -rf {} + >/dev/null 2>&1
@@ -207,32 +206,14 @@ coverage:                                          ## Run tests with coverage re
 # Type Checking
 # -----------------------------------------------------------------------------
 
-.PHONY: mypy
-mypy:                                              ## Run mypy
-	@echo "${INFO} Running mypy... 🔍"
-	@uv run dmypy run
-	@echo "${OK} Mypy checks passed ✨"
-
-.PHONY: mypy-nocache
-mypy-nocache:                                      ## Run Mypy without cache
-	@echo "${INFO} Running mypy without cache... 🔍"
-	@uv run mypy
-	@echo "${OK} Mypy checks passed ✨"
-
-.PHONY: pyright
-pyright:                                           ## Run pyright
-	@echo "${INFO} Running pyright... 🔍"
-	@uv run pyright
-	@echo "${OK} Pyright checks passed ✨"
-
-.PHONY: basedpyright
-basedpyright:                                      ## Run basedpyright
-	@echo "${INFO} Running basedpyright... 🔍"
-	@uv run basedpyright
-	@echo "${OK} Basedpyright checks passed ✨"
+.PHONY: zuban
+zuban:                                             ## Run zuban
+	@echo "${INFO} Running zuban... 🔍"
+	@uv run zuban check
+	@echo "${OK} Zuban checks passed ✨"
 
 .PHONY: type-check
-type-check: mypy pyright                           ## Run all type checking
+type-check: zuban                                  ## Run all type checking
 
 # -----------------------------------------------------------------------------
 # Linting and Formatting

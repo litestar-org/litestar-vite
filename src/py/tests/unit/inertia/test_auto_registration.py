@@ -359,7 +359,7 @@ def test_inertia_plugin_di_provider_noop_on_v2(
     list_deps: list[Any] = [sentinel_dep]
     cast("Any", list_config).dependencies = list_deps
     plugin.on_app_init(list_config)
-    assert list_config.dependencies == [sentinel_dep]
+    assert cast("Any", list_config.dependencies) == [sentinel_dep]
 
 
 @pytest.mark.parametrize(

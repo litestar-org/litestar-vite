@@ -1,7 +1,5 @@
 """Server-Side Rendering (SSR) configuration for development and production IPC."""
 
-from __future__ import annotations
-
 from pathlib import Path
 
 from litestar import Litestar, get

@@ -81,7 +81,7 @@ class InertiaDetails:
         self.request = request
 
     def _get_header_value(self, name: "InertiaHeaders") -> "str | None":
-        """Parse request header
+        """Parse request header.
 
         Check for uri encoded header and unquotes it in readable format.
 
@@ -91,7 +91,6 @@ class InertiaDetails:
         Returns:
             The header value.
         """
-
         if value := self.request.headers.get(name.value.lower()):
             is_uri_encoded = self.request.headers.get(f"{name.value.lower()}-uri-autoencoded") == "true"
             return unquote(value) if is_uri_encoded else value
@@ -103,7 +102,7 @@ class InertiaDetails:
         Returns:
             The route component name, or None if not configured on the handler.
         """
-        rh = self.request.scope.get("route_handler")  # pyright: ignore[reportUnknownMemberType]
+        rh = self.request.scope.get("route_handler")
         if rh:
             inertia_plugin = get_plugin(self.request.app, InertiaPlugin)
             component_opt_keys: "tuple[str, ...]" = (

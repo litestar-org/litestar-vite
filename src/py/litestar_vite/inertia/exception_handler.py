@@ -16,10 +16,7 @@ from litestar.exceptions import (
     NotFoundException,
     PermissionDeniedException,
 )
-from litestar.exceptions.responses import (
-    create_debug_response,  # pyright: ignore[reportUnknownVariableType]
-    create_exception_response,  # pyright: ignore[reportUnknownVariableType]
-)
+from litestar.exceptions.responses import create_debug_response, create_exception_response
 from litestar.response import Response
 from litestar.status_codes import (
     HTTP_400_BAD_REQUEST,
@@ -78,17 +75,14 @@ def exception_to_http_response(request: "Request[UserT, AuthT, StateT]", exc: "E
         if isinstance(exc, HTTPException):
             if exc.status_code >= HTTP_500_INTERNAL_SERVER_ERROR and not is_debug:
                 logger.error("Unhandled server exception (%s)", exc.status_code, exc_info=exc.__cause__ or exc)
-                return cast(
-                    "Response[Any]",
-                    create_exception_response(
-                        request, HTTPException(status_code=exc.status_code, detail="Internal Server Error")
-                    ),
+                return create_exception_response(
+                    request, HTTPException(status_code=exc.status_code, detail="Internal Server Error")
                 )
-            return cast("Response[Any]", create_exception_response(request, exc))
+            return create_exception_response(request, exc)
         if is_debug:
-            return cast("Response[Any]", create_debug_response(request, exc))
+            return create_debug_response(request, exc)
         logger.error("Unhandled server exception", exc_info=exc.__cause__ or exc)
-        return cast("Response[Any]", create_exception_response(request, InternalServerException()))
+        return create_exception_response(request, InternalServerException())
     return create_inertia_exception_response(request, exc)
 
 
@@ -109,7 +103,7 @@ def _exception_extra(exc: Exception) -> Any:
     if not isinstance(exc, HTTPException):
         return None
     try:
-        return exc.extra  # pyright: ignore[reportUnknownMemberType]
+        return exc.extra
     except AttributeError:
         return None
 
@@ -128,9 +122,9 @@ def _store_field_errors(request: "Request[Any, Any, Any]", extras: Any, detail: 
         extras: The extras sequence from the exception, typically a list or tuple of error dicts.
         detail: The fallback error detail string or object.
     """
-    if not extras or not isinstance(extras, (list, tuple)):  # pyright: ignore[reportUnknownArgumentType]
+    if not extras or not isinstance(extras, (list, tuple)):
         return
-    for item in extras:  # pyright: ignore[reportUnknownVariableType]
+    for item in extras:
         if not isinstance(item, dict):
             continue
         message: dict[str, str] = cast("dict[str, str]", item)
@@ -276,7 +270,7 @@ def create_inertia_exception_response(request: "Request[UserT, AuthT, StateT]", 
     )
 
 
-def _register_exception_handlers(  # pyright: ignore[reportUnusedFunction]
+def _register_exception_handlers(
     exception_handlers: dict[type[Exception] | int, Any], default_handler: ExceptionHandler
 ) -> None:
     from litestar_vite.typing import (
@@ -329,9 +323,10 @@ def _make_exception_handler(
 ) -> ExceptionHandler:
     def exception_handler(request: Request[Any, Any, Any], exc: Exception) -> Response[Any]:
         detail = _exception_detail(exc)
-        if isinstance(exc, not_found_exceptions):
-            http_exc: HTTPException = NotFoundException(detail=detail or "Not Found")
-        elif isinstance(exc, conflict_exceptions):
+        http_exc: HTTPException
+        if any(isinstance(exc, exc_type) for exc_type in not_found_exceptions):
+            http_exc = NotFoundException(detail=detail or "Not Found")
+        elif any(isinstance(exc, exc_type) for exc_type in conflict_exceptions):
             http_exc = HTTPException(detail=detail, status_code=HTTP_409_CONFLICT)
         else:
             is_debug = bool(getattr(request.app, "debug", False))

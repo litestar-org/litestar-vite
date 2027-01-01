@@ -344,7 +344,7 @@ def _rewrite_message_refs(raw_messages: Any, old_to_new_keys: dict[str, str]) ->
     if not isinstance(raw_messages, list):
         return raw_messages
     new_messages: list[Any] = []
-    for item in cast("list[Any]", raw_messages):
+    for item in raw_messages:
         if isinstance(item, dict):
             msg_dict = cast("dict[str, Any]", item).copy()
             msg_ref = msg_dict.get("$ref")
@@ -442,7 +442,7 @@ def _rewrite_channel_pointers(value: Any, old_to_new_keys: dict[str, str]) -> An
                 result[key] = _rewrite_channel_pointers(item, old_to_new_keys)
         return result
     if isinstance(value, list):
-        return [_rewrite_channel_pointers(item, old_to_new_keys) for item in cast("list[Any]", value)]
+        return [_rewrite_channel_pointers(item, old_to_new_keys) for item in value]
     return value
 
 

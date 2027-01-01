@@ -15,9 +15,13 @@ from litestar import Response
 from litestar.exceptions import NotFoundException, SerializationException
 from litestar.plugins import CLIPlugin, InitPlugin
 from litestar.serialization import decode_json
-from litestar.static_files import create_static_files_router  # pyright: ignore[reportUnknownVariableType]
 
-from litestar_vite._compat import iter_router_handlers, iter_router_http_paths, register_typed_provider
+from litestar_vite._compat import (
+    collect_route_inventory,
+    create_static_files_router_compat,
+    iter_router_handlers,
+    register_typed_provider,
+)
 from litestar_vite.config import JINJA_INSTALLED, TRUE_VALUES, ExternalDevServer, TypeGenConfig, ViteConfig
 from litestar_vite.fragments import FragmentEngine
 from litestar_vite.loader import ViteAssetLoader
@@ -35,8 +39,8 @@ from litestar_vite.plugin._static import (
     StaticPlacement,
     StaticServerConfig,
     StaticServerMount,
+    _StaticAfterRequestHook,
     build_blocked_static_paths,
-    build_static_after_request_hook,
     build_static_before_request_hook,
     directory_has_blocked_static_files,
 )
@@ -58,7 +62,6 @@ if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Generator, Iterable
     from typing import Literal
 
-    import httpx2
     from click import Group
     from litestar import Litestar
     from litestar.config.app import AppConfig
@@ -77,11 +80,7 @@ def _user_has_root_http_handler(route_handlers: "Iterable[ControllerRouterHandle
     proxy must omit the bare ``/`` from its HTTP path list to avoid Litestar raising
     ``Handler already registered for path '/'`` at app construction.
     """
-    return any(
-        route_path.rstrip("/") in {"", "/"}
-        for item in (route_handlers or ())
-        for route_path in iter_router_http_paths(item)
-    )
+    return collect_route_inventory(route_handlers).has_http_path("/")
 
 
 class VitePlugin(InitPlugin, CLIPlugin):
@@ -99,11 +98,7 @@ class VitePlugin(InitPlugin, CLIPlugin):
         from litestar import Litestar
         from litestar_vite import VitePlugin, ViteConfig
 
-        app = Litestar(
-            plugins=[
-                VitePlugin(config=ViteConfig(dev_mode=True))
-            ],
-        )
+        app = Litestar(plugins=[VitePlugin(config=ViteConfig(dev_mode=True))])
         ```
     """
 
@@ -143,7 +138,7 @@ class VitePlugin(InitPlugin, CLIPlugin):
         self._ipc_dev_transports: dict[tuple[str, str, int], Any] = {}
         self._vite_process: "ViteProcess | None" = None
         self._static_files_config: "StaticFilesConfig | None" = static_files_config
-        self._proxy_client: "httpx2.AsyncClient | None" = None
+        self._proxy_client: Any = None
         self._proxy_target: "str | None" = None
         self._route_prefix_cache: tuple[str, ...] | None = None
         self._spa_handler: "AppHandler | None" = None
@@ -196,7 +191,11 @@ class VitePlugin(InitPlugin, CLIPlugin):
             target = (scheme, host, port)
             if target not in self._ipc_dev_transports:
                 self._ipc_dev_transports[target] = TCPStreamIPCTransport(
-                    host=host, port=port, path="/__litestar_ssr__", scheme=scheme
+                    host=host,
+                    port=port,
+                    path="/__litestar_ssr__",
+                    scheme=scheme,
+                    http_backend=self._config.http_backend,
                 )
             return self._ipc_dev_transports[target]
 
@@ -205,9 +204,14 @@ class VitePlugin(InitPlugin, CLIPlugin):
         return self._ipc_transport
 
     @property
-    def proxy_client(self) -> "httpx2.AsyncClient | None":
+    def proxy_client(self) -> Any:
         """Return the pooled development HTTP proxy client, if initialized."""
         return self._proxy_client
+
+    def populate_repl_namespace(self, app: "Litestar") -> dict[str, Any]:
+        """Expose Vite plugin helpers in the ``litestar shell`` REPL namespace."""
+        del app
+        return {"vite_plugin": self, "vite_config": self._config, "vite_asset_loader": self.asset_loader}
 
     @property
     def config(self) -> "ViteConfig":
@@ -227,7 +231,6 @@ class VitePlugin(InitPlugin, CLIPlugin):
         Returns:
             The ViteAssetLoader instance.
         """
-
         if self._asset_loader is None:
             self._asset_loader = ViteAssetLoader.initialize_loader(config=self._config)
         return self._asset_loader
@@ -531,19 +534,16 @@ class VitePlugin(InitPlugin, CLIPlugin):
         from litestar_vite.fragments._jinja import vite_fragment, wrap_fragment_template_handlers
         from litestar_vite.loader import render_asset_tag, render_hmr_client, render_routes, render_static_asset
 
-        template_config = app_config.template_config  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
-        if template_config and isinstance(
-            template_config.engine_instance,  # pyright: ignore[reportUnknownMemberType]
-            JinjaTemplateEngine,
-        ):
-            engine = template_config.engine_instance  # pyright: ignore[reportUnknownMemberType]
+        template_config = app_config.template_config
+        if template_config and isinstance(template_config.engine_instance, JinjaTemplateEngine):
+            engine = template_config.engine_instance
             engine.register_template_callable(key="vite_hmr", template_callable=render_hmr_client)
             engine.register_template_callable(key="vite", template_callable=render_asset_tag)
             engine.register_template_callable(key="vite_asset", template_callable=render_asset_tag)
             engine.register_template_callable(key="vite_static", template_callable=render_static_asset)
             engine.register_template_callable(key="vite_routes", template_callable=render_routes)
             engine.register_template_callable(key="vite_fragment", template_callable=vite_fragment)
-            app_config.on_startup.append(wrap_fragment_template_handlers)  # pyright: ignore[reportUnknownMemberType]
+            app_config.on_startup.append(wrap_fragment_template_handlers)
 
     def _wants_jinja_callables(self, app_config: "AppConfig") -> bool:
         """Decide whether to register Jinja ``vite_*`` callables for this app.
@@ -563,12 +563,12 @@ class VitePlugin(InitPlugin, CLIPlugin):
         """
         if self._config.mode != "template" or not JINJA_INSTALLED:
             return False
-        template_config = app_config.template_config  # pyright: ignore[reportUnknownMemberType,reportUnknownVariableType]
+        template_config = app_config.template_config
         if template_config is None:
             return False
         jinja_template_engine = importlib.import_module("litestar.plugins.jinja").JinjaTemplateEngine
 
-        return isinstance(template_config.engine_instance, jinja_template_engine)  # pyright: ignore[reportUnknownMemberType]
+        return isinstance(template_config.engine_instance, jinja_template_engine)
 
     def _configure_static_files(self, app_config: "AppConfig") -> None:
         """Configure static file serving for Vite assets.
@@ -631,11 +631,11 @@ class VitePlugin(InitPlugin, CLIPlugin):
                 hot_file=self._config.hot_file,
                 user_hook=user_before_request,
             ),
-            "after_request": build_static_after_request_hook(
+            "after_request": _StaticAfterRequestHook(
                 immutable_cache_headers=self._config.immutable_cache_headers, user_hook=user_after_request
             ),
         }
-        router = create_static_files_router(**static_files_config)
+        router = create_static_files_router_compat(**static_files_config)
         for handler in iter_router_handlers(router):
             handler_opt: Any = getattr(handler, "opt", None)
             if isinstance(handler_opt, dict):
@@ -682,6 +682,7 @@ class VitePlugin(InitPlugin, CLIPlugin):
                 root_dir=self._config.root_dir,
                 http2=self._config.http2,
                 plugin=self,
+                http_backend=self._config.http_backend,
             ),
         )
         hmr_path = self._resolve_hmr_path()
@@ -723,8 +724,9 @@ class VitePlugin(InitPlugin, CLIPlugin):
         static_target = external.target if external else None
         ssr_hotfile = hotfile_path if static_target is None else None
 
-        user_owns_root = _user_has_root_http_handler(app_config.route_handlers)
-        http_paths = ["/{path:path}"] if user_owns_root else ["/", "/{path:path}"]
+        inventory = collect_route_inventory(app_config.route_handlers)
+        http_paths = ["/{path:path}"] if inventory.has_http_path("/") else ["/", "/{path:path}"]
+        ws_paths = ["/{path:path}"] if inventory.has_websocket_path("/") else ["/", "/{path:path}"]
 
         app_config.route_handlers.append(
             create_ssr_http_proxy_handler(
@@ -733,9 +735,12 @@ class VitePlugin(InitPlugin, CLIPlugin):
                 http2=external.http2 if external else True,
                 plugin=self,
                 paths=http_paths,
+                http_backend=self._config.http_backend,
             )
         )
-        app_config.route_handlers.append(create_ssr_ws_proxy_handler(target=static_target, hotfile_path=ssr_hotfile))
+        app_config.route_handlers.append(
+            create_ssr_ws_proxy_handler(target=static_target, hotfile_path=ssr_hotfile, paths=ws_paths)
+        )
 
         self._insert_dev_proxy_middleware(
             app_config,
@@ -747,6 +752,7 @@ class VitePlugin(InitPlugin, CLIPlugin):
                 root_dir=self._config.root_dir,
                 http2=self._config.http2,
                 plugin=self,
+                http_backend=self._config.http_backend,
             ),
         )
         hmr_path = self._resolve_hmr_path()
@@ -828,22 +834,9 @@ class VitePlugin(InitPlugin, CLIPlugin):
         if self._wants_jinja_callables(app_config):
             self._configure_jinja_callables(app_config)
 
-        skip_static = (
-            self._config.wants_html_proxy
-            and self._config.is_dev_mode
-            and self._config.runtime.external_dev_server is not None
-        )
-        if self._config.set_static_folders and not skip_static:
-            self._configure_static_files(app_config)
-
         dev_proxy_configured = (
             self._config.is_dev_mode and self._config.proxy_mode is not None and not is_non_serving_assets_cli()
         )
-        if dev_proxy_configured:
-            self._configure_dev_proxy(app_config)
-        elif self._config.set_static_folders:
-            self._configure_disabled_hmr_handler(app_config)
-
         use_spa_handler = self._config.spa_handler and (
             self._config.registers_html_catchall or self._config.wants_html_proxy
         )
@@ -852,15 +845,70 @@ class VitePlugin(InitPlugin, CLIPlugin):
             and not self._config.is_dev_mode
             and self._config.runtime.external_dev_server is not None
         )
+
+        effective_spa_path = self._config.spa_path if self._config.spa_path is not None else "/"
+        spa_owns_root_catchall = use_spa_handler and (effective_spa_path == "/" or self._config.include_root_spa_paths)
+        ssr_owns_root_catchall = dev_proxy_configured and self._config.wants_html_proxy
+        root_static_collides_with_catchall = self._config.asset_url.rstrip("/") == "" and (
+            spa_owns_root_catchall or ssr_owns_root_catchall
+        )
+        skip_static = (
+            self._config.wants_html_proxy
+            and self._config.is_dev_mode
+            and self._config.runtime.external_dev_server is not None
+        ) or root_static_collides_with_catchall
+        if self._config.set_static_folders and not skip_static:
+            self._configure_static_files(app_config)
+
+        if dev_proxy_configured:
+            self._configure_dev_proxy(app_config)
+        elif self._config.set_static_folders:
+            self._configure_disabled_hmr_handler(app_config)
+
         if use_spa_handler:
-            self._spa_handler = AppHandler(self._config, csrf_config=app_config.csrf_config)
-            app_config.route_handlers.append(self._spa_handler.create_route_handler())
+            serve_root_static = (
+                root_static_collides_with_catchall and not self._config.is_dev_mode and self._config.set_static_folders
+            )
+            self._spa_handler = AppHandler(
+                self._config,
+                csrf_config=app_config.csrf_config,
+                serve_root_static=serve_root_static,
+                static_files_config=self._static_files_config,
+            )
+            inventory = collect_route_inventory(app_config.route_handlers)
+            exclude_paths = self._compute_excluded_spa_paths(inventory)
+            spa_route_handler = self._spa_handler.create_route_handler(exclude_paths=exclude_paths)
+            if spa_route_handler is not None:
+                app_config.route_handlers.append(spa_route_handler)
         elif self._config.mode == "hybrid":
             self._spa_handler = AppHandler(self._config, csrf_config=app_config.csrf_config)
 
-        app_config.lifespan.append(self.lifespan)  # pyright: ignore[reportUnknownMemberType]
+        app_config.lifespan.append(self.lifespan)
 
         return app_config
+
+    def _compute_excluded_spa_paths(self, inventory: Any) -> list[str]:
+        """Return candidate SPA paths that collide with existing HTTP handlers or root path params."""
+        effective_spa_path = self._config.spa_path if self._config.spa_path is not None else "/"
+        candidates: list[tuple[str, str, bool]] = []
+        if effective_spa_path and effective_spa_path != "/":
+            base = effective_spa_path.rstrip("/")
+            candidates.append((f"{base}/", base, False))
+            candidates.append((f"{base}/{{path:path}}", base, True))
+            if self._config.include_root_spa_paths:
+                candidates.append(("/", "/", False))
+                candidates.append(("/{path:path}", "/", True))
+        else:
+            candidates.append(("/", "/", False))
+            candidates.append(("/{path:path}", "/", True))
+
+        excluded: list[str] = []
+        for path, prefix, is_catchall in candidates:
+            if inventory.has_http_path(path, methods={"GET", "HEAD"}) or (
+                is_catchall and inventory.has_path_param_at_prefix(prefix)
+            ):
+                excluded.append(path)
+        return excluded
 
     def get_route_prefixes(self, app: "Litestar") -> tuple[str, ...]:
         """Return the immutable route-prefix cache owned by this plugin."""
@@ -1062,7 +1110,7 @@ class VitePlugin(InitPlugin, CLIPlugin):
             )
 
         if self._config.is_dev_mode and self._config.proxy_mode is not None:
-            self._proxy_client = create_proxy_client(http2=self._config.http2)
+            self._proxy_client = create_proxy_client(http2=self._config.http2, http_backend=self._config.http_backend)
 
         try:
             yield

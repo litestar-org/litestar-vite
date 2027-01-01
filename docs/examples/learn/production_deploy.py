@@ -1,7 +1,5 @@
 """Production asset serving, Granian native static placement, and CDN deployment."""
 
-from __future__ import annotations
-
 from pathlib import Path
 
 from litestar import Litestar

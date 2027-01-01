@@ -4,7 +4,7 @@ import json
 import re
 from pathlib import Path
 from time import sleep
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import markupsafe
@@ -20,6 +20,7 @@ from litestar.status_codes import HTTP_200_OK, HTTP_201_CREATED, HTTP_202_ACCEPT
 from litestar.stores.memory import MemoryStore
 from litestar.template.config import TemplateConfig
 from litestar.testing import RequestFactory, create_test_client  # pyright: ignore[reportUnknownVariableType]
+from litestar.types import HTTPScope
 from litestar.utils.scope.state import ScopeState
 
 from litestar_vite.config import InertiaConfig, PathConfig, RuntimeConfig, ViteConfig
@@ -910,7 +911,7 @@ async def test_is_or_contains_lazy_prop() -> None:
 
 
 async def test_filter_deferred_props() -> None:
-    data = {
+    data: dict[str, Any] = {
         "static": "value",
         "deferred": lazy("deferred", "deferred_value"),
         "nested": {"nested_deferred": lazy("nested_deferred", "nested_deferred_value")},
@@ -1069,7 +1070,7 @@ async def test_defer_helper_with_groups() -> None:
 
 async def test_extract_deferred_props() -> None:
     """Test extract_deferred_props extracts group metadata."""
-    props = {
+    props: dict[str, Any] = {
         "users": ["user1", "user2"],  # regular prop
         "teams": defer("teams", lambda: [], group="attributes"),
         "projects": defer("projects", lambda: [], group="attributes"),
@@ -1085,7 +1086,7 @@ async def test_extract_deferred_props() -> None:
 
 async def test_extract_deferred_props_uses_nested_dot_paths() -> None:
     """Test nested deferred props emit v3 dot-path metadata."""
-    props = {
+    props: dict[str, Any] = {
         "profile": {
             "permissions": defer("permissions", lambda: ["read"]),
             "teams": defer("teams", lambda: [], group="attributes"),
@@ -1136,7 +1137,7 @@ async def test_is_merge_prop() -> None:
 
 async def test_extract_merge_props() -> None:
     """Test extract_merge_props extracts strategy metadata."""
-    props = {
+    props: dict[str, Any] = {
         "users": ["user1"],  # regular prop
         "posts": merge("posts", [{"id": 1}]),  # append
         "messages": merge("messages", [], strategy="prepend"),
@@ -1154,7 +1155,7 @@ async def test_extract_merge_props() -> None:
 
 async def test_extract_merge_props_uses_nested_dot_paths() -> None:
     """Test nested merge props emit v3 dot-path metadata."""
-    props = {
+    props: dict[str, Any] = {
         "feed": {
             "posts": merge("posts", [{"id": 1}], match_on="id"),
             "messages": merge("messages", [], strategy="prepend"),
@@ -3020,7 +3021,7 @@ async def test_ssr_request_body_uses_provided_type_encoders() -> None:
 def test_parse_inertia_ssr_payload_rejects_oversized_body() -> None:
     """SSR responses with excessively large body should be rejected to prevent DoS."""
     oversized_body = "x" * (10 * 1024 * 1024 + 1)  # > 10 MiB
-    payload = {"body": oversized_body, "head": []}
+    payload: dict[str, Any] = {"body": oversized_body, "head": []}
     with pytest.raises(ImproperlyConfiguredException, match="exceeds maximum allowed size"):
         _parse_inertia_ssr_payload(payload, "http://localhost:13714/render")
 
@@ -3335,7 +3336,7 @@ def test_render_spa_ssr_branch_passes_page_data() -> None:
     spa_handler._spa_config = None
     vite_plugin = MagicMock(spa_handler=spa_handler)
     request = MagicMock(spec=Request)
-    request.scope = {}
+    request.scope = cast("HTTPScope", {})
     ScopeState.from_scope(request.scope).csrf_token = "csrf-token-123"
     page_props = PageProps[dict[str, Any]](component="Home", url="/", version="v1", props={"greeting": "hi"})
     result = response._render_spa(request, page_props, vite_plugin)

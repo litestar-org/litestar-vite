@@ -268,7 +268,8 @@ def test_jinja_fragment_real_request_and_response_cache(tmp_path: Path, encoding
         assert first.status_code == second.status_code == 200
         expected = "Before <p>café</p> after".encode(encoding)
         assert first.content == second.content == expected
-        assert len(transport.requests) == 1
+        expected_renders = 2 if getattr(Template, "is_cacheable", True) is False else 1
+        assert len(transport.requests) == expected_renders
         if compress:
             assert first.headers["content-encoding"] == "gzip"
         else:
@@ -713,3 +714,10 @@ async def test_wrap_template_converter_uses_compat_and_is_idempotent() -> None:
     result = await first_wrapped(data="payload", marker="yes")
     assert result is data_response
     assert calls == [("payload", {"marker": "yes"})]
+
+
+def test_response_is_cacheable_flags_for_litestar3() -> None:
+    from litestar_vite.handler._routing import _PreloadHTMLResponse
+
+    assert ComponentResponse.is_cacheable is False
+    assert _PreloadHTMLResponse.is_cacheable is False

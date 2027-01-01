@@ -405,7 +405,7 @@ async def test_vite_asset_loader_resolve_html_entry_rereads_hot_file_and_posts_e
     hot = bundle / "hot"
     calls: list[tuple[str, dict[str, object]]] = []
 
-    def fake_post(endpoint: str, payload: dict[str, object], _entry: str, _hot_target: str) -> str:
+    def fake_post(endpoint: str, payload: dict[str, object], _entry: str, _hot_target: str, **_kwargs: object) -> str:
         calls.append((endpoint, payload))
         return "<html>development</html>"
 
@@ -441,16 +441,16 @@ async def test_vite_asset_loader_resolve_html_entry_raises_for_active_stale_serv
     assert str(production) not in str(exc_info.value)
     assert "127.0.0.1" not in str(exc_info.value)
     assert exc_info.value.development_url == "http://127.0.0.1:9"
-    import httpx2
+    import httpx
 
-    assert isinstance(exc_info.value.cause, httpx2.ConnectError)
+    assert isinstance(exc_info.value.cause, httpx.ConnectError)
 
 
 @pytest.mark.anyio
 async def test_vite_asset_loader_resolve_html_entry_reports_upstream_status_without_fallback(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import httpx2
+    import httpx
 
     bundle = tmp_path / "dist"
     bundle.mkdir()
@@ -458,8 +458,8 @@ async def test_vite_asset_loader_resolve_html_entry_reports_upstream_status_with
     production = bundle / "offline.html"
     production.write_text("production")
 
-    client = httpx2.Client(transport=httpx2.MockTransport(lambda _request: httpx2.Response(404, text="Not Found")))
-    monkeypatch.setattr(httpx2, "Client", lambda **_kwargs: client)
+    client = httpx.Client(transport=httpx.MockTransport(lambda _request: httpx.Response(404, text="Not Found")))
+    monkeypatch.setattr(httpx, "Client", lambda **_kwargs: client)
 
     loader = ViteAssetLoader(
         ViteConfig(paths=PathConfig(root=tmp_path, bundle_dir="dist"), runtime=RuntimeConfig(dev_mode=True))
@@ -503,7 +503,7 @@ def test_vite_asset_loader_resolve_html_entry_sync_rewrites_only_vite_assets(
 <link rel="stylesheet" href="/src/app.css"><link rel="modulepreload" href="/@vite/client">
 <a href="/account">Account</a><form action="/submit"></form><img src="/logo.svg">"""
 
-    monkeypatch.setattr(ViteAssetLoader, "_post_transform_index_sync", staticmethod(lambda *_args: html))
+    monkeypatch.setattr(ViteAssetLoader, "_post_transform_index_sync", staticmethod(lambda *_args, **_kwargs: html))
 
     loader = ViteAssetLoader(
         ViteConfig(paths=PathConfig(root=tmp_path, bundle_dir="dist"), runtime=RuntimeConfig(dev_mode=True))

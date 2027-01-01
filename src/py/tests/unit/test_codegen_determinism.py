@@ -7,6 +7,7 @@ for the same input data, regardless of Python dict insertion order.
 import json
 import tempfile
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -55,8 +56,8 @@ def testdeep_sort_dict_preserves_primitives() -> None:
 
 def test_strip_timestamp_for_comparison() -> None:
     """Test timestamp stripping for content comparison."""
-    data1 = {"pages": {}, "generatedAt": "2024-01-01T00:00:00Z"}
-    data2 = {"pages": {}, "generatedAt": "2024-12-31T23:59:59Z"}
+    data1: dict[str, Any] = {"pages": {}, "generatedAt": "2024-01-01T00:00:00Z"}
+    data2: dict[str, Any] = {"pages": {}, "generatedAt": "2024-12-31T23:59:59Z"}
 
     bytes1 = json.dumps(data1).encode()
     bytes2 = json.dumps(data2).encode()

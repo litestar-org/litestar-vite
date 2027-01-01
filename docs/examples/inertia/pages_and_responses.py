@@ -1,7 +1,5 @@
 """Inertia.js v2 page components, InertiaResponse, and redirects."""
 
-from __future__ import annotations
-
 from typing import Any
 
 from litestar import Litestar, Request, get, post

@@ -29,10 +29,10 @@ if TYPE_CHECKING:
 class ExportResult:
     """Result of the export operation."""
 
-    exported_files: list[str] = field(default_factory=list)  # pyright: ignore[reportUnknownVariableType]
+    exported_files: list[str] = field(default_factory=list)
     """Files that were written (content changed)."""
 
-    unchanged_files: list[str] = field(default_factory=list)  # pyright: ignore[reportUnknownVariableType]
+    unchanged_files: list[str] = field(default_factory=list)
     """Files that were skipped (content unchanged)."""
 
     openapi_schema: "dict[str, Any] | None" = None
@@ -83,13 +83,13 @@ def _resolve_serializer(
 
     encoders: Any
     try:
-        encoders = app.type_encoders  # pyright: ignore[reportUnknownMemberType]
+        encoders = app.type_encoders
     except AttributeError:
         encoders = None
 
     from litestar.serialization import encode_json, get_serializer
 
-    return partial(encode_json, serializer=get_serializer(encoders if isinstance(encoders, dict) else None))  # pyright: ignore[reportUnknownArgumentType]
+    return partial(encode_json, serializer=get_serializer(encoders if isinstance(encoders, dict) else None))
 
 
 def _is_sse_return_field(field_def: Any, sse_type: type[Any]) -> bool:

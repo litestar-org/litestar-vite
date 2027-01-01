@@ -39,11 +39,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast, overload
 from urllib.parse import urlparse
 
-import httpx2
 from litestar import MediaType, Response
 from litestar.config.csrf import CSRFConfig
 
 from litestar_vite._compat import console, get_plugin
+from litestar_vite._http import HTTP_CLIENT_LOGGERS, create_async_http_client
 from litestar_vite.codegen import asyncapi_docs_paths
 from litestar_vite.config import InertiaConfig, TypeGenConfig
 from litestar_vite.utils import read_bridge_config
@@ -56,6 +56,7 @@ if TYPE_CHECKING:
     from litestar.connection import Request
     from litestar.exceptions import NotFoundException
 
+    from litestar_vite._http import HttpBackend
     from litestar_vite.config import ViteConfig
 
 _WARN = "[yellow]![/]"
@@ -80,16 +81,11 @@ def is_proxy_debug() -> bool:
 def configure_proxy_logging() -> None:
     """Suppress verbose proxy-related logging unless debug is enabled.
 
-    Suppresses INFO-level logs from:
-    - httpx2: logs every HTTP request
-    - websockets: logs connection events
-    - uvicorn.protocols.websockets: logs "connection open/closed"
-
-    Only show these logs when VITE_PROXY_DEBUG is enabled.
+    Suppresses INFO-level logs from httpx, httpcore, httpx2, websockets, and
+    uvicorn.protocols.websockets unless VITE_PROXY_DEBUG is enabled.
     """
-
     if not is_proxy_debug():
-        for logger_name in ("httpx2", "websockets", "uvicorn.protocols.websockets"):
+        for logger_name in (*HTTP_CLIENT_LOGGERS, "websockets", "uvicorn.protocols.websockets"):
             logging.getLogger(logger_name).setLevel(logging.WARNING)
 
 
@@ -99,8 +95,8 @@ configure_proxy_logging()
 _h2_available: bool | None = None
 
 
-def _check_h2_available() -> bool:
-    """Check if the h2 package is installed for HTTP/2 support.
+def check_h2_available() -> bool:
+    """Check whether optional HTTP/2 support is available.
 
     Returns:
         True if h2 is installed, False otherwise.
@@ -115,26 +111,23 @@ def _check_h2_available() -> bool:
     return _h2_available
 
 
-def check_h2_available() -> bool:
-    """Check whether optional HTTP/2 support is available."""
-    return _check_h2_available()
-
-
 def create_proxy_client(
     http2: bool = True,
     timeout: float = 30.0,
     max_keepalive: int = 20,
     max_connections: int = 40,
     keepalive_expiry: float = 60.0,
-) -> "httpx2.AsyncClient":
+    *,
+    http_backend: "HttpBackend" = "httpx",
+) -> Any:
     """Create the development HTTP client without environment proxy routing."""
-
-    return httpx2.AsyncClient(
+    return create_async_http_client(
+        http_backend,
         http2=http2 and check_h2_available(),
-        timeout=httpx2.Timeout(timeout),
-        limits=httpx2.Limits(
-            max_keepalive_connections=max_keepalive, max_connections=max_connections, keepalive_expiry=keepalive_expiry
-        ),
+        timeout=timeout,
+        max_keepalive=max_keepalive,
+        max_connections=max_connections,
+        keepalive_expiry=keepalive_expiry,
         trust_env=False,
     )
 
@@ -145,7 +138,6 @@ def infer_port_from_argv() -> str | None:
     Returns:
         The port as a string if found, else None.
     """
-
     argv = sys.argv[1:]
     for i, arg in enumerate(argv):
         if arg in {"-p", "--port"} and i + 1 < len(argv) and argv[i + 1].isdigit():
@@ -203,7 +195,7 @@ def _is_tls_param_enabled(value: Any) -> bool:
     if isinstance(value, str):
         return bool(value.strip())
     if isinstance(value, os.PathLike):
-        return bool(os.fsdecode(cast("os.PathLike[Any]", value)).strip())
+        return bool(os.fsdecode(value).strip())
     return False
 
 
@@ -294,7 +286,6 @@ def is_non_serving_assets_cli() -> bool:
     Returns:
         True when the current process is running a non-serving `litestar assets ...` command, otherwise False.
     """
-
     argv_str = " ".join(sys.argv)
     non_serving_commands = (
         " assets build",
@@ -623,6 +614,7 @@ def write_runtime_config_file(
     import msgspec
     from litestar.serialization import encode_json
 
+    del asset_url_override
     root = config.root_dir or Path.cwd()
     path = Path(root) / ".litestar.json"
     types = config.types if isinstance(config.types, TypeGenConfig) else None
@@ -790,7 +782,7 @@ def pick_free_port() -> int:
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+        return int(sock.getsockname()[1])
 
 
 def normalize_prefix(prefix: str) -> str:

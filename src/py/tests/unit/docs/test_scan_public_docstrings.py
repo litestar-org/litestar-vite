@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+
 from tools.docs.scan_public_docstrings import scan_package
 
 REPO_ROOT = Path(__file__).resolve().parents[5]

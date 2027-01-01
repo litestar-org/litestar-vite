@@ -35,27 +35,15 @@ _REDIRECT_COOKIE_DOMAIN_PREFIX = b"litestar-vite:inertia-redirect:"
 MAX_SESSION_FLASH_MESSAGES = 20
 
 
-def _empty_shared() -> "dict[str, Any]":
-    return {}
-
-
-def _empty_flash() -> "dict[str, list[str]]":
-    return {}
-
-
-def _empty_errors() -> "dict[str, str]":
-    return {}
-
-
 @dataclass
 class InertiaTransientState:
     """Current-request state staged by Inertia helpers (`share`, `flash`, `error`, `clear_history`)."""
 
-    shared: dict[str, Any] = field(default_factory=_empty_shared)
+    shared: dict[str, Any] = field(default_factory=dict)
     """Shared prop key-value pairs staged for the current request via `share()`."""
-    flash: dict[str, list[str]] = field(default_factory=_empty_flash)
+    flash: dict[str, list[str]] = field(default_factory=dict)
     """Flash messages grouped by category staged via `flash()`."""
-    errors: dict[str, str] = field(default_factory=_empty_errors)
+    errors: dict[str, str] = field(default_factory=dict)
     """Validation error messages keyed by field name staged via `error()`."""
     clear_history: bool = False
     """Whether `clear_history()` was called to clear encrypted browser history on the next response."""
@@ -288,7 +276,7 @@ def _state_from_cookie_payload(payload: "dict[str, Any]") -> InertiaTransientSta
         state.shared = dict(cast("dict[str, Any]", raw_shared))
     raw_messages = payload.get("m")
     if isinstance(raw_messages, list):
-        for item in cast("list[Any]", raw_messages):
+        for item in raw_messages:
             if isinstance(item, dict):
                 item_dict = cast("dict[str, Any]", item)
                 category = item_dict.get("category")
@@ -297,7 +285,7 @@ def _state_from_cookie_payload(payload: "dict[str, Any]") -> InertiaTransientSta
                     state.flash.setdefault(category, []).append(message)
     raw_errors = payload.get("e")
     if isinstance(raw_errors, dict):
-        state.errors = {str(k): str(v) for k, v in cast("dict[Any, Any]", raw_errors).items() if isinstance(k, str)}
+        state.errors = {str(k): str(v) for k, v in raw_errors.items() if isinstance(k, str)}
     if payload.get("c") is True:
         state.clear_history = True
     return state
@@ -435,10 +423,7 @@ def _build_redirect_cookie_payload(
     if not had_pending:
         return False, {}, []
 
-    from litestar_vite.inertia.helpers import (
-        _UNMATERIALIZABLE_SHARED,  # pyright: ignore[reportPrivateUsage]
-        _materialize_shared_value,  # pyright: ignore[reportPrivateUsage]
-    )
+    from litestar_vite.inertia.helpers import _UNMATERIALIZABLE_SHARED, _materialize_shared_value
 
     dropped_keys: list[str] = []
     serializable_shared: dict[str, Any] = {}
@@ -540,10 +525,7 @@ def persist_transient_state_for_redirect(connection: "ASGIConnection[Any, Any, A
         _warn_redirect_state_loss(result)
         return result
 
-    from litestar_vite.inertia.helpers import (
-        _UNMATERIALIZABLE_SHARED,  # pyright: ignore[reportPrivateUsage]
-        _materialize_shared_value,  # pyright: ignore[reportPrivateUsage]
-    )
+    from litestar_vite.inertia.helpers import _UNMATERIALIZABLE_SHARED, _materialize_shared_value
 
     dropped_keys: list[str] = []
     if state.shared:

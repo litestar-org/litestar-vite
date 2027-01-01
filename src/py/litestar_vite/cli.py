@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit, urlunsplit
 
 from litestar_vite._cli_compat import Confirm, Panel, Prompt, load_click_primitives, load_litestar_cli_primitives
-from litestar_vite._compat import console
+from litestar_vite._compat import console, get_plugin
 from litestar_vite.codegen import (
     RouteNameCollisionError,
     encode_deterministic_json,
@@ -19,7 +19,7 @@ from litestar_vite.codegen import (
     write_if_changed,
 )
 from litestar_vite.config import DeployConfig, ExternalDevServer, LoggingConfig, TypeGenConfig, ViteConfig
-from litestar_vite.config._tauri import TAURI_TARGET_ENV, resolve_tauri_target  # pyright: ignore[reportPrivateUsage]
+from litestar_vite.config._tauri import TAURI_TARGET_ENV, resolve_tauri_target
 from litestar_vite.deploy import ViteDeployer, format_bytes
 from litestar_vite.doctor import ViteDoctor
 from litestar_vite.exceptions import ViteExecutionError
@@ -29,12 +29,22 @@ from litestar_vite.scaffolding.templates import FrameworkType, get_template
 from litestar_vite.utils import find_node_modules_dirs
 
 if TYPE_CHECKING:
-    from click import Choice, Context, group, option
+    from click import Choice, Context, Group, group, option
     from click import Path as ClickPath
     from litestar import Litestar
-    from litestar.cli._utils import LitestarCLIException, LitestarEnv, LitestarGroup
 
     from litestar_vite.scaffolding.templates import FrameworkTemplate
+
+    class LitestarEnv:
+        """Type-checking stub for Litestar's CLI environment across Litestar 2 and 3."""
+
+        app: Litestar
+        port: int | None
+
+    class LitestarGroup(Group):
+        """Type-checking stub for Litestar's CLI group across Litestar 2 and 3."""
+
+    LitestarCLIException: type[Exception]
 else:
     _click_primitives = load_click_primitives()
     Choice = _click_primitives.choice
@@ -50,6 +60,15 @@ else:
 
 
 FRAMEWORK_CHOICES = [t.value for t in FrameworkType]
+
+
+def _get_vite_plugin(app: "Litestar") -> VitePlugin:
+    """Return the registered ``VitePlugin`` or raise ``LitestarCLIException``."""
+    plugin = get_plugin(app, VitePlugin)
+    if plugin is None:
+        msg = "VitePlugin is not registered on this Litestar application."
+        raise LitestarCLIException(msg)
+    return plugin
 
 
 @contextlib.contextmanager
@@ -550,7 +569,7 @@ def vite_doctor(
     app: "Litestar", check: bool, fix: bool, no_prompt: bool, verbose: bool, show_config: bool, runtime_checks: bool
 ) -> None:
     """Diagnose and fix Vite configuration issues."""
-    plugin = app.plugins.get(VitePlugin)
+    plugin = _get_vite_plugin(app)
     _apply_cli_log_level(plugin.config, verbose=verbose)
     doctor = ViteDoctor(plugin.config, verbose=verbose)
 
@@ -714,8 +733,8 @@ def vite_init(
     if callable(ctx.obj):
         ctx.obj = ctx.obj()
     env: LitestarEnv = ctx.obj
-    plugin = env.app.plugins.get(VitePlugin)
-    config = plugin._config  # pyright: ignore[reportPrivateUsage]
+    plugin = _get_vite_plugin(env.app)
+    config = plugin.config
     _apply_cli_log_level(config, verbose=verbose)
 
     console.rule("Initializing [blue]Vite[/]", align="left")
@@ -792,7 +811,7 @@ def vite_init(
 @option("--quiet", type=bool, help="Suppress non-essential output.", default=False, is_flag=True)
 def vite_install(app: "Litestar", verbose: "bool", quiet: "bool") -> None:
     """Install frontend packages."""
-    plugin = app.plugins.get(VitePlugin)
+    plugin = _get_vite_plugin(app)
 
     _apply_cli_log_level(plugin.config, verbose=verbose, quiet=quiet)
 
@@ -821,7 +840,7 @@ def vite_update(app: "Litestar", latest: "bool", verbose: "bool", quiet: "bool")
     Raises:
         SystemExit: If the update fails.
     """
-    plugin = app.plugins.get(VitePlugin)
+    plugin = _get_vite_plugin(app)
 
     _apply_cli_log_level(plugin.config, verbose=verbose, quiet=quiet)
 
@@ -853,7 +872,7 @@ def vite_build(app: "Litestar", verbose: "bool", quiet: "bool", target: str = "w
     Raises:
         SystemExit: If the build fails.
     """
-    plugin = app.plugins.get(VitePlugin)
+    plugin = _get_vite_plugin(app)
 
     _apply_cli_log_level(plugin.config, verbose=verbose, quiet=quiet)
 
@@ -898,7 +917,7 @@ def vite_deploy(
     include_sourcemaps: bool = False,
 ) -> None:
     """Build and deploy assets to CDN-backed storage."""
-    plugin = app.plugins.get(VitePlugin)
+    plugin = _get_vite_plugin(app)
     config = plugin.config
     _apply_cli_log_level(config, verbose=verbose)
 
@@ -961,7 +980,7 @@ def vite_deploy(
 )
 @option("--verbose", type=bool, help="Enable verbose output.", default=False, is_flag=True)
 @option("--quiet", type=bool, help="Suppress non-essential output.", default=False, is_flag=True)
-@option("--production", type=bool, help="Force production mode (run serve_command).", default=False, is_flag=True)  # pyright: ignore
+@option("--production", type=bool, help="Force production mode (run serve_command).", default=False, is_flag=True)
 @option("--target", type=Choice(["web", "tauri"]), default="web", help="Frontend development target.")
 def vite_serve(app: "Litestar", verbose: "bool", quiet: "bool", production: "bool", target: str = "web") -> None:
     """Run frontend server.
@@ -972,7 +991,7 @@ def vite_serve(app: "Litestar", verbose: "bool", quiet: "bool", production: "boo
 
     Use --production to force running the production server (serve_command).
     """
-    plugin = app.plugins.get(VitePlugin)
+    plugin = _get_vite_plugin(app)
 
     _apply_cli_log_level(plugin.config, verbose=verbose, quiet=quiet)
     if target == "tauri":
@@ -1092,7 +1111,7 @@ def export_routes(
     Raises:
         LitestarCLIException: If the output file cannot be written.
     """
-    plugin = app.plugins.get(VitePlugin)
+    plugin = _get_vite_plugin(app)
     config = plugin.config
     _apply_cli_log_level(config, verbose=verbose)
 
@@ -1417,7 +1436,7 @@ def generate_types(app: "Litestar", verbose: "bool") -> None:
     """
     from litestar_vite.plugin._utils import write_runtime_config_file
 
-    plugin = app.plugins.get(VitePlugin)
+    plugin = _get_vite_plugin(app)
     config = plugin.config
     _apply_cli_log_level(config, verbose=verbose)
 
@@ -1458,7 +1477,7 @@ def vite_status(app: "Litestar") -> None:
     import urllib.error
     import urllib.request
 
-    plugin = app.plugins.get(VitePlugin)
+    plugin = _get_vite_plugin(app)
     config = plugin.config
 
     console.rule("[blue]Vite[/] Integration Status", align="left")

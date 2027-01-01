@@ -1,7 +1,5 @@
 """AsyncAPI 3.0 document normalization and realtime WebSocket channel typegen."""
 
-from __future__ import annotations
-
 from pathlib import Path
 from typing import Any
 

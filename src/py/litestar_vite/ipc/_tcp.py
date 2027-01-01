@@ -1,12 +1,21 @@
 """HTTP transport for communicating with Vite's development SSR middleware."""
 
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import anyio
-import httpx2
 
+from litestar_vite._http import (
+    create_async_http_client,
+    format_http_url,
+    infer_http_backend,
+    load_http_module,
+    resolve_http_backend,
+)
 from litestar_vite.ipc._base import BaseIPCTransport, IPCError, IPCTimeoutError
 from litestar_vite.plugin._utils import get_bridge_proxy_token
+
+if TYPE_CHECKING:
+    from litestar_vite._http import HttpBackend
 
 __all__ = ("TCPStreamIPCTransport",)
 
@@ -14,7 +23,7 @@ __all__ = ("TCPStreamIPCTransport",)
 class TCPStreamIPCTransport(BaseIPCTransport):
     """Send development SSR RPC requests through a pooled HTTP client."""
 
-    __slots__ = ("_client", "_host", "_path", "_port", "_proxy_token", "_scheme", "_url")
+    __slots__ = ("_client", "_host", "_http_backend", "_path", "_port", "_proxy_token", "_scheme", "_url")
 
     def __init__(
         self,
@@ -24,18 +33,17 @@ class TCPStreamIPCTransport(BaseIPCTransport):
         *,
         scheme: str = "http",
         proxy_token: str | None = None,
+        http_backend: "HttpBackend" = "httpx",
     ) -> None:
         """Configure the Vite SSR endpoint, including HTTPS when enabled."""
-        if scheme not in {"http", "https"}:
-            msg = "SSR transport scheme must be http or https"
-            raise ValueError(msg)
+        self._url = format_http_url(scheme=scheme, host=host, port=port, path=path)
         self._host = host
         self._port = port
         self._path = path if path.startswith("/") else f"/{path}"
         self._scheme = scheme
         self._proxy_token = proxy_token
-        self._url = httpx2.URL(scheme=scheme, host=host.strip("[]"), port=port, path=self._path)
-        self._client: httpx2.AsyncClient | None = None
+        self._http_backend: HttpBackend = resolve_http_backend(http_backend)
+        self._client: Any | None = None
 
     @property
     def host(self) -> str:
@@ -65,7 +73,7 @@ class TCPStreamIPCTransport(BaseIPCTransport):
     async def start(self) -> None:
         """Initialize the client connection pool if needed."""
         if self._client is None or self._client.is_closed:
-            self._client = httpx2.AsyncClient(trust_env=False)
+            self._client = create_async_http_client(self._http_backend, trust_env=False)
 
     async def close(self) -> None:
         """Release pooled connections."""
@@ -85,8 +93,17 @@ class TCPStreamIPCTransport(BaseIPCTransport):
         try:
             with anyio.fail_after(timeout):
                 await self.start()
-                client = cast("httpx2.AsyncClient", self._client)
-                response = await client.post(self._url, json=payload, headers=headers, timeout=timeout)
+                client = cast("Any", self._client)
+                backend = infer_http_backend(client, self._http_backend)
+                mod = load_http_module(backend)
+                try:
+                    response = await client.post(self._url, json=payload, headers=headers, timeout=timeout)
+                except (TimeoutError, mod.TimeoutException) as exc:
+                    msg = f"TCP request to {self._host}:{self._port} timed out after {timeout} seconds"
+                    raise IPCTimeoutError(msg) from exc
+                except mod.HTTPError as exc:
+                    msg = f"TCP connection error to {self._host}:{self._port}: {exc}"
+                    raise IPCError(msg) from exc
                 if response.status_code != 200:
                     msg = f"Upstream SSR server returned HTTP {response.status_code}: {response.text}"
                     raise IPCError(msg)
@@ -99,9 +116,6 @@ class TCPStreamIPCTransport(BaseIPCTransport):
                     msg = "SSR server response must be an object containing result or error"
                     raise IPCError(msg)
                 return cast("dict[str, Any]", result)
-        except (TimeoutError, httpx2.TimeoutException) as exc:
+        except TimeoutError as exc:
             msg = f"TCP request to {self._host}:{self._port} timed out after {timeout} seconds"
             raise IPCTimeoutError(msg) from exc
-        except httpx2.HTTPError as exc:
-            msg = f"TCP connection error to {self._host}:{self._port}: {exc}"
-            raise IPCError(msg) from exc
