@@ -2165,11 +2165,11 @@ def test_redirect_cookie_handles_exception_redirects_without_session(
         assert login_resp.json()["flash"] == {"error": ["Login required"]}
 
 
-@pytest.mark.parametrize("bad_case", ["tampered", "malformed", "wrong_secret", "expired"])
+@pytest.mark.parametrize("bad_case", ["tampered", "malformed", "non_ascii_sig", "wrong_secret", "expired"])
 def test_redirect_cookie_rejects_and_clears_invalid_or_expired_cookies(
     vite_plugin: VitePlugin, template_config: TemplateConfig, bad_case: str
 ) -> None:
-    """Tampered, malformed, wrong-secret, or expired redirect cookies are ignored and cleared."""
+    """Tampered, malformed, non-ASCII signature, wrong-secret, or expired redirect cookies are ignored and cleared."""
     secret = "good-secret"
     key = hashlib.sha256(_REDIRECT_COOKIE_DOMAIN_PREFIX + secret.encode("utf-8")).digest()
     wrong_key = hashlib.sha256(_REDIRECT_COOKIE_DOMAIN_PREFIX + b"wrong-secret").digest()
@@ -2180,6 +2180,8 @@ def test_redirect_cookie_rejects_and_clears_invalid_or_expired_cookies(
         bad_value = f"{body_part}.{'A' if sig_part[0] != 'A' else 'B'}{sig_part[1:]}"
     elif bad_case == "malformed":
         bad_value = "not-a-valid-cookie"
+    elif bad_case == "non_ascii_sig":
+        bad_value = "abc.%C3%A9"
     elif bad_case == "wrong_secret":
         bad_value = _encode_redirect_cookie(
             {"ts": int(time.time()), "m": [{"category": "info", "message": "hi"}]}, wrong_key
@@ -2198,8 +2200,12 @@ def test_redirect_cookie_rejects_and_clears_invalid_or_expired_cookies(
     with create_test_client(
         route_handlers=[home], plugins=[plugin, vite_plugin], template_config=template_config
     ) as client:
-        client.cookies.set(_REDIRECT_COOKIE_NAME, bad_value)
-        resp = client.get("/home", headers={InertiaHeaders.ENABLED.value: "true"})
+        headers = {InertiaHeaders.ENABLED.value: "true"}
+        if bad_case == "non_ascii_sig":
+            headers["Cookie"] = f"{_REDIRECT_COOKIE_NAME}={bad_value}"
+        else:
+            client.cookies.set(_REDIRECT_COOKIE_NAME, bad_value)
+        resp = client.get("/home", headers=headers)
         assert resp.status_code == 200
         assert not resp.json().get("flash")
         assert "Max-Age=0" in resp.headers.get("set-cookie", "")

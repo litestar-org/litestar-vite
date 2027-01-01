@@ -258,10 +258,9 @@ def _decode_redirect_cookie(raw_value: str, key: bytes) -> "dict[str, Any] | Non
         return None
     try:
         body_bytes = body_str.encode("ascii")
-        expected_sig = (
-            base64.urlsafe_b64encode(hmac.new(key, body_bytes, hashlib.sha256).digest()).rstrip(b"=").decode("ascii")
-        )
-        if not hmac.compare_digest(expected_sig, sig_str):
+        sig_bytes = sig_str.encode("ascii")
+        expected_sig = base64.urlsafe_b64encode(hmac.new(key, body_bytes, hashlib.sha256).digest()).rstrip(b"=")
+        if not hmac.compare_digest(expected_sig, sig_bytes):
             return None
         padded = body_bytes + b"=" * (-len(body_bytes) % 4)
         decoded: Any = decode_json(base64.urlsafe_b64decode(padded))
