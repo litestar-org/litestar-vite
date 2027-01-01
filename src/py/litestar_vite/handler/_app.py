@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn, overload
 
 import anyio
-from litestar import get
+from litestar import HttpMethod, get, route
 from litestar.exceptions import ImproperlyConfiguredException, NotFoundException, SerializationException
 from litestar.serialization import decode_json, encode_json
 
@@ -150,16 +150,17 @@ class AppHandler:
     def resolve_root_static_file(self, request_path: str) -> "Path | None":
         """Resolve a safe static file under ``bundle_dir`` for root production SPA serving.
 
-        Enforces the same blocked metadata, dotfile, path-traversal, and symlink-escape
-        guards as the dedicated static files router so internal files never leak and
-        never fall back to ``index.html``.
+        Enforces the same blocked metadata, dotfile, NUL-byte, path-traversal, and symlink
+        guards as the dedicated static files router both before and after symlink resolution
+        so internal files never leak and never fall back to ``index.html``.
 
         Args:
             request_path: Incoming HTTP request path.
 
         Raises:
-            NotFoundException: When ``request_path`` targets a blocked metadata file,
-                dotfile, path traversal segment, or symlink escaping ``bundle_dir``.
+            NotFoundException: When ``request_path`` contains a NUL byte or targets a
+                blocked metadata file, dotfile, path traversal segment, or symlink escaping
+                ``bundle_dir`` or resolving to a blocked path inside ``bundle_dir``.
 
         Returns:
             Resolved file path inside ``bundle_dir``, or ``None`` when no static file
@@ -183,6 +184,9 @@ class AppHandler:
         candidate_raw = resolved_root / normalized
         candidate_resolved = candidate_raw.resolve(strict=False)
         if not candidate_resolved.is_relative_to(resolved_root):
+            raise NotFoundException
+        resolved_rel = candidate_resolved.relative_to(resolved_root).as_posix()
+        if _is_blocked_normalized_static_path(resolved_rel, self._blocked_static_paths):
             raise NotFoundException
         if candidate_resolved.is_file():
             return candidate_resolved
@@ -840,6 +844,8 @@ class AppHandler:
         opt: dict[str, Any] = {}
         if self._config.exclude_static_from_auth:
             opt["exclude_from_auth"] = True
+        if self._serve_root_static and self._static_files_config is not None and self._static_files_config.opt:
+            opt = {**opt, **self._static_files_config.opt}
         opt["_vite_spa_handler"] = self
 
         guards: "list[Guard] | None" = list(self._config.guards) if self._config.guards else None
@@ -872,6 +878,26 @@ class AppHandler:
             return get(path=paths, name="vite_spa", opt=opt, include_in_schema=False, guards=guards)(spa_handler_dev)
 
         cache_duration = self._spa_config.cache_duration if self._spa_config else 0
+        if self._serve_root_static:
+            if cache_duration > 0 and not self.inject_csrf:
+                return route(
+                    path=paths,
+                    http_method=[HttpMethod.GET, HttpMethod.HEAD],
+                    name="vite_spa",
+                    opt=opt,
+                    include_in_schema=False,
+                    cache=cache_duration,
+                    cache_key_builder=spa_cache_key_builder,
+                    guards=guards,
+                )(spa_handler_prod)
+            return route(
+                path=paths,
+                http_method=[HttpMethod.GET, HttpMethod.HEAD],
+                name="vite_spa",
+                opt=opt,
+                include_in_schema=False,
+                guards=guards,
+            )(spa_handler_prod)
         if cache_duration > 0 and not self.inject_csrf:
             return get(
                 path=paths,

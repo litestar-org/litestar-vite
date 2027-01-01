@@ -18,11 +18,11 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import click
 import pytest
-from litestar import Controller, Litestar, Request, Router, WebSocket, get, post, websocket
+from litestar import Controller, Litestar, Request, Response, Router, WebSocket, get, post, websocket
 from litestar import di as litestar_di
 from litestar.config.app import AppConfig
 from litestar.datastructures import CacheControlHeader
-from litestar.exceptions import NotFoundException
+from litestar.exceptions import NotAuthorizedException, NotFoundException
 from litestar.middleware import DefineMiddleware
 from litestar.params import FromPath
 from litestar.plugins.problem_details import ProblemDetailsConfig, ProblemDetailsPlugin
@@ -33,7 +33,15 @@ from litestar.testing import TestClient
 
 from litestar_vite import _compat
 from litestar_vite._compat import HAS_V3_DI, has_inherited_route_opt
-from litestar_vite.config import ExternalDevServer, InertiaConfig, PathConfig, RuntimeConfig, TypeGenConfig, ViteConfig
+from litestar_vite.config import (
+    ExternalDevServer,
+    InertiaConfig,
+    PathConfig,
+    RuntimeConfig,
+    SPAConfig,
+    TypeGenConfig,
+    ViteConfig,
+)
 from litestar_vite.fragments import FragmentEngine
 from litestar_vite.loader import ViteAssetLoader
 from litestar_vite.plugin import (
@@ -3282,6 +3290,7 @@ def test_vite_plugin_root_asset_url_spa_serves_assets_and_blocks_metadata(tmp_pa
     outside_secret = tmp_path / "secret.txt"
     outside_secret.write_text("do-not-serve", encoding="utf-8")
     (bundle_dir / "leak.txt").symlink_to(outside_secret)
+    (bundle_dir / "app-alias.js").symlink_to(assets_dir / "app-abc12345.js")
 
     plugin = VitePlugin(
         config=ViteConfig(
@@ -3315,25 +3324,60 @@ def test_vite_plugin_root_asset_url_spa_serves_assets_and_blocks_metadata(tmp_pa
         assert "javascript" in js_resp.headers["content-type"]
         assert js_resp.text == "console.log('app');"
         assert js_resp.headers.get("cache-control") == "public, max-age=31536000, immutable"
+        assert js_resp.headers.get("content-disposition") == 'inline; filename="app-abc12345.js"'
+
+        head_js = client.head("/assets/app-abc12345.js", headers={"Accept": "*/*"})
+        assert head_js.status_code == 200
+        assert head_js.headers.get("content-disposition") == 'inline; filename="app-abc12345.js"'
+        assert head_js.headers.get("content-length") == str(len("console.log('app');"))
+        assert head_js.content == b""
 
         css_resp = client.get("/styles.css", headers={"Accept": "text/css,*/*;q=0.1"})
         assert css_resp.status_code == 200
         assert "text/css" in css_resp.headers["content-type"]
         assert css_resp.text == "body { color: red; }"
+        assert css_resp.headers.get("content-disposition") == 'inline; filename="styles.css"'
+
+        head_css = client.head("/styles.css", headers={"Accept": "text/css,*/*;q=0.1"})
+        assert head_css.status_code == 200
+        assert head_css.headers.get("content-disposition") == 'inline; filename="styles.css"'
+        assert head_css.content == b""
 
         missing_js = client.get("/assets/missing.js", headers={"Accept": "application/javascript"})
         assert missing_js.status_code == 404
 
+        alias_resp = client.get("/app-alias.js", headers={"Accept": "*/*"})
+        assert alias_resp.status_code == 200
+        assert alias_resp.text == "console.log('app');"
+
 
 @pytest.mark.parametrize(
-    "blocked_path", ["/manifest.json", "/.vite/manifest.json", "/.litestar.json", "/hot", "/.env", "/leak.txt"]
+    "blocked_path",
+    [
+        "/manifest.json",
+        "/.vite/manifest.json",
+        "/.litestar.json",
+        "/hot",
+        "/.env",
+        "/leak.txt",
+        "/public.json",
+        "/alias-manifest.json",
+        "/public-env.txt",
+        "/meta/manifest.json",
+        "/dangling-env.txt",
+        "/%00",
+        "/%2500",
+        "/foo%00bar",
+        "/.env%00",
+        "/%00%2f..",
+    ],
 )
 def test_vite_plugin_root_asset_url_spa_blocks_metadata_and_symlink_escapes(tmp_path: Path, blocked_path: str) -> None:
-    """Blocked metadata files, dotfiles, and external symlinks return 404 rather than SPA HTML."""
+    """Blocked metadata, dotfiles, NUL bytes, and unsafe symlinks return 404 rather than SPA HTML."""
     bundle_dir = tmp_path / "dist"
     (bundle_dir / ".vite").mkdir(parents=True)
-    (bundle_dir / "manifest.json").write_text("{}", encoding="utf-8")
-    (bundle_dir / ".vite" / "manifest.json").write_text("{}", encoding="utf-8")
+    (bundle_dir / "manifest.json").write_text('{"secret": 1}', encoding="utf-8")
+    (bundle_dir / ".vite" / "manifest.json").write_text('{"secret": 1}', encoding="utf-8")
     (bundle_dir / ".litestar.json").write_text("{}", encoding="utf-8")
     (bundle_dir / "hot").write_text("http://127.0.0.1:5173", encoding="utf-8")
     (bundle_dir / ".env").write_text("SECRET=1", encoding="utf-8")
@@ -3341,6 +3385,11 @@ def test_vite_plugin_root_asset_url_spa_blocks_metadata_and_symlink_escapes(tmp_
     outside_secret = tmp_path / "secret.txt"
     outside_secret.write_text("do-not-serve", encoding="utf-8")
     (bundle_dir / "leak.txt").symlink_to(outside_secret)
+    (bundle_dir / "public.json").symlink_to(bundle_dir / ".vite" / "manifest.json")
+    (bundle_dir / "alias-manifest.json").symlink_to(bundle_dir / "manifest.json")
+    (bundle_dir / "public-env.txt").symlink_to(bundle_dir / ".env")
+    (bundle_dir / "meta").symlink_to(bundle_dir / ".vite")
+    (bundle_dir / "dangling-env.txt").symlink_to(bundle_dir / ".missing-env")
 
     plugin = VitePlugin(
         config=ViteConfig(
@@ -3357,6 +3406,139 @@ def test_vite_plugin_root_asset_url_spa_blocks_metadata_and_symlink_escapes(tmp_
         assert "spa-root" not in resp.text
         assert "do-not-serve" not in resp.text
         assert "SECRET=1" not in resp.text
+        assert '"secret"' not in resp.text
+
+        head_resp = client.head(blocked_path, headers={"Accept": "text/html,*/*"})
+        assert head_resp.status_code == 404
+
+
+def test_vite_plugin_root_asset_url_spa_applies_static_files_config(tmp_path: Path) -> None:
+    """Root asset_url='/' in production SPA enforces StaticFilesConfig hooks, guards, middleware, and opt."""
+    bundle_dir = tmp_path / "dist"
+    assets_dir = bundle_dir / "assets"
+    assets_dir.mkdir(parents=True)
+    (bundle_dir / "manifest.json").write_text("{}", encoding="utf-8")
+    (bundle_dir / "index.html").write_text("<!doctype html><html><body>spa-root</body></html>", encoding="utf-8")
+    (assets_dir / "app-abc12345.js").write_text("console.log('app');", encoding="utf-8")
+    (bundle_dir / "robots.txt").write_text("User-agent: *", encoding="utf-8")
+
+    events: list[str] = []
+
+    def static_guard(connection: Any, _handler: Any) -> None:
+        events.append(f"guard:{connection.url.path}")
+        if connection.headers.get("x-deny") == "1":
+            raise NotAuthorizedException("denied")
+
+    def before_req(request: Request[Any, Any, Any]) -> Any:
+        events.append(f"before:{request.url.path}")
+        if request.url.path == "/robots.txt" and request.headers.get("x-short") == "1":
+            return Response(content="short-circuited", media_type="text/plain")
+        return None
+
+    def after_req(response: Response[Any]) -> Response[Any]:
+        events.append("after_request")
+        response.headers["x-after-request"] = "1"
+        return response
+
+    def after_resp(request: Request[Any, Any, Any]) -> None:
+        events.append(f"after_response:{request.url.path}")
+
+    def wrap_middleware(app: Any) -> Any:
+        async def _mw(scope: Any, receive: Any, send: Any) -> None:
+            events.append("middleware")
+
+            async def _send(message: Any) -> None:
+                if message.get("type") == "http.response.start":
+                    headers = list(message.get("headers", []))
+                    headers.append((b"x-static-mw", b"1"))
+                    message = {**message, "headers": headers}
+                await send(message)
+
+            await app(scope, receive, _send)
+
+        return _mw
+
+    def handle_not_found(_request: Request[Any, Any, Any], _exc: Exception) -> Response[str]:
+        events.append("exc:not_found")
+        return Response(content="custom-404", status_code=404, media_type="text/plain")
+
+    def handle_unauthorized(_request: Request[Any, Any, Any], _exc: Exception) -> Response[str]:
+        events.append("exc:unauthorized")
+        return Response(content="custom-401", status_code=401, media_type="text/plain")
+
+    plugin = VitePlugin(
+        config=ViteConfig(
+            mode="spa",
+            paths=PathConfig(root=tmp_path, bundle_dir=bundle_dir, asset_url="/"),
+            runtime=RuntimeConfig(dev_mode=False, set_static_folders=True, set_environment=False),
+            spa=SPAConfig(cache_duration=60),
+        ),
+        static_files_config=StaticFilesConfig(
+            guards=[static_guard],
+            before_request=before_req,
+            after_request=after_req,
+            after_response=after_resp,
+            middleware=[DefineMiddleware(wrap_middleware)],
+            exception_handlers={NotFoundException: handle_not_found, NotAuthorizedException: handle_unauthorized},
+            cache_control=CacheControlHeader(max_age=120),
+            opt={"exclude_from_auth": False, "custom": "yes"},
+        ),
+    )
+    app = Litestar(route_handlers=[], plugins=[plugin])
+
+    spa_opts = [
+        handler.opt
+        for route in app.routes
+        for handler in getattr(route, "route_handlers", ())
+        if getattr(handler, "name", None) == "vite_spa"
+    ]
+    assert spa_opts
+    assert spa_opts[0]["exclude_from_auth"] is False
+    assert spa_opts[0]["custom"] == "yes"
+    assert spa_opts[0]["_vite_spa_handler"] is plugin.spa_handler
+
+    with TestClient(app=app) as client:
+        spa_resp = client.get("/nested/page", headers={"Accept": "text/html"})
+        assert spa_resp.status_code == 200
+        assert "spa-root" in spa_resp.text
+        assert events == []
+
+        asset_resp = client.get("/assets/app-abc12345.js", headers={"Accept": "*/*"})
+        assert asset_resp.status_code == 200
+        assert asset_resp.headers.get("x-after-request") == "1"
+        assert asset_resp.headers.get("x-static-mw") == "1"
+        assert events == [
+            "guard:/assets/app-abc12345.js",
+            "before:/assets/app-abc12345.js",
+            "after_request",
+            "middleware",
+            "after_response:/assets/app-abc12345.js",
+        ]
+
+        events.clear()
+        denied_resp = client.get("/assets/app-abc12345.js", headers={"Accept": "*/*", "x-deny": "1"})
+        assert denied_resp.status_code == 401
+        assert denied_resp.text == "custom-401"
+        assert denied_resp.headers.get("x-static-mw") == "1"
+        assert events == [
+            "guard:/assets/app-abc12345.js",
+            "exc:unauthorized",
+            "middleware",
+            "after_response:/assets/app-abc12345.js",
+        ]
+
+        events.clear()
+        short_resp = client.get("/robots.txt", headers={"Accept": "*/*", "x-short": "1"})
+        assert short_resp.status_code == 200
+        assert short_resp.text == "short-circuited"
+        assert short_resp.headers.get("x-after-request") == "1"
+        assert short_resp.headers.get("x-static-mw") == "1"
+
+        events.clear()
+        blocked_resp = client.get("/manifest.json", headers={"Accept": "*/*"})
+        assert blocked_resp.status_code == 404
+        assert blocked_resp.text == "custom-404"
+        assert "exc:not_found" in events
 
 
 @pytest.mark.parametrize(

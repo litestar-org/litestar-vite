@@ -73,7 +73,9 @@ def _normalize_static_relative_path(raw_path: str) -> str:
     """Decode percent-encoding up to two passes and normalize separators and dot-segments.
 
     Paths without percent-encoding, repeated separators, or dot-prefixed segments
-    are already normalized and skip the ``unquote`` and ``normpath`` passes.
+    are already normalized and skip the ``unquote`` and ``normpath`` passes. Paths
+    containing a NUL byte are returned before ``normpath`` so traversal segments
+    cannot erase the NUL byte.
     """
     decoded = unquote(raw_path) if "%" in raw_path else raw_path
     if "%" in decoded:
@@ -81,6 +83,8 @@ def _normalize_static_relative_path(raw_path: str) -> str:
     cleaned = decoded.replace("\\", "/").strip("/")
     if not cleaned:
         return ""
+    if "\x00" in cleaned:
+        return cleaned
     if "//" not in cleaned and "/." not in cleaned and not cleaned.startswith("."):
         return cleaned
     normalized = posixpath.normpath(cleaned)
@@ -100,6 +104,8 @@ def _is_blocked_normalized_static_path(relative_path: str, blocked: "frozenset[s
     normalized = _normalize_static_relative_path(relative_path)
     if not normalized:
         return False
+    if "\x00" in normalized:
+        return True
     if normalized == ".." or normalized.startswith("../"):
         return True
     normalized_lower = normalized.lower()
@@ -109,15 +115,15 @@ def _is_blocked_normalized_static_path(relative_path: str, blocked: "frozenset[s
 
 
 def is_blocked_static_metadata_path(relative_path: str, extra_blocked: "Iterable[str]" = ()) -> bool:
-    """Return True when ``relative_path`` targets a dotfile, traversal, or internal metadata file.
+    """Return True when ``relative_path`` targets a dotfile, traversal, NUL byte, or metadata file.
 
     Args:
         relative_path: Request or filesystem path relative to the static mount root.
         extra_blocked: Additional relative metadata paths to treat as blocked.
 
     Returns:
-        ``True`` if the normalized path escapes the root, contains any dot-prefixed
-        segment, or matches a blocked build or bridge metadata file.
+        ``True`` if the normalized path contains a NUL byte, escapes the root, contains
+        any dot-prefixed segment, or matches a blocked build or bridge metadata file.
     """
     return _is_blocked_normalized_static_path(relative_path, _normalize_blocked_static_paths(extra_blocked))
 

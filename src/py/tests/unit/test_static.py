@@ -180,6 +180,12 @@ def test_is_blocked_static_metadata_path_is_case_insensitive() -> None:
         ("%63ustom-manifest.json", ("custom-manifest.json",)),
         ("vite.hot", ("vite.hot",)),
         ("assets/../vite.hot", ("vite.hot",)),
+        ("\x00", ()),
+        ("%00", ()),
+        ("%2500", ()),
+        ("foo%00bar", ()),
+        (".env%00", ()),
+        ("%00/..", ()),
     ],
 )
 def test_is_blocked_static_metadata_path_blocks_encoded_normalized_and_dotfiles(
@@ -225,6 +231,9 @@ def test_is_blocked_static_metadata_path_allows_normal_assets(allowed_path: str)
         "/static/nested%5c.vite%5cmanifest.json",
         "/static/custom-manifest.json",
         "/static/vite.hot",
+        "/static/%00",
+        "/static/%2500",
+        "/static/foo%00bar",
     ],
 )
 def test_static_serving_blocks_encoded_normalized_and_dotfile_http_requests(tmp_path: Path, blocked_url: str) -> None:

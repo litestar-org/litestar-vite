@@ -1,5 +1,6 @@
 """SPA route handlers and routing helpers."""
 
+import inspect
 import math
 import mimetypes
 from contextlib import suppress
@@ -7,8 +8,9 @@ from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from litestar import MediaType, Response
 from litestar.config.response_cache import ResponseCacheConfig, default_cache_key_builder
-from litestar.exceptions import ImproperlyConfiguredException, NotFoundException
+from litestar.exceptions import HTTPException, ImproperlyConfiguredException, NotFoundException
 from litestar.response import File
+from litestar.response.base import ASGIResponse
 
 from litestar_vite._compat import resolve_to_asgi_request, to_asgi_response
 from litestar_vite.loader import EarlyHintsASGIResponse
@@ -16,10 +18,10 @@ from litestar_vite.plugin import is_litestar_route
 from litestar_vite.plugin._static import IMMUTABLE_CACHE_CONTROL, is_hashed_asset_path
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping, Sequence
 
     from litestar.connection import Request
-    from litestar.response.base import ASGIResponse
+    from litestar.types import AfterResponseHookHandler, ExceptionHandlersMap, Middleware, Receive, Scope, Send
 
     from litestar_vite.handler._app import AppHandler
 
@@ -50,6 +52,78 @@ class _PreloadHTMLResponse(Response[bytes]):
         if self._early_hints and self._preload_headers:
             return cast("ASGIResponse", EarlyHintsASGIResponse(asgi_response, self._preload_headers))
         return asgi_response
+
+
+class _RootStaticASGIResponse(Response[None]):
+    """Non-cacheable wrapper running ``StaticFilesConfig`` middleware, error handlers, and ``after_response`` hooks."""
+
+    __slots__ = ("_after_response", "_exception_handlers", "_inner_response", "_middleware", "_request")
+    is_cacheable: ClassVar[bool] = False
+
+    def __init__(
+        self,
+        inner_response: "Response[Any] | ASGIResponse",
+        *,
+        request: "Request[Any, Any, Any]",
+        middleware: "Sequence[Middleware] | None" = None,
+        after_response: "AfterResponseHookHandler | None" = None,
+        exception_handlers: "ExceptionHandlersMap | None" = None,
+    ) -> None:
+        super().__init__(content=None)
+        self._inner_response = inner_response
+        self._request = request
+        self._middleware = tuple(middleware) if middleware else ()
+        self._after_response = after_response
+        self._exception_handlers = exception_handlers
+
+    def to_asgi_response(self, app: Any = None, request: Any = None, **kwargs: Any) -> "ASGIResponse":
+        del kwargs
+        resolved_request = (
+            resolve_to_asgi_request(app, request) if (app is not None or request is not None) else self._request
+        )
+        asgi_app: Any = (
+            self._inner_response
+            if isinstance(self._inner_response, ASGIResponse)
+            else to_asgi_response(self._inner_response, resolved_request)
+        )
+        for item in reversed(self._middleware):
+            if callable(item):
+                asgi_app = item(asgi_app)
+        if not self._after_response and not self._exception_handlers:
+            return cast("ASGIResponse", asgi_app)
+
+        after_response = self._after_response
+        exception_handlers = self._exception_handlers
+
+        async def _runner(scope: "Scope", receive: "Receive", send: "Send") -> None:
+            response_started = False
+
+            async def _send_wrapper(message: Any) -> None:
+                nonlocal response_started
+                if message.get("type") == "http.response.start":
+                    response_started = True
+                await send(message)
+
+            try:
+                await asgi_app(scope, receive, _send_wrapper)
+            except Exception as exc:
+                if response_started or not exception_handlers:
+                    raise
+                handler = _find_static_exception_handler(exc, exception_handlers)
+                if handler is None:
+                    raise
+                error_response = _coerce_static_response(await _call_maybe_async(handler, resolved_request, exc))
+                error_asgi = (
+                    error_response
+                    if isinstance(error_response, ASGIResponse)
+                    else to_asgi_response(error_response, resolved_request)
+                )
+                await error_asgi(scope, receive, send)
+            finally:
+                if after_response is not None:
+                    await _call_maybe_async(after_response, resolved_request)
+
+        return cast("ASGIResponse", _runner)
 
 
 def is_static_asset_path(request_path: str, asset_prefix: str | None) -> bool:
@@ -202,29 +276,23 @@ async def spa_handler_dev(request: "Request[Any, Any, Any]") -> Response[str]:
     return Response(content=html, status_code=200, media_type=MediaType.HTML, headers={"Vary": "Accept"})
 
 
-async def spa_handler_prod(request: "Request[Any, Any, Any]") -> Response[bytes] | File:
+async def spa_handler_prod(request: "Request[Any, Any, Any]") -> Response[Any] | File:
     """Serve production root static assets (when ``asset_url="/"``) or SPA HTML.
 
     When ``AppHandler`` owns root static serving because ``asset_url="/"`` would
     collide with a separate root static router on Litestar 3, matching files under
     ``bundle_dir`` are served as inline ``File`` responses before the HTML
     ``Accept`` check so scripts, stylesheets, and images receive their real media
-    types and cache headers rather than ``index.html``.
+    types, filenames, cache headers, and ``StaticFilesConfig`` hooks rather than
+    ``index.html``.
 
     Returns:
-        An inline ``File`` response for matching root assets or an HTML bytes response.
+        An inline ``File`` response (or wrapped ``StaticFilesConfig`` response) for
+        matching root assets, or an HTML bytes response.
     """
     spa_handler = _resolve_spa_handler(request)
-    if (static_file := spa_handler.resolve_root_static_file(request.url.path)) is not None:
-        media_type = mimetypes.guess_type(static_file.name)[0] or "application/octet-stream"
-        file_headers: dict[str, str] = {}
-        if spa_handler.config.immutable_cache_headers and is_hashed_asset_path(static_file):
-            file_headers["cache-control"] = IMMUTABLE_CACHE_CONTROL
-        elif spa_handler.static_files_config is not None and spa_handler.static_files_config.cache_control is not None:
-            file_headers["cache-control"] = spa_handler.static_files_config.cache_control.to_header()
-        return File(
-            path=static_file, media_type=media_type, content_disposition_type="inline", headers=file_headers or None
-        )
+    if (static_response := await _build_root_static_response(request, spa_handler)) is not None:
+        return static_response
     if not request_accepts_html(request):
         raise NotFoundException
     body = await spa_handler.get_bytes(request)
@@ -296,3 +364,91 @@ def _resolve_spa_route(request: "Request[Any, Any, Any]") -> "AppHandler":
     if not request_accepts_html(request):
         raise NotFoundException
     return spa_handler
+
+
+async def _call_maybe_async(fn: "Callable[..., Any]", *args: Any) -> Any:
+    """Invoke ``fn`` and await its return value when awaitable."""
+    result = fn(*args)
+    if inspect.isawaitable(result):
+        return await result
+    return result
+
+
+def _coerce_static_response(value: Any) -> "Response[Any] | ASGIResponse":
+    """Return ``value`` if already a Litestar response, otherwise wrap it in ``Response``."""
+    if isinstance(value, (Response, ASGIResponse)):
+        return value
+    return Response(content=value)
+
+
+def _find_static_exception_handler(
+    exc: Exception, handlers: "Mapping[int | type[Exception], Callable[..., Any]]"
+) -> "Callable[..., Any] | None":
+    """Match an exception against ``StaticFilesConfig.exception_handlers`` by MRO then status code."""
+    for exc_type in type(exc).__mro__:
+        if exc_type in handlers:
+            return handlers[exc_type]
+    if isinstance(exc, HTTPException) and exc.status_code in handlers:
+        return handlers[exc.status_code]
+    return None
+
+
+async def _build_root_static_response(
+    request: "Request[Any, Any, Any]", spa_handler: "AppHandler"
+) -> "Response[Any] | File | None":
+    """Resolve and execute a root static file request with ``StaticFilesConfig`` semantics."""
+    static_config = spa_handler.static_files_config
+    exception_handlers = static_config.exception_handlers if static_config is not None else None
+    handled_exception = False
+    response: Response[Any] | ASGIResponse | None = None
+
+    try:
+        static_file = spa_handler.resolve_root_static_file(request.url.path)
+        if static_file is None:
+            return None
+
+        if static_config is not None and static_config.guards:
+            route_handler = request.scope.get("route_handler")
+            for guard in static_config.guards:
+                await _call_maybe_async(guard, request, route_handler)
+
+        if static_config is not None and static_config.before_request is not None:
+            short_circuit = await _call_maybe_async(static_config.before_request, request)
+            if short_circuit is not None:
+                response = _coerce_static_response(short_circuit)
+
+        if response is None:
+            media_type = mimetypes.guess_type(static_file.name)[0] or "application/octet-stream"
+            file_headers: dict[str, str] = {}
+            if spa_handler.config.immutable_cache_headers and is_hashed_asset_path(static_file):
+                file_headers["cache-control"] = IMMUTABLE_CACHE_CONTROL
+            elif static_config is not None and static_config.cache_control is not None:
+                file_headers["cache-control"] = static_config.cache_control.to_header()
+            response = File(
+                path=static_file,
+                filename=static_file.name,
+                media_type=media_type,
+                content_disposition_type="inline",
+                headers=file_headers or None,
+            )
+
+        if static_config is not None and static_config.after_request is not None and isinstance(response, Response):
+            response = _coerce_static_response(await _call_maybe_async(static_config.after_request, response))
+    except Exception as exc:
+        if not exception_handlers:
+            raise
+        handler = _find_static_exception_handler(exc, exception_handlers)
+        if handler is None:
+            raise
+        handled_exception = True
+        response = _coerce_static_response(await _call_maybe_async(handler, request, exc))
+
+    if static_config is not None and static_config.has_asgi_overrides():
+        return _RootStaticASGIResponse(
+            response,
+            request=request,
+            middleware=static_config.middleware,
+            after_response=static_config.after_response,
+            exception_handlers=None if handled_exception else exception_handlers,
+        )
+    return cast("Response[Any] | File", response)
