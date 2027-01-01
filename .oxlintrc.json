@@ -16,7 +16,6 @@
     "vitest/require-mock-type-parameters": "off",
     "vitest/no-conditional-expect": "off",
     "vitest/hoisted-apis-on-top": "off",
-    "jest/no-conditional-expect": "off",
     "promise/always-return": "off",
     "default-param-last": "error",
     "typescript/consistent-type-imports": "error",
@@ -48,8 +47,8 @@
   "ignorePatterns": [
     "node_modules/",
     "dist/",
-    "out/",
-    ".next/",
+    "docs-build/",
+    "site/",
     ".nuxt/",
     ".output/",
     ".svelte-kit/",
@@ -57,9 +56,7 @@
     "public/",
     "**/bootstrap/ssr/**",
     "src/py/",
-    "CHANGELOG.md",
     "package-lock.json",
-    "pnpm-lock.yaml",
     ".venv/"
   ]
 }

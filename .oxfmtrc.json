@@ -22,8 +22,8 @@
   "ignorePatterns": [
     "node_modules/",
     "dist/",
-    "out/",
-    ".next/",
+    "docs-build/",
+    "site/",
     ".nuxt/",
     ".output/",
     ".svelte-kit/",
@@ -33,7 +33,6 @@
     "src/py/",
     "*.md",
     "package-lock.json",
-    "pnpm-lock.yaml",
     "**/*.fixture.ts",
     ".venv/"
   ]

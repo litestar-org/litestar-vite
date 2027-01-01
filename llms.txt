@@ -96,7 +96,7 @@ litestar run --reload
 - Changelog: https://litestar-org.github.io/litestar-vite/changelog/
 - Source: https://github.com/litestar-org/litestar-vite
 - Issues: https://github.com/litestar-org/litestar-vite/issues/
-- Discord: https://discord.gg/X3FJqy8d2j
+- Discord: https://discord.gg/litestar
 
 ## Optional Features
 

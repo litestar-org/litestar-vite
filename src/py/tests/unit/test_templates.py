@@ -610,7 +610,7 @@ def test_inertia_readme_and_llms_reference_stable_script_element_bootstrap() -> 
 
 def test_readme_and_llms_reference_docs_theme_structure() -> None:
     """Ensure repo-level and maintainer docs point to the correct documentation structure."""
-    contributing = (ROOT / "CONTRIBUTING.rst").read_text()
+    contributing = (ROOT / ".github" / "CONTRIBUTING.md").read_text()
     docs_contributing = (ROOT / "docs" / "reference" / "contributing.md").read_text()
     llms_summary = (ROOT / "llms.txt").read_text()
 
