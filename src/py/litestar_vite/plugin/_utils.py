@@ -33,9 +33,11 @@ import os
 import secrets
 import sys
 import tempfile
+from collections.abc import Mapping
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast, overload
+from urllib.parse import urlparse
 
 import httpx2
 from litestar import MediaType, Response
@@ -171,34 +173,116 @@ def infer_host_from_argv() -> str | None:
     return None
 
 
-def _infer_bind_from_click_context() -> tuple[str | None, str | None]:
-    """Return the effective bind from an active Litestar ``run`` command."""
+def _normalize_port(value: Any) -> str | None:
+    """Validate and normalize a TCP port value to a decimal string.
+
+    Args:
+        value: Candidate port value from Click params or ``LitestarEnv``.
+
+    Returns:
+        A valid port string in ``1..65535``, or ``None``.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int) and 0 < value < 65536:
+        return str(value)
+    if isinstance(value, str) and value.isdigit() and 0 < int(value) < 65536:
+        return value
+    return None
+
+
+def _is_tls_param_enabled(value: Any) -> bool:
+    """Return whether a Click TLS certificate option carries a non-empty path.
+
+    Args:
+        value: Raw option value from ``click.Context.params``.
+
+    Returns:
+        ``True`` for non-empty strings or path-like values, otherwise ``False``.
+    """
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, os.PathLike):
+        return bool(os.fsdecode(cast("os.PathLike[Any]", value)).strip())
+    return False
+
+
+def _resolve_backend_port_from_env(vite_port: int | None = None) -> str | None:
+    """Return the backend port from environment variables, ignoring Vite sidecar ports.
+
+    Args:
+        vite_port: Configured Vite dev server port to exclude when ``PORT`` mirrors it.
+
+    Returns:
+        The backend port string, or ``None`` when no non-sidecar port is set.
+    """
+    if litestar_port := os.environ.get("LITESTAR_PORT"):
+        return litestar_port
+
+    port = os.environ.get("PORT")
+    if not port:
+        return None
+
+    sidecar_ports = {value for name in ("VITE_PORT", "NUXT_PORT", "NITRO_PORT") if (value := os.environ.get(name))}
+    if vite_port is not None:
+        sidecar_ports.add(str(vite_port))
+    if port in sidecar_ports:
+        return None
+    return port
+
+
+def _infer_bind_from_click_context() -> tuple[str | None, str | None, bool]:
+    """Return the effective host, port, and TLS flag from an active Litestar ``run`` command.
+
+    Falls back to ``host`` and ``port`` attributes on ``context.obj`` when Click
+    ``params`` omit them (for example, custom wrapper commands using
+    ``LitestarEnv``). Callable ``context.obj`` factories are left uninvoked.
+
+    Returns:
+        A ``(host, port, use_tls)`` tuple inferred from the active Click context.
+    """
     click_module = sys.modules.get("click") if click is _CLICK_UNSET else click
     if click_module is None:
-        return None, None
+        return None, None, False
     context = click_module.get_current_context(silent=True)
     if context is None or (context.info_name != "run" and getattr(context.command, "name", None) != "run"):
-        return None, None
+        return None, None, False
 
-    host_value = context.params.get("host")
-    port_value = context.params.get("port")
+    raw_params = getattr(context, "params", None)
+    params: Mapping[str, Any] = cast("Mapping[str, Any]", raw_params) if isinstance(raw_params, Mapping) else {}
+    context_obj = getattr(context, "obj", None)
+
+    host_value = params.get("host")
+    if not (isinstance(host_value, str) and host_value):
+        host_value = getattr(context_obj, "host", None)
     host = host_value if isinstance(host_value, str) and host_value else None
-    if isinstance(port_value, int) and 0 < port_value < 65536:
-        return host, str(port_value)
-    if isinstance(port_value, str) and port_value.isdigit() and 0 < int(port_value) < 65536:
-        return host, port_value
-    return host, None
+
+    port = _normalize_port(params.get("port"))
+    if port is None:
+        port = _normalize_port(getattr(context_obj, "port", None))
+
+    use_tls = (
+        _is_tls_param_enabled(params.get("ssl_certfile"))
+        or _is_tls_param_enabled(params.get("ssl_certificate"))
+        or params.get("create_self_signed_cert") is True
+    )
+    return host, port, use_tls
 
 
-def _resolve_litestar_bind() -> tuple[str, str]:
-    """Resolve the effective backend host and port for frontend sidecars."""
-    context_host, context_port = _infer_bind_from_click_context()
-    if context_host is not None or context_port is not None:
-        return context_host or "127.0.0.1", context_port or "8000"
+def _resolve_litestar_bind(vite_port: int | None = None) -> tuple[str, str, str]:
+    """Resolve the effective backend host, port, and scheme for frontend sidecars.
 
-    host = os.environ.get("LITESTAR_HOST") or infer_host_from_argv() or "127.0.0.1"
-    port = os.environ.get("LITESTAR_PORT") or os.environ.get("PORT") or infer_port_from_argv() or "8000"
-    return host, str(port)
+    Args:
+        vite_port: Configured Vite dev server port to exclude when falling back to ``PORT``.
+
+    Returns:
+        A ``(host, port, scheme)`` tuple for the Litestar backend server.
+    """
+    context_host, context_port, context_tls = _infer_bind_from_click_context()
+    host = context_host or os.environ.get("LITESTAR_HOST") or infer_host_from_argv() or "127.0.0.1"
+    port = context_port or _resolve_backend_port_from_env(vite_port=vite_port) or infer_port_from_argv() or "8000"
+    scheme = "https" if context_tls else "http"
+    return host, str(port), scheme
 
 
 def is_non_serving_assets_cli() -> bool:
@@ -329,8 +413,11 @@ def _normalize_browser_url(url: str) -> str:
     return urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
 
 
-def _derive_bridge_app_url() -> str | None:
+def _derive_bridge_app_url(vite_port: int | None = None) -> str | None:
     """Derive the canonical backend URL for the JS bridge config.
+
+    Args:
+        vite_port: Configured Vite dev server port to exclude when falling back to ``PORT``.
 
     Returns:
         The explicit ``APP_URL`` value, a host/port-derived URL, or ``None``
@@ -340,16 +427,18 @@ def _derive_bridge_app_url() -> str | None:
         return _normalize_browser_url(explicit)
 
     host = os.environ.get("LITESTAR_HOST")
-    port = os.environ.get("LITESTAR_PORT") or os.environ.get("PORT")
+    port = _resolve_backend_port_from_env(vite_port=vite_port)
     if not host and not port:
         return None
-    return f"http://{_normalize_browser_host(host or '127.0.0.1')}:{port or '8000'}"
+    _, _, use_tls = _infer_bind_from_click_context()
+    scheme = "https" if use_tls else "http"
+    return f"{scheme}://{_normalize_browser_host(host or '127.0.0.1')}:{port or '8000'}"
 
 
 _DEFAULT_PORT_BY_SCHEME = {"http": 80, "https": 443}
 
 
-def _derive_bridge_litestar_port() -> int | None:
+def _derive_bridge_litestar_port(vite_port: int | None = None) -> int | None:
     """Derive the Litestar listen port for the JS bridge config.
 
     Framework integrations need this to route HMR WebSockets through the Litestar port,
@@ -358,15 +447,16 @@ def _derive_bridge_litestar_port() -> int | None:
 
     Resolution order:
         1. ``APP_URL`` env var (parsed for explicit port; default 80/443 by scheme).
-        2. ``LITESTAR_PORT`` / ``PORT`` env var.
+        2. ``LITESTAR_PORT`` / non-sidecar ``PORT`` env var.
         3. ``None`` when no signal is available.
+
+    Args:
+        vite_port: Configured Vite dev server port to exclude when falling back to ``PORT``.
 
     Returns:
         The port number as an integer, or None when no port information is available.
 
     """
-    from urllib.parse import urlparse
-
     if explicit := os.environ.get("APP_URL"):
         parsed = urlparse(explicit)
         try:
@@ -379,7 +469,7 @@ def _derive_bridge_litestar_port() -> int | None:
             if parsed.scheme in _DEFAULT_PORT_BY_SCHEME:
                 return _DEFAULT_PORT_BY_SCHEME[parsed.scheme]
 
-    raw = os.environ.get("LITESTAR_PORT") or os.environ.get("PORT")
+    raw = _resolve_backend_port_from_env(vite_port=vite_port)
     if not raw:
         return None
     try:
@@ -558,8 +648,8 @@ def write_runtime_config_file(
     payload = {
         "assetUrl": config.asset_url,
         "deployAssetUrl": deploy_asset_url,
-        "appUrl": _derive_bridge_app_url(),
-        "litestarPort": _derive_bridge_litestar_port(),
+        "appUrl": _derive_bridge_app_url(vite_port=config.port),
+        "litestarPort": _derive_bridge_litestar_port(vite_port=config.port),
         "bundleDir": bundle_dir_value,
         "hotFile": config.hot_file,
         "resourceDir": resource_dir_value,
@@ -634,10 +724,10 @@ def set_environment(config: "ViteConfig", asset_url_override: str | None = None,
     if config.base_url:
         os.environ.setdefault("VITE_BASE_URL", config.base_url)
 
-    backend_host, backend_port = _resolve_litestar_bind()
+    backend_host, backend_port, backend_scheme = _resolve_litestar_bind(vite_port=config.port)
     os.environ["LITESTAR_HOST"] = backend_host
     os.environ["LITESTAR_PORT"] = backend_port
-    os.environ.setdefault("APP_URL", f"http://{_normalize_browser_host(backend_host)}:{backend_port}")
+    os.environ.setdefault("APP_URL", f"{backend_scheme}://{_normalize_browser_host(backend_host)}:{backend_port}")
 
     os.environ.setdefault("VITE_PROTOCOL", config.protocol)
     if config.proxy_mode is not None:

@@ -3,6 +3,7 @@
 import gc
 import importlib
 import logging
+import os
 import signal
 import subprocess
 import sys
@@ -15,6 +16,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, Mock, patch
 
+import click
 import pytest
 from litestar import Controller, Litestar, Request, Router, get, post
 from litestar import di as litestar_di
@@ -25,6 +27,7 @@ from litestar.middleware import DefineMiddleware
 from litestar.params import FromPath
 from litestar.plugins.problem_details import ProblemDetailsConfig, ProblemDetailsPlugin
 from litestar.routes import HTTPRoute
+from litestar.serialization import decode_json
 from litestar.template.config import TemplateConfig
 from litestar.testing import TestClient
 
@@ -41,6 +44,7 @@ from litestar_vite.plugin import (
     ViteProcess,
     ViteProxyMiddleware,
 )
+from litestar_vite.plugin import _utils as plugin_utils
 from litestar_vite.plugin._core import _user_has_root_http_handler
 from tests.conftest import optional_logging_config_kwargs, unwrap_websocket_disconnect
 
@@ -3057,3 +3061,187 @@ def test_proxy_headers_middleware_constraints_enforces_order_on_v3(tmp_path: Pat
 
     with pytest.raises(constraints_mod.ConstraintViolationError):
         Litestar(route_handlers=[], middleware=[proxy_mw, headers_mw])
+
+
+@pytest.mark.parametrize("vite_port", [5173, 5175])
+@pytest.mark.parametrize("clear_sidecar_env", [False, True])
+def test_set_environment_ignores_vite_port_across_repeated_calls(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, vite_port: int, clear_sidecar_env: bool
+) -> None:
+    for name in ("APP_URL", "LITESTAR_HOST", "LITESTAR_PORT", "PORT", "HOST", "VITE_PORT", "NUXT_PORT", "NITRO_PORT"):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(sys, "argv", ["litestar", "run"])
+    monkeypatch.setattr(click, "get_current_context", lambda *, silent: None)
+
+    config = ViteConfig(
+        mode="spa", paths=PathConfig(root=tmp_path), runtime=RuntimeConfig(dev_mode=True, port=vite_port)
+    )
+
+    plugin_utils.set_environment(config)
+    assert os.environ["LITESTAR_PORT"] == "8000"
+    assert os.environ["PORT"] == str(vite_port)
+
+    monkeypatch.delenv("LITESTAR_PORT", raising=False)
+    monkeypatch.delenv("APP_URL", raising=False)
+    if clear_sidecar_env:
+        monkeypatch.delenv("VITE_PORT", raising=False)
+        monkeypatch.delenv("NUXT_PORT", raising=False)
+        monkeypatch.delenv("NITRO_PORT", raising=False)
+
+    assert plugin_utils._resolve_litestar_bind(vite_port=config.port) == ("127.0.0.1", "8000", "http")
+    assert plugin_utils._derive_bridge_litestar_port(vite_port=config.port) is None
+
+    plugin_utils.set_environment(config)
+    bridge = decode_json((tmp_path / ".litestar.json").read_bytes())
+    assert os.environ["LITESTAR_PORT"] == "8000"
+    assert os.environ["APP_URL"] == "http://127.0.0.1:8000"
+    assert bridge["appUrl"] == "http://127.0.0.1:8000"
+    assert bridge["litestarPort"] == 8000
+
+
+def test_set_environment_preserves_external_port_env_distinct_from_vite_port(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("APP_URL", "LITESTAR_HOST", "LITESTAR_PORT", "HOST", "VITE_PORT", "NUXT_PORT", "NITRO_PORT"):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("PORT", "8080")
+    monkeypatch.setattr(sys, "argv", ["litestar", "run"])
+    monkeypatch.setattr(click, "get_current_context", lambda *, silent: None)
+
+    config = ViteConfig(mode="spa", paths=PathConfig(root=tmp_path), runtime=RuntimeConfig(dev_mode=True, port=5173))
+
+    assert plugin_utils._resolve_litestar_bind(vite_port=config.port) == ("127.0.0.1", "8080", "http")
+    assert plugin_utils._derive_bridge_litestar_port(vite_port=config.port) == 8080
+
+    plugin_utils.set_environment(config)
+    monkeypatch.delenv("LITESTAR_PORT", raising=False)
+    monkeypatch.delenv("APP_URL", raising=False)
+    plugin_utils.set_environment(config)
+
+    bridge = decode_json((tmp_path / ".litestar.json").read_bytes())
+    assert os.environ["LITESTAR_PORT"] == "8080"
+    assert os.environ["APP_URL"] == "http://127.0.0.1:8080"
+    assert bridge["appUrl"] == "http://127.0.0.1:8080"
+    assert bridge["litestarPort"] == 8080
+
+
+@pytest.mark.parametrize(
+    ("params", "obj", "expected_infer", "expected_host", "expected_port"),
+    [
+        ({}, SimpleNamespace(host="0.0.0.0", port=9200), ("0.0.0.0", "9200", False), "0.0.0.0", "9200"),
+        (
+            {"host": "127.0.0.2"},
+            SimpleNamespace(host="0.0.0.0", port=9201),
+            ("127.0.0.2", "9201", False),
+            "127.0.0.2",
+            "9201",
+        ),
+        (
+            {"port": 9300},
+            SimpleNamespace(host="127.0.0.3", port=9202),
+            ("127.0.0.3", "9300", False),
+            "127.0.0.3",
+            "9300",
+        ),
+        (
+            {"host": None, "port": None},
+            SimpleNamespace(host="127.0.0.4", port="9400"),
+            ("127.0.0.4", "9400", False),
+            "127.0.0.4",
+            "9400",
+        ),
+        (
+            {},
+            Mock(side_effect=AssertionError("callable context.obj must not be invoked")),
+            (None, None, False),
+            "127.0.0.1",
+            "8000",
+        ),
+    ],
+)
+def test_infer_bind_falls_back_to_litestar_env_on_click_context_obj(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    params: dict[str, Any],
+    obj: Any,
+    expected_infer: tuple[str | None, str | None, bool],
+    expected_host: str,
+    expected_port: str,
+) -> None:
+    for name in ("APP_URL", "LITESTAR_HOST", "LITESTAR_PORT", "PORT", "HOST", "VITE_PORT", "NUXT_PORT", "NITRO_PORT"):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(sys, "argv", ["litestar", "run"])
+    context = SimpleNamespace(command=SimpleNamespace(name="run"), info_name="run", params=params, obj=obj)
+    monkeypatch.setattr(click, "get_current_context", lambda *, silent: context)
+
+    assert plugin_utils._infer_bind_from_click_context() == expected_infer
+
+    config = ViteConfig(mode="spa", paths=PathConfig(root=tmp_path), runtime=RuntimeConfig(dev_mode=True))
+    plugin_utils.set_environment(config)
+
+    expected_browser_host = "localhost" if expected_host == "0.0.0.0" else expected_host
+    bridge = decode_json((tmp_path / ".litestar.json").read_bytes())
+    assert os.environ["LITESTAR_HOST"] == expected_host
+    assert os.environ["LITESTAR_PORT"] == expected_port
+    assert os.environ["APP_URL"] == f"http://{expected_browser_host}:{expected_port}"
+    assert bridge["appUrl"] == f"http://{expected_browser_host}:{expected_port}"
+    assert bridge["litestarPort"] == int(expected_port)
+    if isinstance(obj, Mock):
+        obj.assert_not_called()
+
+
+class _TruthySentinel:
+    def __bool__(self) -> bool:
+        return True
+
+
+@pytest.mark.parametrize(
+    ("tls_params", "explicit_app_url", "expected_app_url"),
+    [
+        ({"ssl_certfile": "/tmp/cert.pem"}, None, "https://localhost:9123"),
+        ({"ssl_certificate": Path("/tmp/cert.pem")}, None, "https://localhost:9123"),
+        ({"create_self_signed_cert": True}, None, "https://localhost:9123"),
+        (
+            {"ssl_certfile": None, "ssl_certificate": None, "create_self_signed_cert": False},
+            None,
+            "http://localhost:9123",
+        ),
+        (
+            {
+                "ssl_certfile": _TruthySentinel(),
+                "ssl_certificate": _TruthySentinel(),
+                "create_self_signed_cert": _TruthySentinel(),
+            },
+            None,
+            "http://localhost:9123",
+        ),
+        ({"ssl_certfile": "/tmp/cert.pem"}, "http://custom.example.com:8443", "http://custom.example.com:8443"),
+    ],
+)
+def test_infer_bind_detects_tls_from_click_run_params(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tls_params: dict[str, Any],
+    explicit_app_url: str | None,
+    expected_app_url: str,
+) -> None:
+    for name in ("APP_URL", "LITESTAR_HOST", "LITESTAR_PORT", "PORT", "HOST", "VITE_PORT", "NUXT_PORT", "NITRO_PORT"):
+        monkeypatch.setenv(name, "")
+        monkeypatch.delenv(name, raising=False)
+    if explicit_app_url is not None:
+        monkeypatch.setenv("APP_URL", explicit_app_url)
+    context = SimpleNamespace(
+        command=SimpleNamespace(name="run"), info_name="run", params={"host": "0.0.0.0", "port": 9123, **tls_params}
+    )
+    monkeypatch.setattr(click, "get_current_context", lambda *, silent: context)
+
+    config = ViteConfig(mode="spa", paths=PathConfig(root=tmp_path), runtime=RuntimeConfig(dev_mode=True))
+    plugin_utils.set_environment(config)
+
+    bridge = decode_json((tmp_path / ".litestar.json").read_bytes())
+    assert os.environ["APP_URL"] == expected_app_url
+    assert bridge["appUrl"] == expected_app_url
+    assert bridge["litestarPort"] == (8443 if explicit_app_url is not None else 9123)
