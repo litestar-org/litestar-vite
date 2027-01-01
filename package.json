@@ -2,13 +2,38 @@
   "name": "litestar-vite-plugin",
   "version": "0.39.0",
   "type": "module",
-  "description": "Litestar plugin for Vite.",
+  "description": "Vite plugin for Litestar with Inertia.js, SSR, islands, and TypeScript codegen for React, Vue, Svelte, HTMX, Astro, Nuxt, and SvelteKit.",
   "keywords": [
+    "angular",
+    "asgi",
+    "astro",
+    "asyncapi",
+    "full-stack",
+    "hmr",
+    "htmx",
+    "inertia",
+    "inertiajs",
+    "islands",
+    "jinja2",
     "litestar",
+    "nuxt",
+    "openapi",
+    "python",
+    "react",
+    "spa",
+    "ssr",
+    "svelte",
+    "sveltekit",
+    "typescript",
     "vite",
-    "vite-plugin"
+    "vite-plugin",
+    "vue"
   ],
-  "homepage": "https://github.com/litestar-org/litestar-vite",
+  "homepage": "https://litestar-org.github.io/litestar-vite/",
+  "bugs": {
+    "url": "https://github.com/litestar-org/litestar-vite/issues"
+  },
+  "funding": "https://github.com/sponsors/litestar-org",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/litestar-org/litestar-vite.git"

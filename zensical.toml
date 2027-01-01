@@ -140,7 +140,7 @@ toggle = { icon = "lucide/moon", name = "Switch to light mode" }
 generator = false
 social = [
   { icon = "fontawesome/brands/github", link = "https://github.com/litestar-org/litestar-vite", name = "GitHub" },
-  { icon = "fontawesome/brands/discord", link = "https://discord.gg/X3FJqy8d2j", name = "Discord" },
+  { icon = "fontawesome/brands/discord", link = "https://discord.gg/litestar", name = "Discord" },
   { icon = "fontawesome/brands/python", link = "https://pypi.org/project/litestar-vite/", name = "PyPI" },
   { icon = "fontawesome/brands/npm", link = "https://www.npmjs.com/package/litestar-vite-plugin", name = "npm" },
 ]

@@ -6,8 +6,8 @@ The following versions of Litestar Vite currently receive security updates:
 
 | Version | Supported |
 | --- | --- |
-| `0.33.x` | Yes |
-| `< 0.33` | No |
+| `0.39.x` | Yes |
+| `< 0.39` | No |
 
 ## Reporting a Vulnerability
 

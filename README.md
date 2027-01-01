@@ -6,7 +6,7 @@
   <img alt="Litestar Vite" src="https://raw.githubusercontent.com/litestar-org/litestar-vite/main/docs/assets/banner-inline-light.svg" width="520">
 </picture>
 
-<p><strong>First-class Vite 7+, Inertia.js, Island Fragments, and End-to-End Type Generation for Litestar</strong></p>
+<p><strong>Connect Litestar to Vite, Inertia.js, SSR, islands, and generated TypeScript types.</strong></p>
 
 [![PyPI](https://img.shields.io/pypi/v/litestar-vite?style=flat-square&color=1d4ed8)](https://pypi.org/project/litestar-vite/)
 [![npm](https://img.shields.io/npm/v/litestar-vite-plugin?style=flat-square&color=1d4ed8)](https://www.npmjs.com/package/litestar-vite-plugin)
@@ -14,28 +14,21 @@
 [![License](https://img.shields.io/badge/license-MIT-1d4ed8?style=flat-square)](https://github.com/litestar-org/litestar-vite/blob/main/LICENSE)
 [![Docs](https://img.shields.io/badge/docs-litestar--vite-1d4ed8?style=flat-square)](https://litestar-org.github.io/litestar-vite/)
 
-[Documentation](https://litestar-org.github.io/litestar-vite/) · [Getting Started](https://litestar-org.github.io/litestar-vite/getting-started/) · [Inertia.js](https://litestar-org.github.io/litestar-vite/frameworks/inertia/) · [API Reference](https://litestar-org.github.io/litestar-vite/reference/) · [Discord](https://discord.gg/litestar)
+[Documentation](https://litestar-org.github.io/litestar-vite/) · [Getting Started](https://litestar-org.github.io/litestar-vite/getting-started/) · [Inertia.js](https://litestar-org.github.io/litestar-vite/frameworks/inertia/) · [Examples](https://github.com/litestar-org/litestar-vite/tree/main/examples) · [Discord](https://discord.gg/litestar)
 
 </div>
 
----
-
-**Litestar Vite** connects [Litestar](https://litestar.dev) (Python ASGI) to the [Vite 7+](https://vite.dev) frontend toolchain through a single-port AnyIO streaming proxy, deterministic `.litestar.json` runtime bridge, Inertia.js protocol support, server-rendered UI islands, and automatic OpenAPI + AsyncAPI TypeScript generation.
-
-## Install
-
-```bash
-uv add litestar-vite
-npm install -D litestar-vite-plugin
-```
-
-Or with `pip`:
-
-```bash
-pip install litestar-vite
-```
+**Litestar Vite** runs [Litestar](https://litestar.dev) and [Vite](https://vite.dev) on one port during development and serves hashed asset bundles in production. It supports React, Vue, Svelte, Angular, HTMX, Jinja2, Inertia.js, Astro, Nuxt, and SvelteKit, with automatic TypeScript types generated from your Python backend.
 
 ## Quickstart
+
+Install the plugin with its default HTTP client extra:
+
+```bash
+uv add "litestar-vite[httpx]"
+```
+
+Register `VitePlugin` in `app.py`:
 
 ```python
 from litestar import Litestar
@@ -44,7 +37,7 @@ from litestar_vite import VitePlugin
 app = Litestar(plugins=[VitePlugin()])
 ```
 
-Scaffold a frontend template, install dependencies, and run both Litestar and Vite on a single port:
+Scaffold a frontend, install its packages, and start both servers on port 8000:
 
 ```bash
 litestar assets init --template react-inertia
@@ -52,26 +45,29 @@ litestar assets install
 litestar run --reload
 ```
 
-## Capabilities
+Available templates: `react`, `vue`, `svelte`, `angular`, `angular-cli`, `react-inertia`, `vue-inertia`, `svelte-inertia`, `htmx`, `astro`, `nuxt`, and `sveltekit`.
 
-| Capability | What it provides |
-| --- | --- |
-| **Single-Port AnyIO Dev Proxy** | Streams Vite HTTP assets and upgrades `/vite-hmr` WebSockets directly through your Litestar port (`:8000`) with zero CORS setup |
-| **Four Operating Modes** | First-class support for `spa`, `hybrid` (Inertia.js), `template` (Jinja2 + `<litestar-island>`), and `framework` (Astro, Nuxt, SvelteKit) |
-| **Inertia.js Protocol & SSR** | Native `defer()`, `merge()`, `once()`, shared session props, Laravel Precognition validation, and fault-tolerant SSR (`RunnableDevEnvironment` in dev, `StdioIPCTransport` worker in prod) |
-| **End-to-End Type Generation** | Deterministic SHA-256 `openapi.json`, `routes.json`, and `asyncapi.json` artifacts driving `@hey-api/openapi-ts`, ziggy-style `route()` / `wsRoute()`, and `createTypedChannels()` |
-| **Islands & HTMX Fragments** | Server-rendered UI components via `ComponentResponse`, Jinja `vite_fragment()`, and `<litestar-island>` hydration with automatic CSS chunk injection |
-| **Production & Cloud Deployment** | Manifest-resolved hashed bundles, immutable caching, subresource integrity (`integrity`), and `fsspec` CDN deployment (`litestar assets deploy`) |
+For production builds that only serve pre-built assets, install `litestar-vite` with no extras. Add `cli` (`litestar-vite[httpx,cli]`) if you are not installing `litestar[standard]` or `litestar[cli]`. If you are adding this to an existing Vite project, install `litestar-vite-plugin` as a dev dependency and see the [installation guide](https://litestar-org.github.io/litestar-vite/getting-started/).
+
+## Features
+
+- Run Litestar and Vite on a single port in development, with HMR and no CORS setup.
+- Build SPAs, Inertia.js apps, Jinja2 templates with islands and HTMX, or Astro, Nuxt, and SvelteKit apps.
+- Return Python models directly to React, Vue, or Svelte pages with Inertia.js and optional SSR.
+- Generate TypeScript SDKs, typed route helpers, page props, and realtime channel types from your backend.
+- Serve hashed, cached production assets with subresource integrity, or upload them with `litestar assets deploy`.
 
 ## Documentation
 
-- [Getting Started & Quick Starts](https://litestar-org.github.io/litestar-vite/getting-started/)
-- [Core Concepts & Operating Modes](https://litestar-org.github.io/litestar-vite/learn/operating-modes/)
+- [Getting Started](https://litestar-org.github.io/litestar-vite/getting-started/)
+- [Operating Modes](https://litestar-org.github.io/litestar-vite/learn/operating-modes/)
 - [Inertia.js Guide](https://litestar-org.github.io/litestar-vite/frameworks/inertia/)
-- [TypeGen, Typed Routes & Realtime Channels](https://litestar-org.github.io/litestar-vite/typegen/)
-- [Internal Architecture & Animated Diagrams](https://litestar-org.github.io/litestar-vite/architecture/)
-- [Python, TypeScript & CLI Reference](https://litestar-org.github.io/litestar-vite/reference/)
+- [Type Generation and Realtime](https://litestar-org.github.io/litestar-vite/typegen/)
+- [API and CLI Reference](https://litestar-org.github.io/litestar-vite/reference/)
+- [Example Applications](https://github.com/litestar-org/litestar-vite/tree/main/examples)
 
-## Contributing & License
+Requires Python 3.11+, Litestar 2.25+, Node.js 22.12+, and Vite 7 or 8.
 
-Contributions are welcome — see the [Contributing & Development Guide](docs/reference/contributing.md) for local workspace setup, test commands, and architecture guidelines. Distributed under the [MIT License](LICENSE).
+## Contributing and License
+
+Contributions are welcome. See the [Contributing Guide](https://github.com/litestar-org/litestar-vite/blob/main/docs/reference/contributing.md) for local setup and checks. Licensed under the [MIT License](https://github.com/litestar-org/litestar-vite/blob/main/LICENSE).
